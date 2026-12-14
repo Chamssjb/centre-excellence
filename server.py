@@ -1,0 +1,811 @@
+"""Centre l'Excellence - Modern Web App Server (Python stdlib + SQLite, local & Vercel ready)."""
+import base64, hashlib, json, mimetypes, os, re, secrets, sqlite3, threading, time, uuid
+from datetime import date, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+IS_VERCEL = bool(os.environ.get('VERCEL'))
+STATIC = os.path.join(BASE, 'public') if os.path.isdir(os.path.join(BASE, 'public')) else os.path.join(BASE, 'static')
+UPLOADS = '/tmp/uploads' if IS_VERCEL else os.path.join(STATIC, 'uploads')
+os.makedirs(UPLOADS, exist_ok=True)
+DB_PATH = '/tmp/data.db' if IS_VERCEL else os.path.join(BASE, 'data.db')
+PORT = int(os.environ.get('PORT', 8000))
+HOST = os.environ.get('HOST', '0.0.0.0')
+KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses']
+
+lock = threading.Lock()
+db = sqlite3.connect(DB_PATH, check_same_thread=False)
+db.row_factory = sqlite3.Row
+
+DEFAULT_SITE = {
+    'name': "Centre l'Excellence",
+    'slogan': "L'accompagnement scolaire d'élite pour révéler le potentiel de chaque élève.",
+    'address': 'Avenue Habib Bourguiba, Tunis',
+    'phone': '+216 71 245 800',
+    'email': 'contact@excellence.tn',
+    'hours': 'Lun–Sam : 08h00 – 20h00',
+    'map': 'Avenue Habib Bourguiba, Tunis',
+    'about': "Centre l'Excellence réunit des professeurs agrégés et expérimentés, des groupes réduits (max 12 élèves), un suivi rigoureux des absences en temps réel et une bibliothèque complète de manuels et packs de révision conformes aux programmes officiels tunisiens.",
+    'hero_image': '/img/hero.jpg',
+}
+
+DEFAULT_PRODUCTS = [
+    {
+        'title': 'Manuel Maths 3ème — Cours & Exercices Corrigés',
+        'category': 'Mathématiques',
+        'level': '3ème Secondaire',
+        'price': 18.0,
+        'stock': 20,
+        'image': '/img/book-maths.jpg',
+        'description': 'Programme officiel complet de 3ème secondaire : résumés de cours illustrés, 180 exercices progressifs avec corrigés détaillés et 12 devoirs de synthèse types.',
+    },
+    {
+        'title': "Cahier d'Exercices Physique-Chimie",
+        'category': 'Physique-Chimie',
+        'level': '2ème & 3ème',
+        'price': 12.5,
+        'stock': 30,
+        'image': '/img/book-physique.jpg',
+        'description': 'Fiches méthodes claires, schémas d’expériences et séries d’exercices ciblés sur la mécanique, l’électricité et la chimie organique.',
+    },
+    {
+        'title': 'Pack Révision Bac — Édition Excellence',
+        'category': 'Packs Examen',
+        'level': 'Baccalauréat',
+        'price': 35.0,
+        'stock': 15,
+        'image': '/img/book-bac.jpg',
+        'description': 'Coffret complet 3 volumes (Maths, Physique, Sciences) avec annales des 10 dernières sessions du Baccalauréat corrigées et commentées par nos professeurs.',
+    },
+]
+
+DEFAULT_PROGRAMS = [
+    {'id': 'prog-maths', 'title': 'Mathématiques & Logique', 'level': 'Collège & Lycée', 'matiere': 'Mathématiques',
+     'desc': 'Maîtrise des bases, résolution de problèmes complexes et préparation intensive aux devoirs de contrôle et de synthèse.', 'schedule': '2 séances / semaine (3h)'},
+    {'id': 'prog-phys', 'title': 'Physique & Chimie', 'level': '1ère à Bac', 'matiere': 'Physique-Chimie',
+     'desc': 'Compréhension concrète des lois physiques, méthodologie de rédaction et entraînement sur sujets d’examens nationaux.', 'schedule': '2 séances / semaine (3h)'},
+    {'id': 'prog-bac', 'title': 'Préparation Intensive Bac', 'level': 'Baccalauréat', 'matiere': 'Pack Bac (Maths, Physique, Sciences)',
+     'desc': 'Suivi personnalisé, examens blancs mensuels corrigés et coaching méthodologique jusqu’au jour de l’épreuve.', 'schedule': '6h / semaine + Bac Blanc'},
+    {'id': 'prog-lang', 'title': 'Langues & Communication', 'level': 'Tous niveaux', 'matiere': 'Français & Anglais',
+     'desc': 'Expression écrite, grammaire avancée, compréhension de texte et prise de parole en petits groupes dynamiques.', 'schedule': '1 séance / semaine (2h)'},
+]
+
+DEFAULT_TIPS = [
+    {'tag': 'Méthodologie', 'title': 'La règle des 25 minutes actives', 'text': 'Alternez 25 minutes de révision sans téléphone avec 5 minutes de pause. La concentration reste maximale et la mémorisation double par rapport aux longues séances passives.'},
+    {'tag': 'Mathématiques', 'title': 'Refaire sans regarder la correction', 'text': 'Un exercice lu n’est jamais acquis. Refermez le cahier, reprenez une feuille blanche et résolvez l’exercice en entier : c’est l’effort de rappel qui ancre la méthode.'},
+    {'tag': 'Examens & Bac', 'title': 'S’entraîner en conditions réelles', 'text': 'Deux semaines avant les devoirs de synthèse, chronométrez-vous sur un sujet complet. Vous apprendrez à gérer votre temps et à éviter le stress le jour J.'},
+    {'tag': 'Organisation', 'title': 'Des fiches courtes en fin de semaine', 'text': 'Chaque dimanche, consacrez 30 minutes à résumer les formules et définitions de la semaine sur une fiche A5. En fin de trimestre, vos révisions seront déjà prêtes.'},
+]
+
+DEFAULT_TESTIMONIALS = [
+    {'name': 'Mme Sonia Ben Ali', 'role': 'Parent d’élève — Bac Maths', 'quote': "Grâce au suivi rigoureux des absences et à la disponibilité de Prof. Karim, mon fils est passé de 11 à 16,5 de moyenne en Mathématiques en un seul trimestre."},
+    {'name': 'Youssef T.', 'role': 'Élève — 3ème Sciences', 'quote': "Les petits groupes permettent de poser toutes nos questions sans gêne. Les packs de la bibliothèque m'ont énormément aidé avant les devoirs de synthèse."},
+    {'name': 'M. Khaled Mansouri', 'role': 'Parent d’élève — 9ème année', 'quote': "Centre très sérieux, propre et bien organisé. La facturation est transparente et on apprécie vraiment les notifications de suivi."},
+]
+
+DEFAULT_FAQ = [
+    {'q': 'Est-ce que la création d’un compte est obligatoire pour commander ou s’inscrire ?', 'a': "Non ! L'accès aux informations, à la localisation, à la bibliothèque et au formulaire d'inscription est ouvert à tous. Créer un compte reste optionnel et vous permet de suivre l'état de vos demandes et recevoir des notifications."},
+    {'q': 'Comment se déroule le paiement des livres commandés en ligne ?', 'a': "Vous réservez vos ouvrages en ligne gratuitement, puis vous passez les récupérer et régler directement à l'accueil du centre. Une facture officielle Centre l'Excellence vous est remise."},
+    {'q': 'Combien d’élèves y a-t-il par groupe ?', 'a': "Nos groupes sont volontairement limités à 12 élèves maximum afin de garantir un accompagnement individuel et un suivi réel de chaque élève."},
+    {'q': 'Comment fonctionne le suivi des absences ?', 'a': "À chaque séance, l'appel des élèves et du professeur est enregistré sur la plateforme. L'administration dispose de l'historique complet dans le dossier de chaque élève."},
+]
+
+
+def now_iso():
+    return datetime.now().strftime('%Y-%m-%d %H:%M')
+
+
+def today():
+    return date.today().isoformat()
+
+
+def day_offset(days):
+    return (date.today() - timedelta(days=days)).isoformat()
+
+
+def hash_pw(pw, salt):
+    return hashlib.pbkdf2_hmac('sha256', pw.encode(), bytes.fromhex(salt), 200000).hex()
+
+
+def add_user(email, name, role, teacher_id, pw):
+    salt = secrets.token_hex(16)
+    uid = uuid.uuid4().hex[:10]
+    db.execute('INSERT INTO users VALUES(?,?,?,?,?,?,?)',
+               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt)))
+    db.commit()
+    return uid
+
+
+def put(kind, doc):
+    doc.setdefault('id', uuid.uuid4().hex[:10])
+    db.execute('INSERT OR REPLACE INTO docs VALUES(?,?,?)', (kind, doc['id'], json.dumps(doc)))
+    db.commit()
+    return doc
+
+
+def lst(kind):
+    return [json.loads(r['json']) for r in db.execute('SELECT json FROM docs WHERE kind=? ORDER BY rowid', (kind,))]
+
+
+def get(kind, id):
+    r = db.execute('SELECT json FROM docs WHERE kind=? AND id=?', (kind, id)).fetchone()
+    return json.loads(r['json']) if r else None
+
+
+def rm(kind, id):
+    db.execute('DELETE FROM docs WHERE kind=? AND id=?', (kind, id))
+    db.commit()
+
+
+def site():
+    s = json.loads(db.execute("SELECT v FROM settings WHERE k='site'").fetchone()['v'])
+    for k, v in DEFAULT_SITE.items():
+        s.setdefault(k, v)
+    return s
+
+
+def num(x, d=0.0):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return d
+
+
+def clean(s, n=600):
+    return str(s or '').strip()[:n]
+
+
+def notify(title, body, link='', role=None, user_id=None):
+    nid = uuid.uuid4().hex[:10]
+    db.execute('INSERT INTO notifications VALUES(?,?,?,?,?,?,0,?)',
+               (nid, user_id, role, title, body, link, now_iso()))
+    db.commit()
+
+
+def next_no():
+    return 'F%s-%04d' % (date.today().year, len(lst('invoices')) + 1)
+
+
+def make_invoice(client, label, amount, paid, student_id=None, order_id=None, inv_date=None):
+    d = inv_date or today()
+    inv = put('invoices', {
+        'no': next_no(), 'date': d, 'client': client, 'label': label,
+        'amount': num(amount), 'paid': bool(paid), 'student_id': student_id, 'order_id': order_id
+    })
+    if paid:
+        put('payments', {'date': d, 'invoice': inv['id'], 'label': inv['no'] + ' - ' + client, 'amount': num(amount)})
+    return inv
+
+
+def seed_demo_data():
+    """Populate realistic Tunisian demo students, teachers, sessions, finance, orders & registrations."""
+    mth = today()[:7]
+
+    # Demo client user
+    client_uid = None
+    if not db.execute("SELECT 1 FROM users WHERE email='parent@excellence.tn'").fetchone():
+        client_uid = add_user('parent@excellence.tn', 'Sonia Ben Ali', 'client', None, 'client123')
+    else:
+        client_uid = db.execute("SELECT id FROM users WHERE email='parent@excellence.tn'").fetchone()['id']
+
+    # Demo teachers + accounts
+    t_defs = [
+        ('Prof. Karim Belhaj', 'Mathématiques', '+216 98 412 300', 45.0, 'karim@excellence.tn'),
+        ('Prof. Amira Jaziri', 'Physique-Chimie', '+216 55 219 840', 42.0, 'amira@excellence.tn'),
+        ('Prof. Sami Dridi', 'Français & Anglais', '+216 22 604 115', 38.0, 'sami@excellence.tn'),
+    ]
+    teachers = []
+    for nom, mat, tel, rate, email in t_defs:
+        t = put('teachers', {'nom': nom, 'matiere': mat, 'tel': tel, 'rate': rate, 'email': email})
+        teachers.append(t)
+        if not db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
+            tuid = add_user(email, nom, 'prof', t['id'], 'prof123')
+            notify("Bienvenue dans votre Espace Professeur",
+                   "Retrouvez ici vos séances, le suivi des présences et votre relevé mensuel.",
+                   '#/prof', user_id=tuid)
+
+    # Demo students
+    s_defs = [
+        ('Youssef Ben Ali', 'Bac Maths', '+216 98 111 201', 140.0),
+        ('Nour Trabelsi', '3ème Sciences', '+216 55 320 412', 120.0),
+        ('Mehdi Gharbi', 'Bac Sciences', '+216 22 874 510', 140.0),
+        ('Sarra Mansouri', '9ème Année', '+216 97 540 219', 100.0),
+        ('Aziz Khelifi', '2ème Sciences', '+216 50 612 330', 110.0),
+        ('Ines Bouazizi', 'Bac Maths', '+216 29 445 780', 140.0),
+    ]
+    students = [put('students', {'nom': n, 'niveau': lv, 'tel': tel, 'fee': fee}) for n, lv, tel, fee in s_defs]
+
+    # Demo sessions in current month (keep dates inside current month)
+    d1 = mth + '-02'
+    d2 = mth + '-05'
+    d3 = mth + '-07'
+    d4 = mth + '-10'
+    d5 = today()
+    s0, s1, s2, s3, s4, s5 = [s['id'] for s in students]
+    t0, t1, t2 = [t['id'] for t in teachers]
+
+    put('sessions', {'date': d1, 'teacher': t0, 'subject': 'Maths Bac — Analyse', 'hours': 2.0, 'tp': True, 'att': {s0: True, s2: True, s5: True}})
+    put('sessions', {'date': d2, 'teacher': t1, 'subject': 'Physique — Électricité', 'hours': 2.0, 'tp': True, 'att': {s0: True, s1: False, s2: True, s4: True}})
+    put('sessions', {'date': d3, 'teacher': t0, 'subject': 'Maths Bac — Probabilités', 'hours': 2.0, 'tp': True, 'att': {s0: True, s2: False, s5: True}})
+    put('sessions', {'date': d4, 'teacher': t2, 'subject': 'Français — Méthodologie Essai', 'hours': 1.5, 'tp': True, 'att': {s1: True, s3: True, s4: True}})
+    put('sessions', {'date': d5, 'teacher': t1, 'subject': 'Chimie — Cinétique', 'hours': 1.5, 'tp': True, 'att': {s0: True, s1: True, s2: True, s5: False}})
+
+    # Demo invoices & payments
+    make_invoice(students[0]['nom'], f'Mensualité {mth}', 140.0, True, student_id=s0, inv_date=d1)
+    make_invoice(students[1]['nom'], f'Mensualité {mth}', 120.0, True, student_id=s1, inv_date=d2)
+    make_invoice(students[2]['nom'], f'Mensualité {mth}', 140.0, False, student_id=s2, inv_date=d2)
+    make_invoice(students[3]['nom'], f'Mensualité {mth}', 100.0, True, student_id=s3, inv_date=d3)
+    make_invoice(students[4]['nom'], f'Mensualité {mth}', 110.0, False, student_id=s4, inv_date=d4)
+    make_invoice(students[5]['nom'], f'Mensualité {mth}', 140.0, True, student_id=s5, inv_date=d4)
+
+    # Demo expenses (including partial salary for Prof. Karim)
+    put('expenses', {'date': d1, 'label': f'Loyer du centre ({mth})', 'amount': 450.0})
+    put('expenses', {'date': d3, 'label': 'Facture STEG & Fibre Optique', 'amount': 95.5})
+    put('expenses', {'date': d4, 'label': f'Avance salaire Prof. Karim Belhaj {mth}', 'amount': 90.0, 'teacher': t0, 'month': mth})
+
+    # Demo pending registrations
+    put('registrations', {
+        'date': d4, 'status': 'attente', 'user': client_uid,
+        'nom': 'Sassi', 'prenom': 'Rania', 'naissance': '2009-04-18', 'niveau': '3ème',
+        'matieres': 'Mathématiques, Physique-Chimie', 'parent': 'Sonia Ben Ali', 'tel': '+216 98 111 201',
+        'email': 'parent@excellence.tn', 'notes': 'Disponible mercredi après-midi et samedi matin.'
+    })
+    put('registrations', {
+        'date': d5, 'status': 'attente', 'user': None,
+        'nom': 'Ayari', 'prenom': 'Oussama', 'naissance': '2008-11-05', 'niveau': 'Bac',
+        'matieres': 'Pack Bac (Maths, Physique)', 'parent': 'M. Ridha Ayari', 'tel': '+216 52 908 114',
+        'email': '', 'notes': 'Souhaite intégrer le groupe Bac Maths.'
+    })
+
+    # Demo library orders (1 paid with linked invoice, 1 pending)
+    prods = lst('products')
+    if len(prods) >= 3:
+        inv_ord = make_invoice('Sonia Ben Ali', f"Bibliothèque : {prods[2]['title']} x1", prods[2]['price'], True, inv_date=d3)
+        put('orders', {
+            'date': d3, 'status': 'payée', 'client': 'Sonia Ben Ali', 'tel': '+216 98 111 201',
+            'user': client_uid, 'total': prods[2]['price'], 'invoice_id': inv_ord['id'], 'invoice_no': inv_ord['no'],
+            'items': [{'pid': prods[2]['id'], 'title': prods[2]['title'], 'qty': 1, 'price': prods[2]['price'], 'image': prods[2].get('image', '')}]
+        })
+        put('orders', {
+            'date': d5, 'status': 'attente', 'client': 'Mehdi Gharbi', 'tel': '+216 22 874 510',
+            'user': None, 'total': prods[0]['price'] + prods[1]['price'],
+            'items': [
+                {'pid': prods[0]['id'], 'title': prods[0]['title'], 'qty': 1, 'price': prods[0]['price'], 'image': prods[0].get('image', '')},
+                {'pid': prods[1]['id'], 'title': prods[1]['title'], 'qty': 1, 'price': prods[1]['price'], 'image': prods[1].get('image', '')},
+            ]
+        })
+
+    # Demo notifications
+    notify("2 nouvelles inscriptions en attente", "Rania Sassi (3ème) et Oussama Ayari (Bac) attendent validation.", '#/admin/reg', role='admin')
+    notify("Nouvelle commande bibliothèque", "Mehdi Gharbi — 2 articles (30.500 DT) à encaisser au centre.", '#/admin/lib', role='admin')
+    notify("Factures impayées ce mois", "2 mensualités restent à encaisser (250.000 DT).", '#/admin/fin', role='admin')
+    notify("Commande validée & payée", "Votre Pack Révision Bac a été facturé. Merci de votre confiance !", '#/account', user_id=client_uid)
+
+
+def init():
+    db.executescript('''
+    CREATE TABLE IF NOT EXISTS docs(kind TEXT, id TEXT, json TEXT, PRIMARY KEY(kind,id));
+    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT);
+    CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id TEXT, exp REAL);
+    CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
+    CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
+    CREATE TABLE IF NOT EXISTS reset_codes(email TEXT PRIMARY KEY, code TEXT, exp REAL);
+    ''')
+    if not db.execute("SELECT 1 FROM users WHERE role='admin'").fetchone():
+        add_user('admin@excellence.tn', 'Administrateur', 'admin', None, 'admin123')
+    if not db.execute("SELECT 1 FROM settings WHERE k='site'").fetchone():
+        db.execute("INSERT INTO settings VALUES('site',?)", (json.dumps(DEFAULT_SITE),))
+    existing_prods = lst('products')
+    if not existing_prods:
+        for p in DEFAULT_PRODUCTS:
+            put('products', dict(p))
+    else:
+        img_map = [('/img/book-maths.jpg', 'Mathématiques', '3ème Secondaire', DEFAULT_PRODUCTS[0]['description']),
+                   ('/img/book-physique.jpg', 'Physique-Chimie', '2ème & 3ème', DEFAULT_PRODUCTS[1]['description']),
+                   ('/img/book-bac.jpg', 'Packs Examen', 'Baccalauréat', DEFAULT_PRODUCTS[2]['description'])]
+        for idx, p in enumerate(existing_prods):
+            changed = False
+            if not p.get('image'):
+                p['image'] = img_map[idx % len(img_map)][0]; changed = True
+            if not p.get('category'):
+                p['category'] = img_map[idx % len(img_map)][1]; changed = True
+            if not p.get('level'):
+                p['level'] = img_map[idx % len(img_map)][2]; changed = True
+            if not p.get('description'):
+                p['description'] = img_map[idx % len(img_map)][3]; changed = True
+            if changed:
+                put('products', p)
+    if not lst('students') and not lst('teachers'):
+        seed_demo_data()
+    db.commit()
+
+
+def summary(tid, mth):
+    t = get('teachers', tid)
+    if not t:
+        return None
+    studs = {s['id']: s['nom'] for s in lst('students')}
+    ss = [s for s in lst('sessions') if s['teacher'] == tid and s['date'].startswith(mth)]
+    hours = sum(num(s['hours']) for s in ss if s.get('tp'))
+    seen, pres, absn = set(), 0, 0
+    for s in ss:
+        for i, v in s.get('att', {}).items():
+            seen.add(i)
+            pres += 1 if v else 0
+            absn += 0 if v else 1
+    due = hours * num(t['rate'])
+    paid = sum(num(e['amount']) for e in lst('expenses') if e.get('teacher') == tid and e.get('month') == mth)
+    out = [{
+        'id': s['id'], 'date': s['date'], 'subject': s.get('subject', ''), 'hours': s['hours'], 'tp': s.get('tp'),
+        'present': [studs.get(i, '?') for i, v in s.get('att', {}).items() if v],
+        'absent': [studs.get(i, '?') for i, v in s.get('att', {}).items() if not v]
+    } for s in ss]
+    return {
+        'teacher': {'id': t['id'], 'nom': t['nom'], 'matiere': t.get('matiere'), 'rate': t['rate'], 'tel': t.get('tel', '')},
+        'month': mth, 'sessions': out, 'hours': hours, 'students': len(seen),
+        'present': pres, 'absent': absn, 'due': due, 'paid': paid
+    }
+
+
+class H(BaseHTTPRequestHandler):
+    server_version = 'Excellence'
+    fails = {}
+
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, obj, headers=None):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(b)))
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(b)
+
+    def body(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        if n > 6_000_000:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n) or b'{}')
+        except ValueError:
+            return {}
+
+    def user(self):
+        c = self.headers.get('Cookie', '')
+        tok = next((p.split('=', 1)[1] for p in c.split('; ') if p.startswith('sid=')), None)
+        if not tok:
+            return None
+        r = db.execute('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.exp>?',
+                       (tok, time.time())).fetchone()
+        return dict(r) if r else None
+
+    def pub(self, u):
+        return {'id': u['id'], 'email': u['email'], 'name': u['name'], 'role': u['role'], 'teacher_id': u['teacher_id']}
+
+    def do_GET(self):
+        p = urlparse(self.path)
+        if p.path.startswith('/api/'):
+            return self.api('GET', p)
+        self.static(p.path)
+
+    def do_POST(self):
+        self.api('POST', urlparse(self.path))
+
+    def do_PUT(self):
+        self.api('PUT', urlparse(self.path))
+
+    def do_DELETE(self):
+        self.api('DELETE', urlparse(self.path))
+
+    def static(self, path):
+        if path == '/':
+            path = '/index.html'
+        if path.startswith('/uploads/'):
+            f = os.path.normpath(os.path.join(UPLOADS, path[9:]))
+            if f.startswith(UPLOADS) and os.path.isfile(f):
+                return self.serve_file(f)
+        f = os.path.normpath(os.path.join(STATIC, path.lstrip('/')))
+        if not f.startswith(STATIC) or not os.path.isfile(f):
+            f = os.path.join(STATIC, 'index.html')
+        self.serve_file(f)
+
+    def serve_file(self, f):
+        with open(f, 'rb') as fp:
+            data = fp.read()
+        mime = mimetypes.guess_type(f)[0] or 'application/octet-stream'
+        if mime.startswith('text/') or mime == 'application/javascript':
+            mime += '; charset=utf-8'
+        self.send_response(200)
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def api(self, method, p):
+        with lock:
+            try:
+                self.route(method, p)
+            except Exception as e:
+                print('ERR', e)
+                self.send(500, {'error': 'Erreur serveur'})
+
+    def route(self, m, p):
+        path, q = p.path[5:], {k: v[0] for k, v in parse_qs(p.query).items()}
+        u = self.user()
+
+        # ----- PUBLIC -----
+        if m == 'GET' and path == 'public':
+            prods = lst('products')
+            return self.send(200, {
+                'site': site(),
+                'products': prods,
+                'programs': DEFAULT_PROGRAMS,
+                'tips': DEFAULT_TIPS,
+                'testimonials': DEFAULT_TESTIMONIALS,
+                'faq': DEFAULT_FAQ,
+                'stats': {'products': len(prods), 'teachers': len(lst('teachers')), 'students': len(lst('students'))},
+                'user': self.pub(u) if u else None
+            })
+
+        if m == 'GET' and path == 'me':
+            return self.send(200, {'user': self.pub(u) if u else None})
+
+        if m == 'POST' and path == 'login':
+            b = self.body()
+            ip = self.client_address[0] if self.client_address else '0.0.0.0'
+            n, t0 = self.fails.get(ip, (0, 0))
+            if n >= 8 and time.time() - t0 < 300:
+                return self.send(429, {'error': 'Trop de tentatives, réessayez dans 5 minutes'})
+            r = db.execute('SELECT * FROM users WHERE email=?', (clean(b.get('email')).lower(),)).fetchone()
+            if not r or not secrets.compare_digest(hash_pw(str(b.get('password', '')), r['salt']), r['hash']):
+                self.fails[ip] = (n + 1, time.time())
+                return self.send(401, {'error': 'Email ou mot de passe incorrect'})
+            self.fails.pop(ip, None)
+            tok = secrets.token_urlsafe(32)
+            db.execute('INSERT INTO sessions VALUES(?,?,?)', (tok, r['id'], time.time() + 7 * 86400))
+            db.commit()
+            return self.send(200, {'user': self.pub(dict(r))},
+                             {'Set-Cookie': 'sid=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800' % tok})
+
+        if m == 'POST' and path == 'logout':
+            c = self.headers.get('Cookie', '')
+            for part in c.split('; '):
+                if part.startswith('sid='):
+                    db.execute('DELETE FROM sessions WHERE token=?', (part[4:],))
+                    db.commit()
+            return self.send(200, {'ok': 1}, {'Set-Cookie': 'sid=; Path=/; Max-Age=0'})
+
+        if m == 'POST' and path == 'signup':
+            b = self.body()
+            email = clean(b.get('email')).lower()
+            pw = str(b.get('password', ''))
+            name = clean(b.get('name'), 80)
+            if '@' not in email or len(pw) < 6 or not name:
+                return self.send(400, {'error': 'Nom, email valide et mot de passe (6+ caractères) requis'})
+            if db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
+                return self.send(400, {'error': 'Cet email est déjà utilisé'})
+            uid = add_user(email, name, 'client', None, pw)
+            notify("Bienvenue sur Centre l'Excellence",
+                   'Votre compte est actif. Suivez ici vos inscriptions et vos commandes bibliothèque.',
+                   '#/account', user_id=uid)
+            return self.send(200, {'ok': 1})
+
+        # ----- RESET PASSWORD -----
+        if m == 'POST' and path == 'reset/request':
+            b = self.body()
+            email = clean(b.get('email')).lower()
+            r = db.execute('SELECT id, name FROM users WHERE email=?', (email,)).fetchone()
+            if not r:
+                return self.send(404, {'error': 'Aucun compte trouvé avec cet email'})
+            code = '%06d' % secrets.randbelow(1_000_000)
+            db.execute('INSERT OR REPLACE INTO reset_codes VALUES(?,?,?)', (email, code, time.time() + 900))
+            db.commit()
+            notify('Demande de réinitialisation',
+                   f"{r['name']} ({email}) a demandé un code de réinitialisation de mot de passe.",
+                   '#/admin/dash', role='admin')
+            return self.send(200, {'ok': 1, 'demo_code': code, 'expires_min': 15})
+
+        if m == 'POST' and path == 'reset/confirm':
+            b = self.body()
+            email = clean(b.get('email')).lower()
+            code = clean(b.get('code'), 10)
+            pw = str(b.get('password', ''))
+            if len(pw) < 6:
+                return self.send(400, {'error': 'Le nouveau mot de passe doit contenir au moins 6 caractères'})
+            rc = db.execute('SELECT * FROM reset_codes WHERE email=?', (email,)).fetchone()
+            if not rc or rc['exp'] < time.time() or not secrets.compare_digest(rc['code'], code):
+                return self.send(400, {'error': 'Code invalide ou expiré'})
+            u_row = db.execute('SELECT id FROM users WHERE email=?', (email,)).fetchone()
+            if not u_row:
+                return self.send(404, {'error': 'Compte introuvable'})
+            salt = secrets.token_hex(16)
+            db.execute('UPDATE users SET salt=?, hash=? WHERE id=?', (salt, hash_pw(pw, salt), u_row['id']))
+            db.execute('DELETE FROM reset_codes WHERE email=?', (email,))
+            db.execute('DELETE FROM sessions WHERE user_id=?', (u_row['id'],))
+            db.commit()
+            notify('Mot de passe réinitialisé', 'Votre mot de passe a été modifié avec succès.', '#/account', user_id=u_row['id'])
+            return self.send(200, {'ok': 1})
+
+        if m == 'POST' and path == 'inscription':
+            b = self.body()
+            nom = clean(b.get('nom'), 80)
+            tel = clean(b.get('tel'), 30)
+            if not nom or not tel:
+                return self.send(400, {'error': 'Nom et téléphone requis'})
+            rec = put('registrations', {
+                'date': today(), 'status': 'attente', 'user': u['id'] if u else None,
+                **{k: clean(b.get(k)) for k in ['nom', 'prenom', 'naissance', 'niveau', 'matieres', 'parent', 'tel', 'email', 'notes']}
+            })
+            full = (rec.get('prenom', '') + ' ' + rec['nom']).strip()
+            notify("Nouvelle inscription", f"{full} ({rec.get('niveau', '')}) — Tél: {tel}", '#/admin/reg', role='admin')
+            if u:
+                notify("Inscription envoyée", f"Votre demande pour {full} est en cours d'examen.", '#/account', user_id=u['id'])
+            return self.send(200, {'ok': 1})
+
+        if m == 'POST' and path == 'orders':
+            b = self.body()
+            prods = {x['id']: x for x in lst('products')}
+            items = []
+            for i in b.get('items', [])[:50]:
+                pr = prods.get(i.get('pid'))
+                q_ = int(num(i.get('qty')))
+                if pr and q_ > 0:
+                    items.append({'pid': pr['id'], 'title': pr['title'], 'qty': q_, 'price': num(pr['price']), 'image': pr.get('image', '')})
+            client = clean(b.get('nom'), 80)
+            tel = clean(b.get('tel'), 30)
+            if not items or not client or not tel:
+                return self.send(400, {'error': 'Panier, nom et téléphone requis'})
+            total = sum(i['qty'] * i['price'] for i in items)
+            put('orders', {
+                'date': today(), 'status': 'attente', 'client': client, 'tel': tel,
+                'user': u['id'] if u else None, 'items': items, 'total': total
+            })
+            notify("Nouvelle commande bibliothèque", f"{client} ({tel}) — {len(items)} article(s) · {total:.3f} DT", '#/admin/lib', role='admin')
+            if u:
+                notify("Commande enregistrée", f"Votre commande de {total:.3f} DT est en attente de retrait au centre.", '#/account', user_id=u['id'])
+            return self.send(200, {'ok': 1})
+
+        # ----- AUTHENTICATED -----
+        if not u:
+            return self.send(401, {'error': 'Connexion requise'})
+
+        if m == 'GET' and path == 'notifications':
+            rows = db.execute(
+                'SELECT * FROM notifications WHERE user_id=? OR role=? ORDER BY created_at DESC, rowid DESC LIMIT 40',
+                (u['id'], u['role'])
+            ).fetchall()
+            items = [dict(r) for r in rows]
+            unread = sum(1 for x in items if not x['read'])
+            return self.send(200, {'items': items, 'unread': unread})
+
+        if m == 'POST' and path == 'notifications/read':
+            b = self.body()
+            if b.get('all'):
+                db.execute('UPDATE notifications SET read=1 WHERE user_id=? OR role=?', (u['id'], u['role']))
+            elif b.get('id'):
+                db.execute('UPDATE notifications SET read=1 WHERE id=? AND (user_id=? OR role=?)', (b['id'], u['id'], u['role']))
+            db.commit()
+            return self.send(200, {'ok': 1})
+
+        if m == 'GET' and path == 'my':
+            return self.send(200, {
+                'orders': [o for o in lst('orders') if o.get('user') == u['id']],
+                'registrations': [r for r in lst('registrations') if r.get('user') == u['id']]
+            })
+
+        if m == 'POST' and path == 'password':
+            b = self.body()
+            r = db.execute('SELECT * FROM users WHERE id=?', (u['id'],)).fetchone()
+            if not secrets.compare_digest(hash_pw(str(b.get('old', '')), r['salt']), r['hash']) or len(str(b.get('new', ''))) < 6:
+                return self.send(400, {'error': 'Ancien mot de passe incorrect ou nouveau trop court (6+)'})
+            s = secrets.token_hex(16)
+            db.execute('UPDATE users SET salt=?, hash=? WHERE id=?', (s, hash_pw(b['new'], s), u['id']))
+            db.commit()
+            return self.send(200, {'ok': 1})
+
+        if m == 'GET' and path == 'summary':
+            tid = q.get('teacher') if u['role'] == 'admin' else u['teacher_id']
+            if u['role'] not in ('admin', 'prof') or not tid:
+                return self.send(403, {'error': 'Accès refusé'})
+            s = summary(tid, q.get('month') or today()[:7])
+            return self.send(200, s) if s else self.send(404, {'error': 'Introuvable'})
+
+        # ----- ADMIN ONLY -----
+        if u['role'] != 'admin':
+            return self.send(403, {'error': 'Accès refusé'})
+
+        if m == 'POST' and path == 'upload':
+            b = self.body()
+            data_url = str(b.get('data', ''))
+            m_re = re.match(r'^data:image/(png|jpeg|jpg|webp);base64,(.+)$', data_url, re.S)
+            if not m_re:
+                return self.send(400, {'error': 'Format image invalide (PNG, JPG ou WEBP uniquement)'})
+            ext = 'jpg' if m_re.group(1) in ('jpeg', 'jpg') else m_re.group(1)
+            raw = base64.b64decode(m_re.group(2))
+            if len(raw) > 4_000_000:
+                return self.send(400, {'error': 'Image trop lourde (max 4 Mo)'})
+            fname = f'{uuid.uuid4().hex[:12]}.{ext}'
+            with open(os.path.join(UPLOADS, fname), 'wb') as fp:
+                fp.write(raw)
+            return self.send(200, {'url': '/uploads/' + fname})
+
+        parts = path.split('/')
+        if parts[0] == 'c' and len(parts) >= 2 and parts[1] in KINDS:
+            kind = parts[1]
+            if m == 'GET':
+                return self.send(200, lst(kind))
+            if m == 'POST':
+                b = self.body()
+                b.pop('id', None)
+                if kind == 'teachers':
+                    email, pw = clean(b.pop('email', '')).lower(), str(b.pop('password', ''))
+                    t = put('teachers', {
+                        'nom': clean(b.get('nom'), 80), 'matiere': clean(b.get('matiere'), 80),
+                        'tel': clean(b.get('tel'), 30), 'rate': num(b.get('rate')), 'bio': clean(b.get('bio'), 300)
+                    })
+                    if email and len(pw) >= 6:
+                        if db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
+                            rm('teachers', t['id'])
+                            return self.send(400, {'error': 'Email déjà utilisé'})
+                        uid = add_user(email, t['nom'], 'prof', t['id'], pw)
+                        t['email'] = email
+                        put('teachers', t)
+                        notify("Compte Professeur activé",
+                               "Bienvenue ! Consultez ici vos séances, vos élèves et votre relevé mensuel.",
+                               '#/prof', user_id=uid)
+                    return self.send(200, t)
+                if kind == 'students':
+                    b['fee'] = num(b.get('fee'))
+                elif kind == 'products':
+                    b['price'] = num(b.get('price'))
+                    b['stock'] = int(num(b.get('stock')))
+                    b.setdefault('image', '/img/book-maths.jpg')
+                    b.setdefault('category', 'Général')
+                    b.setdefault('level', 'Tous niveaux')
+                    b.setdefault('description', '')
+                elif kind == 'expenses':
+                    b['amount'] = num(b.get('amount'))
+                    b.setdefault('date', today())
+                elif kind == 'sessions':
+                    b['hours'] = num(b.get('hours'))
+                    doc = put(kind, b)
+                    tu = db.execute('SELECT id FROM users WHERE teacher_id=?', (b.get('teacher'),)).fetchone()
+                    if tu:
+                        notify("Nouvelle séance enregistrée",
+                               f"{b.get('date')} · {b.get('subject') or 'Cours'} ({b.get('hours')}h)",
+                               '#/prof', user_id=tu['id'])
+                    return self.send(200, doc)
+                return self.send(200, put(kind, b))
+            if m == 'PUT' and len(parts) == 3:
+                cur = get(kind, parts[2])
+                if not cur:
+                    return self.send(404, {'error': 'Introuvable'})
+                b = self.body()
+                b.pop('id', None)
+                cur.update(b)
+                if kind == 'products':
+                    cur['price'] = num(cur.get('price'))
+                    cur['stock'] = int(num(cur.get('stock')))
+                elif kind == 'students':
+                    cur['fee'] = num(cur.get('fee'))
+                return self.send(200, put(kind, cur))
+            if m == 'DELETE' and len(parts) == 3:
+                if kind == 'teachers':
+                    db.execute('DELETE FROM users WHERE teacher_id=?', (parts[2],))
+                    db.commit()
+                rm(kind, parts[2])
+                return self.send(200, {'ok': 1})
+
+        if m == 'PUT' and path == 'site':
+            b = self.body()
+            s = site()
+            for k in DEFAULT_SITE:
+                if k in b:
+                    s[k] = clean(b.get(k), 800)
+            db.execute("UPDATE settings SET v=? WHERE k='site'", (json.dumps(s),))
+            db.commit()
+            return self.send(200, s)
+
+        if m == 'POST' and parts[0] == 'act' and len(parts) == 2:
+            b = self.body()
+            a = parts[1]
+            if a == 'accept_reg':
+                r = get('registrations', b.get('id'))
+                if r and r['status'] == 'attente':
+                    r['status'] = 'acceptée'
+                    put('registrations', r)
+                    full = (r.get('prenom', '') + ' ' + r['nom']).strip()
+                    put('students', {'nom': full, 'niveau': r.get('niveau', ''), 'tel': r['tel'], 'fee': 0, 'matieres': r.get('matieres', '')})
+                    if r.get('user'):
+                        notify("Inscription acceptée", f"L'inscription de {full} a été validée par le centre.", '#/account', user_id=r['user'])
+                return self.send(200, {'ok': 1})
+            if a == 'reject_reg':
+                r = get('registrations', b.get('id'))
+                if r:
+                    r['status'] = 'refusée'
+                    put('registrations', r)
+                    if r.get('user'):
+                        notify("Inscription mise à jour", "Votre demande d'inscription a été refusée. Contactez le centre pour plus d'infos.", '#/account', user_id=r['user'])
+                return self.send(200, {'ok': 1})
+            if a == 'pay_order':
+                o = get('orders', b.get('id'))
+                if not o or o['status'] != 'attente':
+                    return self.send(400, {'error': 'Commande invalide'})
+                prods = {x['id']: x for x in lst('products')}
+                for i in o['items']:
+                    if i['pid'] in prods and int(num(prods[i['pid']]['stock'])) < i['qty']:
+                        return self.send(400, {'error': 'Stock insuffisant : ' + i['title']})
+                for i in o['items']:
+                    if i['pid'] in prods:
+                        prods[i['pid']]['stock'] = int(num(prods[i['pid']]['stock'])) - i['qty']
+                        put('products', prods[i['pid']])
+                        if prods[i['pid']]['stock'] <= 5:
+                            notify("Stock faible", f"{prods[i['pid']]['title']} — plus que {prods[i['pid']]['stock']} en stock.", '#/admin/lib', role='admin')
+                inv = make_invoice(
+                    o['client'],
+                    'Bibliothèque : ' + ', '.join('%s x%d' % (i['title'], i['qty']) for i in o['items']),
+                    sum(i['qty'] * num(i['price']) for i in o['items']),
+                    True, order_id=o['id']
+                )
+                o['status'] = 'payée'
+                o['invoice_id'] = inv['id']
+                o['invoice_no'] = inv['no']
+                put('orders', o)
+                if o.get('user'):
+                    notify("Commande validée & payée", f"Facture {inv['no']} émise pour votre commande bibliothèque.", '#/account', user_id=o['user'])
+                return self.send(200, {'ok': 1})
+            if a == 'cancel_order':
+                o = get('orders', b.get('id'))
+                if o:
+                    o['status'] = 'annulée'
+                    put('orders', o)
+                    if o.get('user'):
+                        notify("Commande annulée", "Votre commande bibliothèque a été annulée.", '#/account', user_id=o['user'])
+                return self.send(200, {'ok': 1})
+            if a == 'invoice':
+                make_invoice(clean(b.get('client'), 80), clean(b.get('label')), num(b.get('amount')), False, student_id=b.get('student_id'))
+                return self.send(200, {'ok': 1})
+            if a == 'pay_invoice':
+                i = get('invoices', b.get('id'))
+                if i and not i['paid']:
+                    i['paid'] = True
+                    put('invoices', i)
+                    put('payments', {'date': today(), 'invoice': i['id'], 'label': i['no'] + ' - ' + i['client'], 'amount': num(i['amount'])})
+                return self.send(200, {'ok': 1})
+            if a == 'monthly':
+                mth = today()[:7]
+                n = 0
+                invs = lst('invoices')
+                for s in lst('students'):
+                    if num(s.get('fee')) > 0 and not any(i['client'] == s['nom'] and i['label'] == 'Mensualité ' + mth for i in invs):
+                        make_invoice(s['nom'], 'Mensualité ' + mth, num(s['fee']), False, student_id=s['id'])
+                        n += 1
+                return self.send(200, {'created': n})
+            if a == 'pay_salary':
+                mth = clean(b.get('month'), 7)
+                s = summary(b.get('teacher'), mth)
+                if not s or s['due'] - s['paid'] <= 0:
+                    return self.send(400, {'error': 'Rien à payer'})
+                amt = s['due'] - s['paid']
+                put('expenses', {
+                    'date': today(), 'label': 'Salaire %s %s' % (s['teacher']['nom'], mth),
+                    'amount': amt, 'teacher': s['teacher']['id'], 'month': mth
+                })
+                tu = db.execute('SELECT id FROM users WHERE teacher_id=?', (s['teacher']['id'],)).fetchone()
+                if tu:
+                    notify("Salaire versé", f"Votre salaire de {amt:.3f} DT pour {mth} a été enregistré.", '#/prof', user_id=tu['id'])
+                return self.send(200, {'ok': 1})
+
+        self.send(404, {'error': 'Introuvable'})
+
+
+init()
+
+if __name__ == '__main__':
+    print("Centre l'Excellence sur http://localhost:%d" % PORT)
+    ThreadingHTTPServer((HOST, PORT), H).serve_forever()

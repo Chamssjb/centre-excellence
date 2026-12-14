@@ -1,0 +1,1172 @@
+/* Centre l'Excellence — Unified Modern Web App */
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = n => (+n || 0).toFixed(3) + ' DT';
+const today = () => new Date().toISOString().slice(0, 10);
+const sum = a => a.reduce((s, x) => s + (+x.amount || 0), 0);
+
+// Crisp Lucide-style SVG icons
+const IC = {
+  book: '<svg class="ic" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
+  cart: '<svg class="ic" viewBox="0 0 24 24"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>',
+  bell: '<svg class="ic" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
+  pin: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>',
+  phone: '<svg class="ic" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>',
+  mail: '<svg class="ic" viewBox="0 0 24 24"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>',
+  clock: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+  search: '<svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+  x: '<svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+  check: '<svg class="ic" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>',
+  arrow: '<svg class="ic" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>',
+  user: '<svg class="ic" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+  logout: '<svg class="ic" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
+  dash: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>',
+  users: '<svg class="ic" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  cal: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
+  wallet: '<svg class="ic" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>',
+  gear: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>',
+  file: '<svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  award: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="8" r="7"/><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88"/></svg>',
+  print: '<svg class="ic" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>',
+};
+
+// App state
+let S = {}, P = [], PROGS = [], TIPS = [], TESTIS = [], FAQS = [], STATS = {}, U = null;
+let NOTIFS = { items: [], unread: 0 }, notifOpen = false, cartOpen = false;
+let cart = JSON.parse(localStorage.getItem('cart') || '{}');
+let A = {}, atab = 'dash', tsel = '', month = today().slice(0, 7);
+let storeQ = '', storeCat = 'Tous', prefillProg = null;
+let authMode = 'in', resetState = { step: 1, email: '', demoCode: '' };
+let uploadedImg = '';
+
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/api/' + path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    toast(d.error || 'Une erreur est survenue', 'err');
+    throw new Error(d.error || 'Error');
+  }
+  return d;
+}
+
+function toast(msg, type = 'ok') {
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.innerHTML = (type === 'ok' ? IC.check : IC.x) + `<span>${esc(msg)}</span>`;
+  $('#toast-root').append(el);
+  setTimeout(() => el.remove(), 3400);
+}
+
+const fd = e => { e.preventDefault(); return Object.fromEntries(new FormData(e.target)); };
+const saveCart = () => localStorage.setItem('cart', JSON.stringify(cart));
+const cartCount = () => Object.values(cart).reduce((a, b) => a + b, 0);
+
+async function refreshNotifs() {
+  if (!U) { NOTIFS = { items: [], unread: 0 }; return; }
+  try {
+    NOTIFS = await api('notifications');
+    updateNotifBadge();
+  } catch {}
+}
+
+function updateNotifBadge() {
+  const b = $('#notif-badge');
+  if (!b) return;
+  b.style.display = NOTIFS.unread > 0 ? 'grid' : 'none';
+  b.textContent = NOTIFS.unread > 9 ? '9+' : NOTIFS.unread;
+}
+
+async function boot() {
+  const d = await api('public');
+  S = d.site; P = d.products; PROGS = d.programs || []; TIPS = d.tips || []; TESTIS = d.testimonials || []; FAQS = d.faq || []; STATS = d.stats || {}; U = d.user;
+  document.title = S.name;
+  await refreshNotifs();
+  route();
+  setInterval(refreshNotifs, 20000);
+}
+addEventListener('hashchange', () => { notifOpen = false; route(); });
+document.addEventListener('click', e => {
+  if (notifOpen && !e.target.closest('.notif-wrap')) { notifOpen = false; renderNav(); }
+});
+
+function currentPage() {
+  const h = (location.hash.slice(2) || '').split('/');
+  return { pg: h[0] || 'home', sub: h[1] || '' };
+}
+
+function route() {
+  const { pg, sub } = currentPage();
+  renderNav(pg);
+  renderFooter(pg);
+  scrollTo(0, 0);
+  const V = $('#view');
+  if (pg === 'home') V.innerHTML = homePage();
+  else if (pg === 'store') V.innerHTML = storePage();
+  else if (pg === 'inscription') V.innerHTML = inscriptionPage();
+  else if (pg === 'contact') V.innerHTML = `<div class="wrap"><section class="sec">${locationSection()}</section></div>`;
+  else if (pg === 'login') V.innerHTML = loginPage();
+  else if (pg === 'account') U ? accountPage() : (location.hash = '#/login');
+  else if (pg === 'prof') (U && (U.role === 'prof' || U.role === 'admin')) ? profPage() : (location.hash = '#/login');
+  else if (pg === 'admin') {
+    if (U && U.role === 'admin') { if (sub) atab = sub; adminPage(); }
+    else location.hash = '#/login';
+  } else V.innerHTML = homePage();
+}
+
+function renderNav(pg = currentPage().pg) {
+  const link = (p, label) => `<a href="#/${p}" class="${(p === '' ? pg === 'home' : pg === p) ? 'on' : ''}">${label}</a>`;
+  const cnt = cartCount();
+  let authHtml = `<a class="btn sm brand" href="#/login">${IC.user} Connexion</a>`;
+  if (U) {
+    const dest = U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
+    const label = U.role === 'admin' ? 'Administration' : U.role === 'prof' ? 'Espace Prof' : U.name.split(' ')[0];
+    authHtml = `
+      <div class="notif-wrap">
+        <button class="icon-btn" onclick="toggleNotifs(event)" title="Notifications">
+          ${IC.bell}
+          <span id="notif-badge" class="badge-dot" style="display:${NOTIFS.unread ? 'grid' : 'none'}">${NOTIFS.unread > 9 ? '9+' : NOTIFS.unread}</span>
+        </button>
+        ${notifOpen ? notifDropdown() : ''}
+      </div>
+      <a class="btn sm ${pg === 'admin' || pg === 'prof' || pg === 'account' ? 'brand' : 'soft'}" href="${dest}">${IC.user} ${esc(label)}</a>
+      <button class="icon-btn" onclick="logout()" title="Déconnexion">${IC.logout}</button>`;
+  }
+  $('#nav').innerHTML = `
+    <header class="nav">
+      <div class="nav-in">
+        <a class="brand" href="#/"><span class="brand-mark">E</span><span>${esc(S.name)}</span></a>
+        <nav class="nav-links">
+          ${link('', 'Accueil')}
+          ${link('store', 'Bibliothèque')}
+          ${link('inscription', 'Inscription')}
+          ${link('contact', 'Localisation')}
+        </nav>
+        <div class="nav-actions">
+          <button class="icon-btn" onclick="openCart()" title="Mon panier">
+            ${IC.cart}
+            ${cnt ? `<span class="badge-dot gold">${cnt}</span>` : ''}
+          </button>
+          ${authHtml}
+        </div>
+      </div>
+    </header>`;
+}
+
+function notifDropdown() {
+  const rows = NOTIFS.items.map(n => `
+    <div class="notif-item ${n.read ? '' : 'unread'}" onclick="clickNotif('${n.id}','${esc(n.link || '')}')">
+      ${n.read ? '' : '<span class="notif-dot"></span>'}
+      <div>
+        <h5>${esc(n.title)}</h5>
+        <p>${esc(n.body)}</p>
+        <time>${esc(n.created_at)}</time>
+      </div>
+    </div>`).join('') || '<div style="padding:28px;text-align:center;color:var(--muted);font-size:13.5px">Aucune notification</div>';
+  return `<div class="notif-pop">
+    <div class="notif-head">
+      <strong>Notifications</strong>
+      ${NOTIFS.unread ? `<button class="btn sm ghost" onclick="markAllRead()">Tout lire</button>` : ''}
+    </div>
+    <div class="notif-list">${rows}</div>
+  </div>`;
+}
+
+async function toggleNotifs(e) {
+  e.stopPropagation();
+  notifOpen = !notifOpen;
+  if (notifOpen) await refreshNotifs();
+  renderNav();
+}
+async function clickNotif(id, link) {
+  await api('notifications/read', 'POST', { id });
+  notifOpen = false;
+  await refreshNotifs();
+  renderNav();
+  if (link) location.hash = link;
+}
+async function markAllRead() {
+  await api('notifications/read', 'POST', { all: true });
+  await refreshNotifs();
+  renderNav();
+}
+
+function renderFooter(pg) {
+  if (pg === 'admin') { $('#foot').innerHTML = ''; return; }
+  $('#foot').innerHTML = `
+    <footer class="site-foot">
+      <div class="wrap">
+        <div class="foot-grid">
+          <div>
+            <div class="brand" style="color:#fff;margin-bottom:12px"><span class="brand-mark">E</span><span>${esc(S.name)}</span></div>
+            <p style="font-size:14px;max-width:360px">${esc(S.about)}</p>
+          </div>
+          <div>
+            <h4>Navigation</h4>
+            <a href="#/">Accueil</a>
+            <a href="#/store">Bibliothèque en ligne</a>
+            <a href="#/inscription">Inscription élève</a>
+            <a href="#/contact">Localisation & Horaires</a>
+          </div>
+          <div>
+            <h4>Contact</h4>
+            <a href="tel:${esc(S.phone)}">${esc(S.phone)}</a>
+            <a href="mailto:${esc(S.email)}">${esc(S.email)}</a>
+            <p style="font-size:13.5px;margin:8px 0 0">${esc(S.address)}<br>${esc(S.hours)}</p>
+          </div>
+        </div>
+        <div class="foot-copy">
+          <span>© ${new Date().getFullYear()} ${esc(S.name)}. Tous droits réservés.</span>
+          <a href="#/login" style="color:#94a3b8">Accès Administration & Professeurs</a>
+        </div>
+      </div>
+    </footer>`;
+}
+
+async function logout() {
+  await api('logout', 'POST');
+  U = null; A = {}; NOTIFS = { items: [], unread: 0 };
+  toast('Déconnecté');
+  location.hash = '#/';
+  route();
+}
+
+/* ==================== PUBLIC PAGES ==================== */
+function homePage() {
+  const featured = P.slice(0, 3);
+  return `
+    <section class="hero">
+      <img class="hero-bg" src="${esc(S.hero_image || '/img/hero.jpg')}" alt="${esc(S.name)}">
+      <div class="hero-overlay"></div>
+      <div class="hero-in">
+        <div>
+          <span class="pill">${IC.award} Inscriptions ouvertes · Année scolaire</span>
+          <h1 class="serif">${esc(S.name)}</h1>
+          <p class="lead">${esc(S.slogan)}</p>
+          <div class="hero-ctas">
+            <a class="btn lg gold" href="#/inscription">Inscrire un élève ${IC.arrow}</a>
+            <a class="btn lg ghost" style="background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.3)" href="#/store">${IC.book} Explorer la bibliothèque</a>
+          </div>
+        </div>
+        <div class="hero-card">
+          <div style="font-size:13px;font-weight:700;color:#fcd34d;text-transform:uppercase;letter-spacing:.08em">Pourquoi nous choisir</div>
+          <p style="color:#e2e8f0;font-size:14.5px;margin:8px 0 0">Groupes réduits, suivi d'assiduité rigoureux et ressources pédagogiques exclusives dans un seul espace.</p>
+          <div class="hero-kpis">
+            <div class="hero-kpi"><b>${STATS.students || 6}+</b><span>Élèves actifs</span></div>
+            <div class="hero-kpi"><b>${STATS.teachers || 3}</b><span>Professeurs experts</span></div>
+            <div class="hero-kpi"><b>${STATS.products || P.length}</b><span>Manuels & Packs</span></div>
+            <div class="hero-kpi"><b>100%</b><span>Suivi des absences</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec">
+      <div class="wrap">
+        <div class="sec-head">
+          <div>
+            <div class="eyebrow">Nos programmes</div>
+            <h2>Des cours conçus pour la réussite</h2>
+            <p class="sec-sub">Choisissez une matière : le formulaire d'inscription se pré-remplit automatiquement.</p>
+          </div>
+          <a class="btn ghost" href="#/inscription">Inscription libre ${IC.arrow}</a>
+        </div>
+        <div class="grid-4">
+          ${PROGS.map(pr => `
+            <div class="card lift prog-card">
+              <div class="prog-top">
+                <span class="chip">${esc(pr.level)}</span>
+              </div>
+              <h3 style="font-size:18px;color:var(--navy)">${esc(pr.title)}</h3>
+              <p>${esc(pr.desc)}</p>
+              <div class="prog-foot">
+                <span>${esc(pr.schedule)}</span>
+                <button class="btn sm soft" onclick="enrollProgram('${esc(pr.matiere)}','${esc(pr.level)}')">S'inscrire</button>
+              </div>
+            </div>`).join('')}
+        </div>
+      </div>
+    </section>
+
+    <section class="sec alt">
+      <div class="wrap">
+        <div class="sec-head">
+          <div>
+            <div class="eyebrow">Bibliothèque du centre</div>
+            <h2>Manuels & Packs de révision</h2>
+            <p class="sec-sub">Consultez nos ouvrages avec photos et descriptions détaillées. Commandez en ligne sans compte obligatoire et payez au centre.</p>
+          </div>
+          <a class="btn brand" href="#/store">Voir toute la bibliothèque ${IC.arrow}</a>
+        </div>
+        <div class="grid-3">${featured.map(productCard).join('')}</div>
+      </div>
+    </section>
+
+    <section class="sec">
+      <div class="wrap">
+        <div class="sec-head">
+          <div>
+            <div class="eyebrow">Notre pédagogie</div>
+            <h2>Une méthode éprouvée, étape par étape</h2>
+            <p class="sec-sub">${esc(S.about)}</p>
+          </div>
+        </div>
+        <div class="pillar-grid">
+          <div class="card">
+            <div class="pillar-num">01</div>
+            <h3 style="margin-bottom:8px;color:var(--navy)">Diagnostic & Groupes de niveau</h3>
+            <p style="margin:0;color:var(--muted);font-size:14px">Chaque élève intègre un groupe homogène de 12 élèves maximum. Le professeur adapte le rythme, reprend les lacunes fondamentales et pousse vers l'excellence.</p>
+          </div>
+          <div class="card">
+            <div class="pillar-num">02</div>
+            <h3 style="margin-bottom:8px;color:var(--navy)">Assiduité & Transparence totale</h3>
+            <p style="margin:0;color:var(--muted);font-size:14px">Présences et absences sont enregistrées à chaque séance pour les élèves comme pour les enseignants. Les parents suivent l'évolution sans mauvaise surprise.</p>
+          </div>
+          <div class="card">
+            <div class="pillar-num">03</div>
+            <h3 style="margin-bottom:8px;color:var(--navy)">Supports exclusifs & Examens blancs</h3>
+            <p style="margin:0;color:var(--muted);font-size:14px">Nos séries d'exercices et manuels de la bibliothèque accompagnent directement les cours, complétés par des devoirs de synthèse chronométrés avant chaque trimestre.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec alt">
+      <div class="wrap">
+        <div class="sec-head">
+          <div>
+            <div class="eyebrow">Conseils de réussite</div>
+            <h2>Nos recommandations pour mieux réviser</h2>
+            <p class="sec-sub">Des habitudes simples et efficaces appliquées par nos meilleurs élèves tout au long de l'année.</p>
+          </div>
+        </div>
+        <div class="grid-4">
+          ${TIPS.map(t => `
+            <div class="card lift tip-card">
+              <span class="chip gold" style="align-self:flex-start">${esc(t.tag)}</span>
+              <h3 style="font-size:16.5px;color:var(--navy)">${esc(t.title)}</h3>
+              <p>${esc(t.text)}</p>
+            </div>`).join('')}
+        </div>
+      </div>
+    </section>
+
+    <section class="sec">
+      <div class="wrap">
+        <div class="sec-head">
+          <div>
+            <div class="eyebrow">Témoignages</div>
+            <h2>La confiance des parents et des élèves</h2>
+          </div>
+        </div>
+        <div class="grid-3">
+          ${TESTIS.map(t => `
+            <div class="card quote-card">
+              <blockquote>« ${esc(t.quote)} »</blockquote>
+              <div class="quote-author">
+                <div class="avatar">${esc(t.name.split(' ').map(w => w[0]).slice(0, 2).join(''))}</div>
+                <div><strong style="font-size:14px;color:var(--navy)">${esc(t.name)}</strong><br><small style="color:var(--muted)">${esc(t.role)}</small></div>
+              </div>
+            </div>`).join('')}
+        </div>
+      </div>
+    </section>
+
+    <section class="sec alt">
+      <div class="wrap">
+        <div class="sec-head" style="justify-content:center;text-align:center">
+          <div>
+            <div class="eyebrow">Questions fréquentes</div>
+            <h2>Tout savoir avant de nous rejoindre</h2>
+          </div>
+        </div>
+        <div class="faq-list">
+          ${FAQS.map((f, idx) => `<details class="faq-item" ${idx === 0 ? 'open' : ''}><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('')}
+        </div>
+      </div>
+    </section>
+
+    <section class="sec">
+      <div class="wrap">${locationSection()}</div>
+    </section>`;
+}
+
+function enrollProgram(matiere, level) {
+  prefillProg = { matiere, level };
+  location.hash = '#/inscription';
+}
+
+function productCard(p) {
+  return `
+    <div class="card lift prod-card">
+      <div class="prod-img-wrap" onclick="openProduct('${p.id}')">
+        <img src="${esc(p.image || '/img/book-maths.jpg')}" alt="${esc(p.title)}" loading="lazy">
+        <span class="prod-cat">${esc(p.category || 'Bibliothèque')}</span>
+      </div>
+      <div class="prod-body">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${p.level ? `<span class="chip gold">${esc(p.level)}</span>` : ''}
+        </div>
+        <div class="prod-title" onclick="openProduct('${p.id}')">${esc(p.title)}</div>
+        <p class="prod-desc">${esc(p.description || 'Ouvrage pédagogique sélectionné par nos professeurs.')}</p>
+        <div class="prod-foot">
+          <div class="price">${fmt(p.price)}<small class="${p.stock > 0 ? '' : 'out'}">${p.stock > 0 ? 'En stock (' + p.stock + ')' : 'Rupture de stock'}</small></div>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm ghost" onclick="openProduct('${p.id}')">Détails</button>
+            <button class="btn sm brand" ${p.stock > 0 ? '' : 'disabled'} onclick="addCart('${p.id}')">${IC.cart} Ajouter</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function openProduct(id) {
+  const p = P.find(x => x.id === id);
+  if (!p) return;
+  $('#modal-root').innerHTML = `
+    <div class="modal-bg" onclick="if(event.target===this)closeModal()">
+      <div class="modal">
+        <div class="modal-head">
+          <h3>${esc(p.title)}</h3>
+          <button class="icon-btn" onclick="closeModal()">${IC.x}</button>
+        </div>
+        <div class="modal-body">
+          <div class="prod-modal-grid">
+            <img src="${esc(p.image || '/img/book-maths.jpg')}" alt="${esc(p.title)}">
+            <div>
+              <div style="display:flex;gap:8px;margin-bottom:12px">
+                <span class="chip">${esc(p.category || 'Bibliothèque')}</span>
+                ${p.level ? `<span class="chip gold">${esc(p.level)}</span>` : ''}
+              </div>
+              <div class="price" style="font-size:28px;margin-bottom:14px">${fmt(p.price)}
+                <small class="${p.stock > 0 ? '' : 'out'}">${p.stock > 0 ? 'Disponible au centre (' + p.stock + ' exemplaires)' : 'Momentanément épuisé'}</small>
+              </div>
+              <p style="color:var(--muted);font-size:14.5px;margin:0 0 22px">${esc(p.description || 'Manuel pédagogique officiel disponible au retrait au centre.')}</p>
+              <div style="display:flex;gap:10px;flex-wrap:wrap">
+                <button class="btn brand lg" ${p.stock > 0 ? '' : 'disabled'} onclick="addCart('${p.id}');closeModal();openCart()">${IC.cart} Ajouter au panier</button>
+                <button class="btn ghost lg" onclick="closeModal()">Fermer</button>
+              </div>
+              <p style="font-size:12.5px;color:var(--muted);margin-top:16px">Retrait et paiement directement à l'accueil du centre (${esc(S.address)}).</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+function closeModal() { $('#modal-root').innerHTML = ''; }
+
+function storePage() {
+  const cats = ['Tous', ...new Set(P.map(p => p.category || 'Général'))];
+  const filtered = P.filter(p => {
+    const okCat = storeCat === 'Tous' || (p.category || 'Général') === storeCat;
+    const q = storeQ.toLowerCase();
+    const okQ = !q || (p.title + ' ' + (p.description || '') + ' ' + (p.level || '')).toLowerCase().includes(q);
+    return okCat && okQ;
+  });
+  return `
+    <div class="wrap"><section class="sec">
+      <div class="sec-head">
+        <div>
+          <div class="eyebrow">Boutique & Ressources</div>
+          <h2>Bibliothèque ${esc(S.name)}</h2>
+          <p class="sec-sub">Commandez vos manuels et packs en ligne (sans compte obligatoire). Paiement et retrait à l'accueil du centre.</p>
+        </div>
+        <button class="btn gold" onclick="openCart()">${IC.cart} Mon panier (${cartCount()})</button>
+      </div>
+      <div class="filter-bar">
+        <div class="search-box">
+          ${IC.search}
+          <input placeholder="Rechercher un manuel, niveau, matière..." value="${esc(storeQ)}" oninput="storeQ=this.value;updateStoreGrid()">
+        </div>
+        <div class="pills">
+          ${cats.map(c => `<button class="${storeCat === c ? 'on' : ''}" onclick="storeCat='${esc(c)}';route()">${esc(c)}</button>`).join('')}
+        </div>
+      </div>
+      <div id="store-grid" class="grid-3">${filtered.map(productCard).join('') || '<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted)">Aucun ouvrage ne correspond à votre recherche.</div>'}</div>
+    </section></div>`;
+}
+function updateStoreGrid() {
+  const g = $('#store-grid'); if (!g) return;
+  const q = storeQ.toLowerCase();
+  const filtered = P.filter(p => (storeCat === 'Tous' || (p.category || 'Général') === storeCat) && (!q || (p.title + ' ' + (p.description || '') + ' ' + (p.level || '')).toLowerCase().includes(q)));
+  g.innerHTML = filtered.map(productCard).join('') || '<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted)">Aucun résultat.</div>';
+}
+
+/* ==================== CART DRAWER ==================== */
+function addCart(id) {
+  const p = P.find(x => x.id === id);
+  if (!p) return;
+  if ((cart[id] || 0) >= p.stock) { toast('Stock maximum atteint', 'err'); return; }
+  cart[id] = (cart[id] || 0) + 1;
+  saveCart();
+  renderNav();
+  if (cartOpen) renderCartDrawer();
+  toast('Ajouté au panier');
+}
+function qtyCart(id, delta) {
+  const p = P.find(x => x.id === id);
+  const next = (cart[id] || 0) + delta;
+  if (next <= 0) delete cart[id];
+  else if (p && next <= p.stock) cart[id] = next;
+  saveCart(); renderNav(); renderCartDrawer();
+}
+function openCart() { cartOpen = true; renderCartDrawer(); }
+function closeCart() { cartOpen = false; $('#drawer-root').innerHTML = ''; }
+function renderCartDrawer() {
+  const ids = Object.keys(cart).filter(id => P.find(p => p.id === id));
+  let total = 0;
+  const rows = ids.map(id => {
+    const p = P.find(x => x.id === id);
+    const sub = p.price * cart[id]; total += sub;
+    return `<div class="cart-row">
+      <img src="${esc(p.image || '/img/book-maths.jpg')}" alt="">
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:700;font-size:14px;color:var(--navy)">${esc(p.title)}</div>
+        <div style="font-size:13px;color:var(--muted)">${fmt(p.price)} × ${cart[id]} = <b>${fmt(sub)}</b></div>
+      </div>
+      <div class="qty-ctrl">
+        <button onclick="qtyCart('${id}',-1)">−</button>
+        <span>${cart[id]}</span>
+        <button onclick="qtyCart('${id}',1)">+</button>
+      </div>
+    </div>`;
+  }).join('');
+  $('#drawer-root').innerHTML = `
+    <div class="backdrop" onclick="if(event.target===this)closeCart()">
+      <div class="drawer">
+        <div class="drawer-head">
+          <h3>Mon panier (${cartCount()})</h3>
+          <button class="icon-btn" onclick="closeCart()">${IC.x}</button>
+        </div>
+        <div class="drawer-body">
+          ${ids.length ? rows : `<div style="text-align:center;padding:48px 16px;color:var(--muted)">Votre panier est vide.<br><br><a class="btn brand sm" href="#/store" onclick="closeCart()">Parcourir la bibliothèque</a></div>`}
+        </div>
+        ${ids.length ? `
+          <div class="drawer-foot">
+            <div style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;margin-bottom:14px">
+              <span>Total à payer au centre</span><span>${fmt(total)}</span>
+            </div>
+            <form onsubmit="submitOrder(event)" class="form-grid" style="grid-template-columns:1fr;gap:10px">
+              <input name="nom" required placeholder="Votre nom complet" value="${esc(U?.name || '')}">
+              <input name="tel" required placeholder="Numéro de téléphone">
+              <button class="btn brand lg" style="width:100%">Confirmer la commande</button>
+            </form>
+          </div>` : ''}
+      </div>
+    </div>`;
+}
+async function submitOrder(e) {
+  const o = fd(e);
+  const items = Object.entries(cart).map(([pid, qty]) => ({ pid, qty }));
+  await api('orders', 'POST', { ...o, items });
+  cart = {}; saveCart(); closeCart(); renderNav(); await refreshNotifs();
+  toast('Commande confirmée ! Passez au centre pour payer et retirer.');
+}
+
+/* ==================== INSCRIPTION & LOCATION ==================== */
+function inscriptionPage() {
+  const preM = prefillProg?.matiere || '';
+  prefillProg = null;
+  return `
+    <div class="wrap"><section class="sec">
+      <div class="sec-head">
+        <div>
+          <div class="eyebrow">Admission</div>
+          <h2>Inscription en ligne</h2>
+          <p class="sec-sub">Remplissez ce formulaire en 1 minute. Notre équipe vous contactera rapidement pour confirmer votre groupe et votre emploi du temps.</p>
+        </div>
+      </div>
+      <div class="loc-grid">
+        <div class="card">
+          <form class="form-grid" onsubmit="sendReg(event)">
+            <div class="field"><label>Nom de l'élève *</label><input name="nom" required placeholder="Ex: Ben Ali"></div>
+            <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Ex: Youssef"></div>
+            <div class="field"><label>Date de naissance</label><input type="date" name="naissance"></div>
+            <div class="field"><label>Niveau scolaire</label>
+              <select name="niveau">${['7ème', '8ème', '9ème', '1ère secondaire', '2ème', '3ème', 'Bac'].map(x => `<option>${x}</option>`).join('')}</select>
+            </div>
+            <div class="field full"><label>Matières souhaitées</label><input name="matieres" value="${esc(preM)}" placeholder="Maths, Physique-Chimie, Français..."></div>
+            <div class="field"><label>Nom du parent *</label><input name="parent" required placeholder="Nom complet du parent"></div>
+            <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
+            <div class="field full"><label>Email (facultatif)</label><input type="email" name="email" value="${esc(U?.email || '')}" placeholder="email@exemple.com"></div>
+            <div class="field full"><label>Remarques / disponibilités</label><textarea name="notes" placeholder="Ex: disponible le mercredi après-midi et le samedi matin..."></textarea></div>
+            <div class="field full"><button class="btn brand lg">Envoyer la demande d'inscription ${IC.arrow}</button></div>
+          </form>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:18px">
+          <div class="card" style="background:var(--navy);color:#fff">
+            <h3 style="color:#fbbf24;margin-bottom:10px">Comment ça marche ?</h3>
+            <p style="color:#cbd5e1;font-size:14px;margin:0 0 12px">1. Vous envoyez la demande en ligne (connexion facultative).</p>
+            <p style="color:#cbd5e1;font-size:14px;margin:0 0 12px">2. L'administration reçoit une notification immédiate et valide votre inscription.</p>
+            <p style="color:#cbd5e1;font-size:14px;margin:0">3. Vous recevez votre emploi du temps et le suivi des absences est activé.</p>
+          </div>
+          <div class="card">
+            <h3 style="margin-bottom:12px">Besoin d'aide ?</h3>
+            <div class="info-list" style="margin:0">
+              <div class="info-item"><div class="info-ic">${IC.phone}</div><div><strong>Téléphone</strong><br><a href="tel:${esc(S.phone)}">${esc(S.phone)}</a></div></div>
+              <div class="info-item"><div class="info-ic">${IC.clock}</div><div><strong>Horaires d'accueil</strong><br>${esc(S.hours)}</div></div>
+              <div class="info-item"><div class="info-ic">${IC.pin}</div><div><strong>Adresse</strong><br>${esc(S.address)}</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section></div>`;
+}
+async function sendReg(e) {
+  const f = e.target;
+  await api('inscription', 'POST', fd(e));
+  f.reset();
+  await refreshNotifs();
+  toast('Inscription envoyée ! Nous vous contacterons très vite.');
+}
+
+function locationSection() {
+  return `
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">Nous trouver</div>
+        <h2>Localisation & Coordonnées</h2>
+        <p class="sec-sub">Notre accueil et notre bibliothèque sont ouverts à tous, sans rendez-vous.</p>
+      </div>
+    </div>
+    <div class="loc-grid">
+      <div class="card">
+        <h3 style="font-size:22px;color:var(--navy)">${esc(S.name)}</h3>
+        <p style="color:var(--muted);font-size:14px;margin-top:6px">${esc(S.about)}</p>
+        <div class="info-list">
+          <div class="info-item"><div class="info-ic">${IC.pin}</div><div><strong>Adresse</strong><br>${esc(S.address)}</div></div>
+          <div class="info-item"><div class="info-ic">${IC.phone}</div><div><strong>Téléphone</strong><br><a href="tel:${esc(S.phone)}">${esc(S.phone)}</a></div></div>
+          <div class="info-item"><div class="info-ic">${IC.mail}</div><div><strong>Email</strong><br><a href="mailto:${esc(S.email)}">${esc(S.email)}</a></div></div>
+          <div class="info-item"><div class="info-ic">${IC.clock}</div><div><strong>Horaires</strong><br>${esc(S.hours)}</div></div>
+        </div>
+        <a class="btn brand" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(S.map)}">${IC.pin} Ouvrir dans Google Maps</a>
+      </div>
+      <iframe class="map" loading="lazy" src="https://www.google.com/maps?q=${encodeURIComponent(S.map)}&output=embed"></iframe>
+    </div>`;
+}
+
+/* ==================== AUTH & RESET PASSWORD ==================== */
+function loginPage() {
+  if (authMode === 'reset') {
+    return `<div class="auth-wrap"><div class="card">
+      <h2 style="margin-bottom:6px">Réinitialiser le mot de passe</h2>
+      <p style="color:var(--muted);font-size:13.5px;margin:0 0 20px">${resetState.step === 1 ? 'Entrez votre email pour recevoir un code de vérification à 6 chiffres.' : 'Entrez le code reçu et choisissez un nouveau mot de passe.'}</p>
+      ${resetState.step === 1 ? `
+        <form onsubmit="reqReset(event)" class="form-grid" style="grid-template-columns:1fr">
+          <div class="field"><label>Email du compte</label><input type="email" name="email" required value="${esc(resetState.email)}" placeholder="vous@exemple.com"></div>
+          <button class="btn brand lg">Envoyer le code</button>
+        </form>` : `
+        <div class="demo-box">
+          Code de vérification généré (valable 15 min) :<br>
+          <b class="code">${esc(resetState.demoCode)}</b>
+        </div>
+        <form onsubmit="confirmReset(event)" class="form-grid" style="grid-template-columns:1fr">
+          <div class="field"><label>Code à 6 chiffres</label><input name="code" required maxlength="6" placeholder="000000"></div>
+          <div class="field"><label>Nouveau mot de passe (6+ caractères)</label><input type="password" name="password" required minlength="6"></div>
+          <button class="btn ok lg">Confirmer le nouveau mot de passe</button>
+        </form>`}
+      <div style="margin-top:16px;text-align:center">
+        <a href="#" onclick="authMode='in';resetState={step:1,email:'',demoCode:''};route();return false" style="font-size:13.5px;font-weight:600">← Retour à la connexion</a>
+      </div>
+    </div></div>`;
+  }
+  return `<div class="auth-wrap"><div class="card">
+    <div class="seg">
+      <button class="${authMode === 'in' ? 'on' : ''}" onclick="authMode='in';route()">Connexion</button>
+      <button class="${authMode === 'up' ? 'on' : ''}" onclick="authMode='up';route()">Créer un compte</button>
+    </div>
+    <form class="form-grid" style="grid-template-columns:1fr" onsubmit="${authMode === 'in' ? 'doLogin' : 'doSignup'}(event)">
+      ${authMode === 'up' ? '<div class="field"><label>Nom complet</label><input name="name" required placeholder="Votre nom"></div>' : ''}
+      <div class="field"><label>Email</label><input type="email" name="email" required placeholder="email@excellence.tn"></div>
+      <div class="field"><label>Mot de passe</label><input type="password" name="password" required minlength="6" placeholder="••••••••"></div>
+      ${authMode === 'in' ? `<div style="text-align:right;margin-top:-6px"><a href="#" onclick="authMode='reset';resetState={step:1,email:'',demoCode:''};route();return false" style="font-size:13px;font-weight:600">Mot de passe oublié ?</a></div>` : ''}
+      <button class="btn brand lg">${authMode === 'in' ? 'Se connecter' : 'Créer mon compte'}</button>
+    </form>
+    <p style="color:var(--muted);font-size:12.5px;margin:18px 0 0;text-align:center">La connexion est facultative pour visiter le site, consulter la bibliothèque ou s'inscrire.</p>
+    ${authMode === 'in' ? `
+      <div class="demo-pills">
+        <div style="width:100%;font-size:12px;font-weight:700;color:var(--muted);text-align:center">Accès rapide (comptes démo pour tester)</div>
+        <button type="button" onclick="quickLogin('admin@excellence.tn','admin123')">Admin</button>
+        <button type="button" onclick="quickLogin('karim@excellence.tn','prof123')">Prof. Karim</button>
+        <button type="button" onclick="quickLogin('parent@excellence.tn','client123')">Parent / Client</button>
+      </div>` : ''}
+  </div></div>`;
+}
+async function quickLogin(email, password) {
+  const d = await api('login', 'POST', { email, password });
+  U = d.user; await refreshNotifs();
+  toast('Connecté : ' + U.name);
+  location.hash = U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
+}
+async function doLogin(e) {
+  const d = await api('login', 'POST', fd(e));
+  U = d.user; await refreshNotifs();
+  toast('Bienvenue ' + U.name);
+  location.hash = U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
+}
+async function doSignup(e) {
+  const o = fd(e);
+  await api('signup', 'POST', o);
+  const d = await api('login', 'POST', o);
+  U = d.user; await refreshNotifs();
+  toast('Compte créé avec succès !');
+  location.hash = '#/account';
+}
+async function reqReset(e) {
+  const o = fd(e);
+  const d = await api('reset/request', 'POST', o);
+  resetState = { step: 2, email: o.email, demoCode: d.demo_code };
+  toast('Code de vérification généré');
+  route();
+}
+async function confirmReset(e) {
+  const o = fd(e);
+  await api('reset/confirm', 'POST', { email: resetState.email, code: o.code, password: o.password });
+  authMode = 'in'; resetState = { step: 1, email: '', demoCode: '' };
+  toast('Mot de passe réinitialisé ! Connectez-vous.');
+  route();
+}
+
+/* ==================== CLIENT ACCOUNT & TEACHER SPACE ==================== */
+async function accountPage() {
+  const d = await api('my');
+  $('#view').innerHTML = `<div class="wrap"><section class="sec">
+    <div class="sec-head">
+      <div><div class="eyebrow">Mon espace</div><h2>Bonjour, ${esc(U.name)}</h2></div>
+      <div style="display:flex;gap:10px"><a class="btn ghost" href="#/store">Bibliothèque</a><a class="btn brand" href="#/inscription">Nouvelle inscription</a></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin-bottom:14px">Mes commandes bibliothèque</h3>
+        <div class="tbl"><table><tr><th>Date</th><th>Articles</th><th>Total</th><th>Statut</th></tr>
+        ${d.orders.map(o => `<tr><td>${o.date}</td><td>${o.items.map(i => esc(i.title) + ' ×' + i.qty).join('<br>')}</td><td><b>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</b></td><td>${badge(o.status)}</td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune commande</td></tr>'}</table></div>
+      </div>
+      <div class="card">
+        <h3 style="margin-bottom:14px">Mes demandes d'inscription</h3>
+        <div class="tbl"><table><tr><th>Date</th><th>Élève</th><th>Niveau</th><th>Statut</th></tr>
+        ${d.registrations.map(r => `<tr><td>${r.date}</td><td>${esc(r.prenom + ' ' + r.nom)}</td><td>${esc(r.niveau)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune inscription</td></tr>'}</table></div>
+      </div>
+    </div>
+    <div style="margin-top:22px">${pwCard()}</div>
+  </section></div>`;
+}
+
+function pwCard() {
+  return `<div class="card"><h3 style="margin-bottom:14px">Sécurité — Changer le mot de passe</h3>
+    <form class="form-grid" onsubmit="chPw(event)">
+      <div class="field"><label>Mot de passe actuel</label><input type="password" name="old" required></div>
+      <div class="field"><label>Nouveau mot de passe (6+)</label><input type="password" name="new" minlength="6" required></div>
+      <div class="field" style="justify-content:end"><button class="btn brand">Mettre à jour</button></div>
+    </form></div>`;
+}
+async function chPw(e) { const f = e.target; await api('password', 'POST', fd(e)); f.reset(); toast('Mot de passe modifié'); }
+
+async function profPage() {
+  const q = `summary?month=${month}` + (U.role === 'admin' && tsel ? '&teacher=' + tsel : '');
+  const s = await api(q);
+  $('#view').innerHTML = `<div class="wrap"><section class="sec">${teacherView(s, false)}</section></div>`;
+}
+
+function teacherView(s, adm) {
+  return `
+    <div class="main-head">
+      <div>
+        <div class="eyebrow">Espace Professeur</div>
+        <h2>${esc(s.teacher.nom)}</h2>
+        <p style="color:var(--muted);margin:4px 0 0">${esc(s.teacher.matiere || 'Enseignant')} · Tarif : <b>${fmt(s.teacher.rate)}/h</b></p>
+      </div>
+      <div style="display:flex;gap:10px;align-items:center">
+        <input type="month" value="${s.month}" onchange="month=this.value;${adm ? 'renderAdmin()' : 'profPage()'}">
+        ${adm ? `<button class="btn ok" onclick="paySal('${s.teacher.id}')">Payer le reste (${fmt(Math.max(0, s.due - s.paid))})</button>` : ''}
+      </div>
+    </div>
+    <div class="kpi-grid">
+      <div class="kpi"><span>Séances effectuées</span><b>${s.sessions.length}</b></div>
+      <div class="kpi"><span>Heures enseignées</span><b>${s.hours} h</b></div>
+      <div class="kpi"><span>Élèves différents</span><b>${s.students}</b></div>
+      <div class="kpi ok"><span>Présences élèves</span><b>${s.present}</b></div>
+      <div class="kpi bad"><span>Absences élèves</span><b>${s.absent}</b></div>
+      <div class="kpi"><span>Salaire dû</span><b>${fmt(s.due)}</b></div>
+      <div class="kpi ok"><span>Déjà payé</span><b>${fmt(s.paid)}</b></div>
+      <div class="kpi gold"><span>Reste à payer</span><b>${fmt(Math.max(0, s.due - s.paid))}</b></div>
+    </div>
+    <div class="card">
+      <h3 style="margin-bottom:14px">Détail des séances (${s.month})</h3>
+      <div class="tbl"><table>
+        <tr><th>Date</th><th>Matière / Groupe</th><th>Heures</th><th>Professeur</th><th>Élèves présents</th><th>Absents</th></tr>
+        ${s.sessions.map(x => `<tr>
+          <td>${x.date}</td><td><b>${esc(x.subject || 'Cours')}</b></td><td>${x.hours} h</td>
+          <td><span class="chip ${x.tp ? 'ok' : 'bad'}">${x.tp ? 'Présent' : 'Absent'}</span></td>
+          <td>${x.present.map(esc).join(', ') || '—'}</td>
+          <td style="color:var(--bad)">${x.absent.map(esc).join(', ') || '—'}</td>
+        </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucune séance ce mois-ci.</td></tr>'}
+      </table></div>
+    </div>`;
+}
+
+/* ==================== ADMIN PANEL ==================== */
+function badge(s) {
+  const c = s === 'payée' || s === 'acceptée' ? 'ok' : s === 'attente' ? 'gold' : 'bad';
+  return `<span class="chip ${c}">${esc(s)}</span>`;
+}
+const nameOf = (arr, id) => (arr.find(a => a.id === id) || {}).nom || '—';
+
+async function loadAll() {
+  const k = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses'];
+  const r = await Promise.all(k.map(x => api('c/' + x)));
+  k.forEach((x, i) => A[x] = r[i]);
+  P = A.products;
+}
+async function adminPage() { await loadAll(); await renderAdmin(); }
+async function mut(fn, msg) { await fn(); await loadAll(); await refreshNotifs(); await renderAdmin(); if (msg) toast(msg); }
+
+async function renderAdmin() {
+  const pReg = A.registrations.filter(r => r.status === 'attente').length;
+  const pOrd = A.orders.filter(o => o.status === 'attente').length;
+  const items = [
+    ['dash', IC.dash, 'Tableau de bord', 0],
+    ['reg', IC.file, 'Inscriptions', pReg],
+    ['stu', IC.users, 'Élèves', 0],
+    ['tea', IC.award, 'Professeurs', 0],
+    ['ses', IC.cal, 'Séances & Absences', 0],
+    ['tsp', IC.user, 'Espace Professeur', 0],
+    ['lib', IC.book, 'Bibliothèque & Commandes', pOrd],
+    ['fin', IC.wallet, 'Financement', 0],
+    ['set', IC.gear, 'Paramètres', 0],
+  ];
+  $('#view').innerHTML = `
+    <div class="dash">
+      <aside class="side">
+        <div class="side-lbl">Administration</div>
+        ${items.map(([k, ic, label, cnt]) => `<a href="#/admin/${k}" class="${atab === k ? 'on' : ''}">${ic}<span>${label}</span>${cnt ? `<span class="cnt">${cnt}</span>` : ''}</a>`).join('')}
+      </aside>
+      <div class="main" id="am"></div>
+    </div>`;
+  $('#am').innerHTML = await AV[atab]();
+}
+
+const AV = {
+  dash() {
+    const inc = sum(A.payments), exp = sum(A.expenses), imp = sum(A.invoices.filter(i => !i.paid));
+    const pReg = A.registrations.filter(r => r.status === 'attente').length;
+    const pOrd = A.orders.filter(o => o.status === 'attente').length;
+    return `
+      <div class="main-head"><div><div class="eyebrow">Vue d'ensemble</div><h2>Tableau de bord</h2></div>
+      <div style="display:flex;gap:8px"><a class="btn sm brand" href="#/admin/ses">+ Nouvelle séance</a><a class="btn sm gold" href="#/admin/fin">+ Facture</a></div></div>
+      <div class="kpi-grid">
+        <div class="kpi click" onclick="location.hash='#/admin/stu'"><span>Élèves inscrits</span><b>${A.students.length}</b></div>
+        <div class="kpi click" onclick="location.hash='#/admin/tea'"><span>Professeurs</span><b>${A.teachers.length}</b></div>
+        <div class="kpi click gold" onclick="location.hash='#/admin/reg'"><span>Inscriptions en attente</span><b>${pReg}</b></div>
+        <div class="kpi click gold" onclick="location.hash='#/admin/lib'"><span>Commandes en attente</span><b>${pOrd}</b></div>
+        <div class="kpi click ok" onclick="location.hash='#/admin/fin'"><span>Total Recettes</span><b>${fmt(inc)}</b></div>
+        <div class="kpi click" onclick="location.hash='#/admin/fin'"><span>Total Dépenses</span><b>${fmt(exp)}</b></div>
+        <div class="kpi click ${inc - exp >= 0 ? 'ok' : 'bad'}" onclick="location.hash='#/admin/fin'"><span>Solde Net</span><b>${fmt(inc - exp)}</b></div>
+        <div class="kpi click bad" onclick="location.hash='#/admin/fin'"><span>Factures Impayées</span><b>${fmt(imp)}</b></div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h3>Dernières inscriptions</h3><a href="#/admin/reg" style="font-size:13px;font-weight:700">Tout voir →</a></div>
+          <div class="tbl"><table><tr><th>Élève</th><th>Niveau</th><th>Statut</th></tr>
+          ${[...A.registrations].reverse().slice(0, 5).map(r => `<tr><td><b>${esc(r.prenom + ' ' + r.nom)}</b><br><small style="color:var(--muted)">${esc(r.tel)}</small></td><td>${esc(r.niveau)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3" style="color:var(--muted)">Aucune</td></tr>'}</table></div>
+        </div>
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h3>Dernières commandes</h3><a href="#/admin/lib" style="font-size:13px;font-weight:700">Tout voir →</a></div>
+          <div class="tbl"><table><tr><th>Client</th><th>Total</th><th>Statut</th></tr>
+          ${[...A.orders].reverse().slice(0, 5).map(o => `<tr><td><b>${esc(o.client)}</b><br><small style="color:var(--muted)">${o.date}</small></td><td>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</td><td>${badge(o.status)}</td></tr>`).join('') || '<tr><td colspan="3" style="color:var(--muted)">Aucune</td></tr>'}</table></div>
+        </div>
+      </div>`;
+  },
+
+  reg() {
+    return `<div class="main-head"><h2>Demandes d'inscription</h2></div>
+      <div class="card"><div class="tbl"><table>
+        <tr><th>Date</th><th>Élève</th><th>Niveau & Matières</th><th>Parent / Tél</th><th>Statut</th><th>Actions</th></tr>
+        ${[...A.registrations].reverse().map(r => `<tr>
+          <td>${r.date}</td>
+          <td><b>${esc(r.prenom + ' ' + r.nom)}</b>${r.notes ? `<br><small style="color:var(--muted)">${esc(r.notes)}</small>` : ''}</td>
+          <td>${esc(r.niveau)}<br><small style="color:var(--muted)">${esc(r.matieres || '')}</small></td>
+          <td>${esc(r.parent)}<br><small style="color:var(--muted)">${esc(r.tel)}</small></td>
+          <td>${badge(r.status)}</td>
+          <td>${r.status === 'attente' ? `<button class="btn sm ok" onclick="act('accept_reg','${r.id}')">Accepter</button> <button class="btn sm bad" onclick="act('reject_reg','${r.id}')">Refuser</button>` : '—'}</td>
+        </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucune demande</td></tr>'}
+      </table></div></div>`;
+  },
+
+  stu() {
+    return `<div class="main-head"><h2>Élèves</h2><button class="btn gold sm" onclick="monthly()">Générer les factures du mois</button></div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un élève</h3>
+        <form class="form-grid" onsubmit="addDoc(event,'students')">
+          <div class="field"><label>Nom complet *</label><input name="nom" required></div>
+          <div class="field"><label>Niveau</label><input name="niveau" placeholder="Ex: Bac Maths"></div>
+          <div class="field"><label>Téléphone</label><input name="tel"></div>
+          <div class="field"><label>Mensualité (DT)</label><input type="number" step="0.001" name="fee" value="0"></div>
+          <div class="field" style="justify-content:end"><button class="btn brand">Ajouter</button></div>
+        </form>
+      </div>
+      <div class="card"><div class="tbl"><table>
+        <tr><th>Élève</th><th>Niveau</th><th>Téléphone</th><th>Mensualité</th><th>Absences</th><th>Impayés</th><th>Actions</th></tr>
+        ${A.students.map(s => {
+          const ab = A.sessions.reduce((n, x) => n + (x.att && x.att[s.id] === false ? 1 : 0), 0);
+          const imp = sum(A.invoices.filter(i => !i.paid && (i.student_id === s.id || i.client === s.nom)));
+          return `<tr>
+            <td><a href="#" onclick="openStudent('${s.id}');return false" style="font-weight:700">${esc(s.nom)}</a></td>
+            <td>${esc(s.niveau || '—')}</td><td>${esc(s.tel || '—')}</td><td>${fmt(s.fee)}</td>
+            <td><span class="chip ${ab ? 'bad' : 'ok'}">${ab}</span></td>
+            <td style="color:${imp ? 'var(--bad)' : 'var(--ok)'};font-weight:700">${fmt(imp)}</td>
+            <td><button class="btn sm soft" onclick="openStudent('${s.id}')">Dossier</button> <button class="btn sm bad" onclick="delDoc('students','${s.id}')">Suppr</button></td>
+          </tr>`;
+        }).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucun élève</td></tr>'}
+      </table></div></div>`;
+  },
+
+  tea() {
+    return `<div class="main-head"><h2>Professeurs</h2></div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un professeur</h3>
+        <form class="form-grid" onsubmit="addDoc(event,'teachers')">
+          <div class="field"><label>Nom complet *</label><input name="nom" required></div>
+          <div class="field"><label>Matière</label><input name="matiere" placeholder="Mathématiques"></div>
+          <div class="field"><label>Téléphone</label><input name="tel"></div>
+          <div class="field"><label>Tarif / heure (DT) *</label><input type="number" step="0.001" name="rate" required></div>
+          <div class="field"><label>Email de connexion (optionnel)</label><input type="email" name="email" placeholder="prof@excellence.tn"></div>
+          <div class="field"><label>Mot de passe (6+)</label><input type="password" name="password" minlength="6"></div>
+          <div class="field" style="justify-content:end"><button class="btn brand">Ajouter</button></div>
+        </form>
+      </div>
+      <div class="card"><div class="tbl"><table>
+        <tr><th>Nom</th><th>Matière</th><th>Tél</th><th>Tarif/h</th><th>Compte</th><th>Actions</th></tr>
+        ${A.teachers.map(t => `<tr>
+          <td><b>${esc(t.nom)}</b></td><td>${esc(t.matiere || '—')}</td><td>${esc(t.tel || '—')}</td><td>${fmt(t.rate)}</td>
+          <td>${t.email ? `<span class="chip ok">${esc(t.email)}</span>` : '<span class="chip gray">Sans compte</span>'}</td>
+          <td><button class="btn sm brand" onclick="tsel='${t.id}';location.hash='#/admin/tsp'">Espace Prof</button> <button class="btn sm bad" onclick="delDoc('teachers','${t.id}')">Suppr</button></td>
+        </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucun professeur</td></tr>'}
+      </table></div></div>`;
+  },
+
+  ses() {
+    return `<div class="main-head"><h2>Séances & Suivi des absences</h2></div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Enregistrer une séance (Appel)</h3>
+        <form onsubmit="addSes(event)">
+          <div class="form-grid" style="margin-bottom:16px">
+            <div class="field"><label>Date *</label><input type="date" name="date" value="${today()}" required></div>
+            <div class="field"><label>Professeur *</label><select name="teacher" required>${A.teachers.map(t => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select></div>
+            <div class="field"><label>Matière / Groupe</label><input name="subject" placeholder="Ex: Maths Bac Gr.1"></div>
+            <div class="field"><label>Durée (heures) *</label><input type="number" step="0.25" name="hours" value="1.5" required></div>
+            <div class="field" style="justify-content:end"><label style="flex-direction:row;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="tp" checked> Professeur présent</label></div>
+          </div>
+          <div style="font-size:13px;font-weight:700;margin-bottom:10px">Élèves présents (décochez les absents) :</div>
+          <div class="grid-4" style="margin-bottom:18px">${A.students.map(s => `<label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:13.5px"><input type="checkbox" name="st_${s.id}" checked> ${esc(s.nom)}</label>`).join('') || '<span style="color:var(--muted)">Ajoutez d\'abord des élèves.</span>'}</div>
+          <button class="btn brand">Enregistrer la séance</button>
+        </form>
+      </div>
+      <div class="card"><h3 style="margin-bottom:14px">Historique des séances</h3><div class="tbl"><table>
+        <tr><th>Date</th><th>Professeur</th><th>Matière</th><th>Heures</th><th>Prof</th><th>Présents</th><th>Absents</th><th></th></tr>
+        ${[...A.sessions].reverse().map(x => {
+          const ids = Object.keys(x.att || {});
+          return `<tr><td>${x.date}</td><td><a href="#" onclick="tsel='${x.teacher}';location.hash='#/admin/tsp';return false">${esc(nameOf(A.teachers, x.teacher))}</a></td>
+            <td>${esc(x.subject || '—')}</td><td>${x.hours} h</td>
+            <td><span class="chip ${x.tp ? 'ok' : 'bad'}">${x.tp ? 'Présent' : 'Absent'}</span></td>
+            <td><span class="chip ok">${ids.filter(i => x.att[i]).length}</span></td>
+            <td style="color:var(--bad)">${ids.filter(i => !x.att[i]).map(i => esc(nameOf(A.students, i))).join(', ') || '—'}</td>
+            <td><button class="btn sm bad" onclick="delDoc('sessions','${x.id}')">${IC.x}</button></td></tr>`;
+        }).join('') || '<tr><td colspan="8" style="color:var(--muted)">Aucune séance</td></tr>'}
+      </table></div></div>`;
+  },
+
+  async tsp() {
+    if (!tsel || !A.teachers.find(t => t.id === tsel)) tsel = (A.teachers[0] || {}).id || '';
+    if (!tsel) return `<div class="main-head"><h2>Espace Professeur</h2></div><div class="card">Ajoutez d'abord un professeur dans l'onglet Professeurs.</div>`;
+    const s = await api(`summary?teacher=${tsel}&month=${month}`);
+    return `<div class="card" style="margin-bottom:20px;padding:14px 20px;display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+      <strong style="font-size:13.5px">Professeur :</strong>
+      <select onchange="tsel=this.value;renderAdmin()">${A.teachers.map(t => `<option value="${t.id}" ${t.id === tsel ? 'selected' : ''}>${esc(t.nom)}</option>`).join('')}</select>
+    </div>${teacherView(s, true)}`;
+  },
+
+  lib() {
+    return `<div class="main-head"><h2>Bibliothèque & Commandes</h2></div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un produit (avec photo & description)</h3>
+        <form class="form-grid" onsubmit="addProduct(event)">
+          <div class="field"><label>Titre *</label><input name="title" required placeholder="Ex: Manuel Maths Bac"></div>
+          <div class="field"><label>Catégorie</label><input name="category" placeholder="Mathématiques, Packs..."></div>
+          <div class="field"><label>Niveau</label><input name="level" placeholder="Ex: Baccalauréat"></div>
+          <div class="field"><label>Prix (DT) *</label><input type="number" step="0.001" name="price" required></div>
+          <div class="field"><label>Stock initial</label><input type="number" name="stock" value="10"></div>
+          <div class="field"><label>Photo du produit</label><input type="file" accept="image/*" onchange="uploadFile(event,'prod-img-prev')"></div>
+          <div class="field full"><label>Description détaillée</label><textarea name="description" placeholder="Contenu du manuel, nombre d'exercices, corrigés..."></textarea></div>
+          <div class="field full" style="flex-direction:row;align-items:center;gap:14px">
+            <button class="btn brand">Ajouter à la bibliothèque</button>
+            <img id="prod-img-prev" class="thumb" style="display:none">
+          </div>
+        </form>
+      </div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Catalogue (${A.products.length})</h3><div class="tbl"><table>
+        <tr><th>Photo</th><th>Produit</th><th>Catégorie / Niveau</th><th>Prix</th><th>Stock</th><th>Actions</th></tr>
+        ${A.products.map(p => `<tr>
+          <td><img class="thumb" src="${esc(p.image || '/img/book-maths.jpg')}"></td>
+          <td><b>${esc(p.title)}</b><br><small style="color:var(--muted)">${esc((p.description || '').slice(0, 80))}</small></td>
+          <td><span class="chip">${esc(p.category || '—')}</span> <span class="chip gold">${esc(p.level || '—')}</span></td>
+          <td><b>${fmt(p.price)}</b></td>
+          <td><span class="chip ${p.stock <= 5 ? 'bad' : 'ok'}">${p.stock}</span></td>
+          <td><button class="btn sm soft" onclick="restock('${p.id}')">+ Stock</button> <button class="btn sm bad" onclick="delDoc('products','${p.id}')">${IC.x}</button></td>
+        </tr>`).join('')}
+      </table></div></div>
+      <div class="card"><h3 style="margin-bottom:14px">Commandes clients</h3><div class="tbl"><table>
+        <tr><th>Date</th><th>Client</th><th>Articles</th><th>Total</th><th>Statut</th><th>Actions</th></tr>
+        ${[...A.orders].reverse().map(o => `<tr>
+          <td>${o.date}</td><td><b>${esc(o.client)}</b><br><small style="color:var(--muted)">${esc(o.tel)}</small></td>
+          <td>${o.items.map(i => esc(i.title) + ' ×' + i.qty).join('<br>')}</td>
+          <td><b>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</b></td>
+          <td>${badge(o.status)}</td>
+          <td>
+            ${o.status === 'attente' ? `<button class="btn sm ok" onclick="act('pay_order','${o.id}')">Encaisser & Facturer</button> <button class="btn sm bad" onclick="act('cancel_order','${o.id}')">Annuler</button>` : ''}
+            ${o.invoice_id ? `<button class="btn sm ghost" onclick="printInv('${o.invoice_id}')">${IC.print} ${esc(o.invoice_no || 'Facture')}</button>` : ''}
+          </td>
+        </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucune commande</td></tr>'}
+      </table></div></div>`;
+  },
+
+  fin() {
+    const inc = sum(A.payments), exp = sum(A.expenses), imp = sum(A.invoices.filter(i => !i.paid));
+    return `<div class="main-head"><h2>Financement & Comptabilité</h2><button class="btn gold sm" onclick="monthly()">Facturer les mensualités</button></div>
+      <div class="kpi-grid">
+        <div class="kpi ok"><span>Recettes</span><b>${fmt(inc)}</b></div>
+        <div class="kpi"><span>Dépenses</span><b>${fmt(exp)}</b></div>
+        <div class="kpi ${inc - exp >= 0 ? 'ok' : 'bad'}"><span>Solde Net</span><b>${fmt(inc - exp)}</b></div>
+        <div class="kpi bad"><span>Impayés</span><b>${fmt(imp)}</b></div>
+      </div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Créer une facture</h3>
+        <form class="form-grid" onsubmit="newInv(event)">
+          <div class="field"><label>Client / Élève *</label><input name="client" list="cl" required><datalist id="cl">${A.students.map(s => `<option value="${esc(s.nom)}">`).join('')}</datalist></div>
+          <div class="field"><label>Désignation *</label><input name="label" required placeholder="Ex: Mensualité Décembre"></div>
+          <div class="field"><label>Montant (DT) *</label><input type="number" step="0.001" name="amount" required></div>
+          <div class="field" style="justify-content:end"><button class="btn brand">Créer la facture</button></div>
+        </form>
+      </div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Factures</h3><div class="tbl"><table>
+        <tr><th>N°</th><th>Date</th><th>Client</th><th>Désignation</th><th>Montant</th><th>Statut</th><th>Actions</th></tr>
+        ${[...A.invoices].reverse().map(i => `<tr>
+          <td><b>${i.no}</b></td><td>${i.date}</td><td>${esc(i.client)}</td><td>${esc(i.label)}</td><td><b>${fmt(i.amount)}</b></td>
+          <td><span class="chip ${i.paid ? 'ok' : 'bad'}">${i.paid ? 'Payée' : 'Impayée'}</span></td>
+          <td>${i.paid ? '' : `<button class="btn sm ok" onclick="act('pay_invoice','${i.id}')">Encaisser</button> `}<button class="btn sm ghost" onclick="printInv('${i.id}')">${IC.print} Imprimer</button></td>
+        </tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucune facture</td></tr>'}
+      </table></div></div>
+      <div class="grid-2">
+        <div class="card"><h3 style="margin-bottom:14px">Dépenses</h3>
+          <form class="form-grid" style="margin-bottom:14px" onsubmit="addDoc(event,'expenses')">
+            <div class="field"><input name="label" required placeholder="Loyer, électricité..."></div>
+            <div class="field"><input type="number" step="0.001" name="amount" required placeholder="Montant DT"></div>
+            <button class="btn brand sm">Ajouter</button>
+          </form>
+          <div class="tbl"><table><tr><th>Date</th><th>Libellé</th><th>Montant</th></tr>
+          ${[...A.expenses].reverse().map(e => `<tr><td>${e.date || '—'}</td><td>${esc(e.label)}</td><td><b>${fmt(e.amount)}</b></td></tr>`).join('') || '<tr><td colspan="3" style="color:var(--muted)">Aucune</td></tr>'}</table></div>
+        </div>
+        <div class="card"><h3 style="margin-bottom:14px">Paiements reçus</h3>
+          <div class="tbl"><table><tr><th>Date</th><th>Libellé</th><th>Montant</th></tr>
+          ${[...A.payments].reverse().map(p => `<tr><td>${p.date}</td><td>${esc(p.label)}</td><td style="color:var(--ok);font-weight:700">+${fmt(p.amount)}</td></tr>`).join('') || '<tr><td colspan="3" style="color:var(--muted)">Aucun</td></tr>'}</table></div>
+        </div>
+      </div>`;
+  },
+
+  set() {
+    return `<div class="main-head"><h2>Paramètres du centre</h2></div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Informations publiques & Localisation</h3>
+        <form class="form-grid" onsubmit="saveSite(event)">
+          ${[['name', 'Nom du centre'], ['slogan', 'Slogan'], ['address', 'Adresse affichée'], ['map', 'Adresse Google Maps'], ['phone', 'Téléphone'], ['email', 'Email'], ['hours', 'Horaires d\'ouverture']].map(([k, l]) => `<div class="field"><label>${l}</label><input name="${k}" value="${esc(S[k])}"></div>`).join('')}
+          <div class="field"><label>Image de couverture (Hero)</label><input type="file" accept="image/*" onchange="uploadFile(event,'hero-prev')"></div>
+          <div class="field full"><label>Description (À propos)</label><textarea name="about">${esc(S.about)}</textarea></div>
+          <div class="field full" style="flex-direction:row;align-items:center;gap:14px"><button class="btn brand">Enregistrer les paramètres</button><img id="hero-prev" class="thumb" src="${esc(S.hero_image || '/img/hero.jpg')}"></div>
+        </form>
+      </div>${pwCard()}`;
+  }
+};
+
+/* Linked Student Dossier Modal */
+function openStudent(id) {
+  const s = A.students.find(x => x.id === id);
+  if (!s) return;
+  const sess = A.sessions.filter(x => x.att && id in x.att);
+  const invs = A.invoices.filter(i => i.student_id === id || i.client === s.nom);
+  $('#modal-root').innerHTML = `
+    <div class="modal-bg" onclick="if(event.target===this)closeModal()">
+      <div class="modal">
+        <div class="modal-head">
+          <div><h3>Dossier élève : ${esc(s.nom)}</h3><small style="color:var(--muted)">${esc(s.niveau || '')} · ${esc(s.tel || '')} · Mensualité ${fmt(s.fee)}</small></div>
+          <button class="icon-btn" onclick="closeModal()">${IC.x}</button>
+        </div>
+        <div class="modal-body">
+          <h4 style="margin-bottom:10px">Assiduité (${sess.length} séances)</h4>
+          <div class="tbl" style="margin-bottom:20px"><table><tr><th>Date</th><th>Matière</th><th>Professeur</th><th>Statut</th></tr>
+          ${sess.map(x => `<tr><td>${x.date}</td><td>${esc(x.subject || '—')}</td><td>${esc(nameOf(A.teachers, x.teacher))}</td><td><span class="chip ${x.att[id] ? 'ok' : 'bad'}">${x.att[id] ? 'Présent' : 'Absent'}</span></td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune séance</td></tr>'}</table></div>
+          <h4 style="margin-bottom:10px">Factures liées (${invs.length})</h4>
+          <div class="tbl"><table><tr><th>N°</th><th>Désignation</th><th>Montant</th><th>Statut</th><th></th></tr>
+          ${invs.map(i => `<tr><td><b>${i.no}</b></td><td>${esc(i.label)}</td><td>${fmt(i.amount)}</td><td><span class="chip ${i.paid ? 'ok' : 'bad'}">${i.paid ? 'Payée' : 'Impayée'}</span></td><td>${i.paid ? '' : `<button class="btn sm ok" onclick="act('pay_invoice','${i.id}');closeModal()">Encaisser</button> `}<button class="btn sm ghost" onclick="printInv('${i.id}')">Imprimer</button></td></tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">Aucune facture</td></tr>'}</table></div>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function uploadFile(e, prevId) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    const res = await api('upload', 'POST', { data: reader.result });
+    uploadedImg = res.url;
+    const img = $('#' + prevId);
+    if (img) { img.src = res.url; img.style.display = 'block'; }
+    toast('Image téléchargée');
+  };
+  reader.readAsDataURL(file);
+}
+
+const act = (a, id) => mut(() => api('act/' + a, 'POST', { id }), 'Action effectuée');
+const addDoc = async (e, k) => { const o = fd(e); await mut(() => api('c/' + k, 'POST', o), 'Ajouté avec succès'); };
+async function addProduct(e) {
+  const o = fd(e);
+  if (uploadedImg) o.image = uploadedImg;
+  uploadedImg = '';
+  await mut(() => api('c/products', 'POST', o), 'Produit ajouté à la bibliothèque');
+}
+const delDoc = (k, id) => confirm('Confirmer la suppression ?') && mut(() => api('c/' + k + '/' + id, 'DELETE'), 'Supprimé');
+const monthly = async () => { let n = 0; await mut(async () => { n = (await api('act/monthly', 'POST', {})).created; }); toast(n + ' facture(s) générée(s)'); };
+const newInv = e => { const o = fd(e); return mut(() => api('act/invoice', 'POST', o), 'Facture créée'); };
+const paySal = t => mut(() => api('act/pay_salary', 'POST', { teacher: t, month }), 'Salaire enregistré');
+const restock = async id => {
+  const n = +prompt('Quantité à ajouter au stock ?');
+  if (n) {
+    const p = A.products.find(x => x.id === id);
+    await mut(() => api('c/products/' + id, 'PUT', { stock: (+p.stock || 0) + n }), 'Stock mis à jour');
+  }
+};
+async function addSes(e) {
+  e.preventDefault();
+  const f = new FormData(e.target), att = {};
+  A.students.forEach(s => att[s.id] = f.has('st_' + s.id));
+  await mut(() => api('c/sessions', 'POST', { date: f.get('date'), teacher: f.get('teacher'), subject: f.get('subject'), hours: +f.get('hours'), tp: f.has('tp'), att }), 'Séance enregistrée');
+}
+async function saveSite(e) {
+  const o = fd(e);
+  if (uploadedImg) { o.hero_image = uploadedImg; uploadedImg = ''; }
+  S = await api('site', 'PUT', o);
+  document.title = S.name;
+  toast('Paramètres enregistrés');
+  renderNav('admin');
+}
+
+function printInv(id) {
+  const i = A.invoices.find(x => x.id === id);
+  if (!i) return;
+  const w = window.open('');
+  w.document.write(`<!DOCTYPE html><html><head><title>Facture ${i.no}</title><style>body{font-family:Segoe UI,sans-serif;max-width:720px;margin:40px auto;color:#0f172a}header{display:flex;justify-content:space-between;border-bottom:2px solid #0b162c;padding-bottom:16px;margin-bottom:24px}h1{margin:0;color:#0b162c}table{width:100%;border-collapse:collapse;margin:20px 0}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}th{background:#f1f5f9}.st{display:inline-block;padding:6px 14px;border-radius:99px;font-weight:700;background:${i.paid ? '#d1fae5;color:#065f46' : '#fee2e2;color:#991b1b'}}</style></head>
+  <body><header><div><h1>${esc(S.name)}</h1><div>${esc(S.address)}<br>${esc(S.phone)} · ${esc(S.email)}</div></div><div style="text-align:right"><h2>Facture ${i.no}</h2><div>Date : ${i.date}</div></div></header>
+  <p>Facturé à : <strong>${esc(i.client)}</strong></p>
+  <table><tr><th>Désignation</th><th style="text-align:right">Montant</th></tr><tr><td>${esc(i.label)}</td><td style="text-align:right">${fmt(i.amount)}</td></tr><tr><th>Total</th><th style="text-align:right">${fmt(i.amount)}</th></tr></table>
+  <p>Statut : <span class="st">${i.paid ? 'PAYÉE' : 'À PAYER'}</span></p></body></html>`);
+  w.document.close();
+  w.print();
+}
+
+boot();
