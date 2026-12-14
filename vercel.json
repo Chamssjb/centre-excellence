@@ -1,6 +1,6 @@
 {
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index.py" },
-    { "source": "/uploads/(.*)", "destination": "/api/index.py" }
+    { "source": "/api/(.*)", "destination": "/api/index?_p=$1" },
+    { "source": "/uploads/(.*)", "destination": "/api/index?_u=$1" }
   ]
 }

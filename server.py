@@ -389,7 +389,10 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         p = urlparse(self.path)
-        if p.path.startswith('/api/'):
+        q = parse_qs(p.query)
+        if '_u' in q:
+            return self.static('/uploads/' + q['_u'][0])
+        if p.path.startswith('/api/') or '_p' in q:
             return self.api('GET', p)
         self.static(p.path)
 
@@ -435,7 +438,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(500, {'error': 'Erreur serveur'})
 
     def route(self, m, p):
-        path, q = p.path[5:], {k: v[0] for k, v in parse_qs(p.query).items()}
+        q = {k: v[0] for k, v in parse_qs(p.query).items()}
+        path = q.pop('_p', '').lstrip('/') if '_p' in q else p.path[5:]
         u = self.user()
 
         # ----- PUBLIC -----
