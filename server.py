@@ -13,7 +13,7 @@ DB_PATH = '/tmp/data.db' if IS_VERCEL else os.path.join(BASE, 'data.db')
 PORT = int(os.environ.get('PORT', 8000))
 HOST = os.environ.get('HOST', '0.0.0.0')
 SECRET = os.environ.get('SESSION_SECRET', 'ce-excellence-2026-hmac-key-v2').encode()
-KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages']
+KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims']
 
 lock = threading.Lock()
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
@@ -93,6 +93,29 @@ DEFAULT_FAQ = [
     {'q': 'Comment se déroule le paiement des livres commandés en ligne ?', 'a': "Vous réservez vos ouvrages en ligne gratuitement, puis vous passez les récupérer et régler directement à l'accueil du centre. Une facture officielle Centre l'Excellence vous est remise."},
     {'q': 'Combien d’élèves y a-t-il par groupe ?', 'a': "Nos groupes sont volontairement limités à 12 élèves maximum afin de garantir un accompagnement individuel et un suivi réel de chaque élève."},
     {'q': 'Comment fonctionne le suivi des absences ?', 'a': "À chaque séance, l'appel des élèves et du professeur est enregistré sur la plateforme. L'administration dispose de l'historique complet dans le dossier de chaque élève."},
+]
+
+DEFAULT_TIMETABLE = [
+    {'day': 'Lundi', 'time': '17h00 – 18h30', 'subject': 'Mathématiques', 'teacher': 'Prof. Karim Belhaj', 'level': 'Bac Maths', 'room': 'Salle A1'},
+    {'day': 'Mardi', 'time': '17h30 – 19h00', 'subject': 'Physique-Chimie', 'teacher': 'Prof. Amira Jaziri', 'level': '3ème & Bac', 'room': 'Labo B2'},
+    {'day': 'Mercredi', 'time': '15h00 – 16h30', 'subject': 'Français & Méthodologie', 'teacher': 'Prof. Sami Dridi', 'level': 'Collège & Lycée', 'room': 'Salle A2'},
+    {'day': 'Jeudi', 'time': '17h00 – 18h30', 'subject': 'Mathématiques — Exercices', 'teacher': 'Prof. Karim Belhaj', 'level': '3ème Sciences', 'room': 'Salle A1'},
+    {'day': 'Vendredi', 'time': '16h30 – 18h00', 'subject': 'Physique — Travaux Dirigés', 'teacher': 'Prof. Amira Jaziri', 'level': 'Bac Sciences', 'room': 'Labo B2'},
+    {'day': 'Samedi', 'time': '09h00 – 11h00', 'subject': 'Bac Blanc & Coaching', 'teacher': 'Équipe Excellence', 'level': 'Baccalauréat', 'room': 'Grande Salle'},
+]
+
+DEFAULT_EXAMS = [
+    {'id': 'ex-1', 'date': '2026-12-20', 'subject': 'Mathématiques (Analyse)', 'type': 'Devoir de synthèse', 'room': 'Salle A1 · 09h00', 'status': 'À venir', 'note': None, 'comment': 'Chapitres 1 à 4 — Calculatrice autorisée'},
+    {'id': 'ex-2', 'date': '2026-12-24', 'subject': 'Physique-Chimie (Dipôle RC)', 'type': 'Bac Blanc n°1', 'room': 'Grande Salle · 10h00', 'status': 'À venir', 'note': None, 'comment': 'Sujet type examen national (2h)'},
+    {'id': 'ex-3', 'date': '2026-12-08', 'subject': 'Mathématiques (Probabilités)', 'type': 'Devoir de contrôle', 'room': 'Salle A1', 'status': 'Corrigé', 'note': 16.5, 'comment': 'Excellent travail, rédaction rigoureuse.'},
+    {'id': 'ex-4', 'date': '2026-12-03', 'subject': 'Physique (Électricité)', 'type': 'Devoir de contrôle', 'room': 'Labo B2', 'status': 'Corrigé', 'note': 15.0, 'comment': 'Très bonne maîtrise des lois, attention aux unités.'},
+    {'id': 'ex-5', 'date': '2026-11-26', 'subject': 'Français (Essai argumentatif)', 'type': 'Évaluation écrite', 'room': 'Salle A2', 'status': 'Corrigé', 'note': 14.5, 'comment': 'Bon plan structuré et vocabulaire précis.'},
+]
+
+DEFAULT_GIFTS = [
+    {'id': 'gift-1', 'level': 1, 'points': 100, 'title': "Cahier d'exercices Excellence offert", 'desc': 'Un cahier d’exercices de la bibliothèque offert gratuitement à l’accueil du centre.', 'image': '/img/book-physique.jpg'},
+    {'id': 'gift-2', 'level': 2, 'points': 250, 'title': 'Bon de réduction -20% Bibliothèque', 'desc': 'Valable sur tous les manuels et coffrets de révision de la bibliothèque.', 'image': '/img/book-maths.jpg'},
+    {'id': 'gift-3', 'level': 3, 'points': 500, 'title': 'Séance de soutien offerte ou Pack Bac -50%', 'desc': 'Récompense ultime pour avoir réussi les 30 questions du Niveau 3 sans aucune faute !', 'image': '/img/book-bac.jpg'},
 ]
 
 
@@ -584,6 +607,35 @@ class H(BaseHTTPRequestHandler):
             db.commit()
             notify('Mot de passe réinitialisé', 'Votre mot de passe a été modifié avec succès.', '#/account', user_id=u_row['id'])
             return self.send(200, {'ok': 1})
+
+        if m == 'GET' and path == 'student/portal':
+            claims = lst('claims')
+            if u:
+                claims = [c for c in claims if c.get('user') == u['id']]
+            return self.send(200, {
+                'timetable': DEFAULT_TIMETABLE,
+                'exams': DEFAULT_EXAMS,
+                'gifts': DEFAULT_GIFTS,
+                'claims': claims
+            })
+
+        if m == 'POST' and path == 'gifts/claim':
+            b = self.body()
+            gid = clean(b.get('gift_id'), 40)
+            gift = next((g for g in DEFAULT_GIFTS if g['id'] == gid), None)
+            nom = clean(b.get('nom') or (u['name'] if u else ''), 80)
+            tel = clean(b.get('tel'), 30)
+            if not gift or not nom or not tel:
+                return self.send(400, {'error': 'Cadeau, nom et téléphone requis'})
+            code = 'CAD-' + secrets.token_hex(3).upper()
+            claim = put('claims', {
+                'date': today(), 'code': code, 'gift_id': gift['id'], 'gift_title': gift['title'],
+                'nom': nom, 'tel': tel, 'user': u['id'] if u else None, 'status': 'validé'
+            })
+            notify("Cadeau réclamé", f"{nom} ({tel}) a débloqué : {gift['title']} (Code {code})", '#/admin/dash', role='admin')
+            if u:
+                notify("Cadeau confirmé", f"Votre bon {code} pour « {gift['title']} » est prêt au centre !", '#/student/cadeau', user_id=u['id'])
+            return self.send(200, {'ok': 1, 'claim': claim})
 
         if m == 'POST' and path == 'contact':
             b = self.body()

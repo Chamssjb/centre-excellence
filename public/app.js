@@ -34,6 +34,8 @@ const IC = {
   print: '<svg class="ic" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>',
   dl: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
   msg: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+  gift: '<svg class="ic" viewBox="0 0 24 24"><polyline points="20 12 20 22 4 22 4 12"/><rect x="2" y="7" width="20" height="5"/><line x1="12" y1="22" x2="12" y2="7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg>',
+  game: '<svg class="ic" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="4"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/></svg>',
 };
 
 // App State
@@ -41,6 +43,7 @@ let S = {}, P = [], PROGS = [], TIPS = [], TESTIS = [], FAQS = [], STATS = {}, U
 let NOTIFS = { items: [], unread: 0 }, notifOpen = false, cartOpen = false;
 let cart = JSON.parse(localStorage.getItem('cart') || '{}');
 let A = {}, atab = 'dash', tsel = '', month = today().slice(0, 7);
+let PORTAL = null, stab = 'emp';
 let storeQ = '', storeCat = 'Tous', prefillProg = null;
 let authMode = 'in', resetState = { step: 1, email: '', demoCode: '' };
 let uploadedImg = '';
@@ -332,6 +335,7 @@ function route() {
   const V = $('#view');
   if (pg === 'home') V.innerHTML = homePage();
   else if (pg === 'store') V.innerHTML = storePage();
+  else if (pg === 'student') { if (sub) stab = sub; studentHubPage(); }
   else if (pg === 'inscription') V.innerHTML = inscriptionPage();
   else if (pg === 'contact') V.innerHTML = `<div class="wrap"><section class="sec">${locationSection()}</section></div>`;
   else if (pg === 'login') V.innerHTML = loginPage();
@@ -367,9 +371,10 @@ function renderNav(pg = currentPage().pg) {
         <a class="brand" href="#/"><img class="brand-logo" src="/img/logo.jpg" alt="Logo"><span>${esc(S.name || "Centre l'Excellence")}</span></a>
         <nav class="nav-links">
           ${link('', 'Accueil')}
+          ${link('student', 'Espace Élève & Jeux')}
           ${link('store', 'Bibliothèque')}
           ${link('inscription', 'Inscription')}
-          ${link('contact', 'Localisation')}
+          ${link('contact', 'Contact')}
         </nav>
         <div class="nav-actions">
           <div class="mode-switch" title="Changer de mode d'affichage">
@@ -392,9 +397,9 @@ function renderBottomNav(pg = currentPage().pg) {
   $('#bottom-nav').innerHTML = `
     <nav class="bottom-nav">
       <a href="#/" class="${pg === 'home' ? 'on' : ''}">${IC.home}<span>Accueil</span></a>
+      <a href="#/student" class="${pg === 'student' ? 'on' : ''}">${IC.game}<span>Élève</span></a>
       <a href="#/store" class="${pg === 'store' ? 'on' : ''}">${IC.book}<span>Biblio</span></a>
-      <a href="#/inscription" class="${pg === 'inscription' ? 'on' : ''}">${IC.file}<span>Inscrire</span></a>
-      <a href="#/contact" class="${pg === 'contact' ? 'on' : ''}">${IC.pin}<span>Carte</span></a>
+      <a href="#/contact" class="${pg === 'contact' ? 'on' : ''}">${IC.pin}<span>Contact</span></a>
       <a href="${dest}" class="${['login', 'account', 'prof', 'admin'].includes(pg) ? 'on' : ''}">${IC.user}<span>${lbl}</span></a>
     </nav>`;
 }
@@ -1002,13 +1007,260 @@ async function confirmReset(e, inModal) {
   inModal ? openFloatWindow("Connexion", loginInnerHtml(true), 'sm') : route();
 }
 
+/* ==================== STUDENT HUB (EMPLOI, EXAMENS, CADEAUX, JEUX) ==================== */
+async function studentHubPage() {
+  if (!PORTAL) {
+    try { PORTAL = await api('student/portal'); } catch { PORTAL = { timetable: [], exams: [], gifts: [], claims: [] }; }
+  }
+  renderStudentHub();
+}
+
+window.renderStudentHub = function renderStudentHub() {
+  const gs = window.GameState;
+  const pts = gs ? gs.data.points : 0;
+  const compCount = gs ? gs.data.completed.length : 0;
+  const tabs = [
+    ['emp', IC.cal, 'Emploi du temps'],
+    ['exam', IC.file, 'Suivi Examens'],
+    ['cadeau', IC.gift, 'Cadeaux (' + pts + ' pts)'],
+    ['jeux', IC.game, 'Jeux · 3 Niveaux (' + compCount + '/3)'],
+  ];
+  let content = '';
+  if (stab === 'emp') content = renderTimetableTab();
+  else if (stab === 'exam') content = renderExamsTab();
+  else if (stab === 'cadeau') content = renderGiftsTab();
+  else content = renderGamesTab();
+
+  $('#view').innerHTML = `
+    <div class="wrap"><section class="sec">
+      <div class="sec-head">
+        <div>
+          <div class="eyebrow">Interface Client & Élève</div>
+          <h2>Suivi Scolaire, Cadeaux & Jeux</h2>
+          <p class="sec-sub">Consultez votre emploi du temps, vos examens, relevez les 3 défis de 30 questions (0 erreur) et gagnez des cadeaux !</p>
+        </div>
+        <div class="chip gold" style="padding:8px 14px;font-size:13.5px">${IC.award} ${pts} Points Excellence</div>
+      </div>
+      <div class="hub-tabs">
+        ${tabs.map(([k, ic, lbl]) => `<a href="#/student/${k}" class="${stab === k ? 'on' : ''}">${ic}<span>${lbl}</span></a>`).join('')}
+      </div>
+      ${content}
+    </section></div>`;
+};
+
+function renderTimetableTab() {
+  const tt = PORTAL?.timetable || [];
+  return `
+    <div class="grid-3">
+      ${tt.map(s => `
+        <div class="card lift tt-card">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="tt-day">${esc(s.day)}</span>
+            <span class="chip">${esc(s.room)}</span>
+          </div>
+          <h3 style="font-size:18px;color:var(--navy)">${esc(s.subject)}</h3>
+          <div class="tt-time">${IC.clock} ${esc(s.time)}</div>
+          <div style="font-size:13.5px;color:var(--muted)">${esc(s.teacher)} · <b>${esc(s.level)}</b></div>
+        </div>`).join('') || '<div class="card">Aucun créneau publié.</div>'}
+    </div>`;
+}
+
+function renderExamsTab() {
+  const ex = PORTAL?.exams || [];
+  const upcoming = ex.filter(e => e.status === 'À venir');
+  const graded = ex.filter(e => e.note !== null && e.note !== undefined);
+  const avg = graded.length ? (graded.reduce((s, e) => s + (+e.note), 0) / graded.length).toFixed(2) : '—';
+  return `
+    <div class="kpi-grid">
+      <div class="kpi gold"><span>Examens à venir</span><b>${upcoming.length}</b></div>
+      <div class="kpi ok"><span>Examens corrigés</span><b>${graded.length}</b></div>
+      <div class="kpi"><span>Moyenne générale</span><b>${avg}${graded.length ? ' / 20' : ''}</b></div>
+    </div>
+    <div class="card" style="margin-bottom:20px">
+      <h3 style="margin-bottom:14px">Prochains Examens & Devoirs</h3>
+      <div class="tbl"><table>
+        <tr><th>Date</th><th>Matière</th><th>Type</th><th>Salle & Horaire</th><th>Consignes</th></tr>
+        ${upcoming.map(e => `<tr><td><b>${e.date}</b></td><td>${esc(e.subject)}</td><td><span class="chip gold">${esc(e.type)}</span></td><td>${esc(e.room)}</td><td style="color:var(--muted)">${esc(e.comment || '—')}</td></tr>`).join('') || '<tr><td colspan="5">Aucun examen prévu</td></tr>'}
+      </table></div>
+    </div>
+    <div class="card">
+      <h3 style="margin-bottom:14px">Résultats & Notes</h3>
+      <div class="tbl"><table>
+        <tr><th>Date</th><th>Matière</th><th>Type</th><th>Note</th><th>Appréciation</th></tr>
+        ${graded.map(e => `<tr><td>${e.date}</td><td><b>${esc(e.subject)}</b></td><td>${esc(e.type)}</td>
+          <td><span class="chip ${e.note >= 14 ? 'ok' : e.note >= 10 ? 'gold' : 'bad'}">${e.note} / 20</span></td>
+          <td style="color:var(--muted)">${esc(e.comment || '—')}</td></tr>`).join('') || '<tr><td colspan="5">Aucune note</td></tr>'}
+      </table></div>
+    </div>`;
+}
+
+function renderGiftsTab() {
+  const gs = window.GameState;
+  const gifts = PORTAL?.gifts || [];
+  const localClaims = JSON.parse(localStorage.getItem('ce_claims_v1') || '[]');
+  const allClaims = [...(PORTAL?.claims || []), ...localClaims.filter(lc => !(PORTAL?.claims || []).some(c => c.code === lc.code))];
+  return `
+    <div class="grid-3" style="margin-bottom:24px">
+      ${gifts.map(g => {
+        const unlocked = gs && gs.data.completed.includes(g.level);
+        const claimed = allClaims.find(c => c.gift_id === g.id);
+        return `<div class="card lift prod-card">
+          <div class="prod-img-wrap" style="cursor:default">
+            <img src="${esc(g.image)}" alt="${esc(g.title)}">
+            <span class="prod-cat">Niveau ${g.level} · ${g.points} pts</span>
+          </div>
+          <div class="prod-body">
+            <div><span class="chip ${unlocked ? 'ok' : 'gray'}">${unlocked ? 'Débloqué !' : 'Terminez le Niveau ' + g.level + ' (30/30)'}</span></div>
+            <div class="prod-title" style="cursor:default">${esc(g.title)}</div>
+            <p class="prod-desc" style="-webkit-line-clamp:3">${esc(g.desc)}</p>
+            <div class="prod-foot">
+              ${claimed
+                ? `<span class="voucher-code">${esc(claimed.code)}</span>`
+                : unlocked
+                  ? `<button class="btn ok" style="width:100%" onclick="openClaimGift(${jse(g.id)},${jse(g.title)})">${IC.gift} Réclamer ce cadeau</button>`
+                  : `<a class="btn soft" style="width:100%" href="#/student/jeux">${IC.game} Jouer au Niveau ${g.level}</a>`}
+            </div>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>
+    ${allClaims.length ? `
+      <div class="card"><h3 style="margin-bottom:14px">Mes bons cadeaux obtenus</h3><div class="tbl"><table>
+        <tr><th>Date</th><th>Cadeau</th><th>Code de retrait</th><th>Statut</th></tr>
+        ${allClaims.map(c => `<tr><td>${c.date}</td><td><b>${esc(c.gift_title)}</b></td><td><span class="voucher-code">${esc(c.code)}</span></td><td><span class="chip ok">${esc(c.status)}</span></td></tr>`).join('')}
+      </table></div></div>` : ''}`;
+}
+
+function openClaimGift(giftId, title) {
+  openFloatWindow('Réclamer votre cadeau', `
+    <p style="margin:0 0 16px;color:var(--muted)">Félicitations ! Remplissez vos coordonnées pour générer votre bon de retrait officiel pour : <strong>${esc(title)}</strong>.</p>
+    <form class="form-grid" style="grid-template-columns:1fr" onsubmit="submitGiftClaim(event,${jse(giftId)})">
+      <div class="field"><label>Nom complet *</label><input name="nom" required value="${esc(U?.name || '')}"></div>
+      <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
+      <button class="btn ok lg">Générer mon bon cadeau ${IC.gift}</button>
+    </form>`, 'sm');
+}
+
+async function submitGiftClaim(e, giftId) {
+  const o = fd(e);
+  const res = await api('gifts/claim', 'POST', { gift_id: giftId, nom: o.nom, tel: o.tel });
+  const localClaims = JSON.parse(localStorage.getItem('ce_claims_v1') || '[]');
+  if (res.claim) {
+    localClaims.push(res.claim);
+    localStorage.setItem('ce_claims_v1', JSON.stringify(localClaims));
+    if (PORTAL) PORTAL.claims = [...(PORTAL.claims || []), res.claim];
+  }
+  closeModal();
+  await refreshNotifs();
+  toast('Cadeau validé ! Code : ' + (res.claim?.code || ''));
+  renderStudentHub();
+}
+
+function renderGamesTab() {
+  const gs = window.GameState;
+  const levels = window.GAME_LEVELS || [];
+  if (!gs || !levels.length) return '<div class="card">Chargement des jeux…</div>';
+
+  // Active Quiz View
+  if (gs.activeLevel) {
+    const lvl = levels.find(l => l.id === gs.activeLevel);
+    const idx = gs.data.progress[lvl.id] || 0;
+    const done = idx >= lvl.questions.length;
+    if (done) {
+      return `
+        <div class="card quiz-box" style="text-align:center;padding:38px 26px">
+          <span class="chip ok" style="margin-bottom:12px">30 / 30 — Sans aucune faute !</span>
+          <h2 class="serif" style="font-size:30px;color:var(--navy);margin-bottom:10px">Niveau ${lvl.id} réussi !</h2>
+          <p style="color:var(--muted);margin:0 0 22px">Vous avez remporté <b>+${lvl.rewardPoints} Points Excellence</b> et débloqué votre cadeau : <b>${esc(lvl.giftLabel)}</b>.</p>
+          <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap">
+            <a class="btn ok lg" href="#/student/cadeau">${IC.gift} Réclamer mon cadeau</a>
+            <button class="btn ghost lg" onclick="GameState.exitLevel()">Retour aux niveaux</button>
+          </div>
+        </div>`;
+    }
+    const q = lvl.questions[idx];
+    const pct = Math.round((idx / lvl.questions.length) * 100);
+    const letters = ['A', 'B', 'C', 'D'];
+    return `
+      <div class="card quiz-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div>
+            <span class="chip">${esc(lvl.name)}</span>
+            <span class="chip bad" style="margin-left:6px">1 erreur = Reset complet</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <strong>Question ${idx + 1} / ${lvl.questions.length}</strong>
+            <button class="btn sm ghost" onclick="GameState.exitLevel()">Quitter</button>
+          </div>
+        </div>
+        <div class="prog-bar"><div class="prog-fill" style="width:${pct}%"></div></div>
+        ${gs.lastFail ? `
+          <div class="fail-alert">
+            <strong>Échec à la question ${gs.lastFail.questionNum} — Niveau réinitialisé à la question 1/30 !</strong><br>
+            <small>Question : « ${esc(gs.lastFail.questionText)} » · Votre réponse : <s>${esc(gs.lastFail.chosen)}</s> · Bonne réponse : <b>${esc(gs.lastFail.correct)}</b></small>
+          </div>` : ''}
+        <div class="quiz-q">${esc(q.q)}</div>
+        <div class="quiz-opts">
+          ${q.o.map((opt, i) => `
+            <button class="quiz-opt" onclick="GameState.answer(${i})">
+              <span class="quiz-letter">${letters[i]}</span>
+              <span>${esc(opt)}</span>
+            </button>`).join('')}
+        </div>
+      </div>`;
+  }
+
+  // Level Selection Grid
+  return `
+    <div class="card" style="margin-bottom:20px;background:linear-gradient(135deg,var(--navy),var(--brand));color:#fff">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px">
+        <div>
+          <span class="pill" style="margin-bottom:8px">${IC.game} Défi Zéro Erreur</span>
+          <h3 style="font-size:22px;color:#fff;margin-bottom:4px">3 Niveaux · 30 Questions par niveau</h3>
+          <p style="margin:0;color:#cbd5e1;font-size:14px">Attention : une seule mauvaise réponse réinitialise immédiatement toutes les questions du niveau en cours à 1/30 !</p>
+        </div>
+        <div style="text-align:right">
+          <div style="font-size:28px;font-weight:800;color:var(--gold-bright)">${gs.data.points || 0} pts</div>
+          <small style="color:#cbd5e1">${gs.data.completed.length} / 3 niveaux validés</small>
+        </div>
+      </div>
+    </div>
+    <div class="grid-3">
+      ${levels.map(lvl => {
+        const done = gs.data.completed.includes(lvl.id);
+        const prog = done ? 30 : (gs.data.progress[lvl.id] || 0);
+        const pct = Math.round((prog / 30) * 100);
+        const att = gs.data.attempts[lvl.id] || 0;
+        return `<div class="card lift" style="display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="chip ${done ? 'ok' : 'gold'}">${done ? 'Validé 30/30 ✓' : '30 Questions'}</span>
+            <small style="color:var(--muted)">+${lvl.rewardPoints} pts</small>
+          </div>
+          <h3 style="font-size:19px;color:var(--navy)">${esc(lvl.name)}</h3>
+          <p style="margin:0;font-size:13.5px;color:var(--muted)">${esc(lvl.subtitle)}</p>
+          <div style="font-size:12.5px;color:var(--navy);font-weight:700">Cadeau : ${esc(lvl.giftLabel)}</div>
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)">
+              <span>Progression : <b>${prog} / 30</b></span>
+              <span>Resets : ${att}</span>
+            </div>
+            <div class="prog-bar"><div class="prog-fill ${done ? 'ok' : ''}" style="width:${pct}%"></div></div>
+          </div>
+          <button class="btn ${done ? 'ghost' : 'brand'}" style="margin-top:auto" onclick="GameState.startLevel(${lvl.id})">
+            ${done ? 'Rejouer le niveau' : prog > 0 ? 'Continuer (Q' + (prog + 1) + '/30)' : 'Commencer le Niveau ' + lvl.id}
+          </button>
+        </div>`;
+      }).join('')}
+    </div>`;
+}
+
 /* ==================== CLIENT ACCOUNT & TEACHER SPACE ==================== */
 async function accountPage() {
   const d = await api('my');
   $('#view').innerHTML = `<div class="wrap"><section class="sec">
     <div class="sec-head">
       <div><div class="eyebrow">Mon espace</div><h2>Bonjour, ${esc(U.name)}</h2></div>
-      <div style="display:flex;gap:10px"><a class="btn ghost" href="#/store">Bibliothèque</a><button class="btn brand" onclick="openQuickInscription()">Nouvelle inscription</button></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn gold" href="#/student/jeux">${IC.game} Jeux & Cadeaux</a><a class="btn soft" href="#/student/emp">${IC.cal} Emploi & Examens</a><a class="btn ghost" href="#/store">Bibliothèque</a><button class="btn brand" onclick="openQuickInscription()">Nouvelle inscription</button></div>
     </div>
     <div class="grid-2">
       <div class="card"><h3 style="margin-bottom:14px">Mes commandes bibliothèque</h3><div class="tbl"><table>
