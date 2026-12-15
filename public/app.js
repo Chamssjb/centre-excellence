@@ -60,22 +60,46 @@ let storeQ = '', storeCat = 'Tous', prefillProg = null;
 let authMode = 'in', resetState = { step: 1, email: '', demoCode: '' };
 let uploadedImg = '';
 
-// Device View Mode: 'phone' or 'pc'
-let viewMode = localStorage.getItem('view_mode') || (window.innerWidth <= 768 ? 'phone' : 'pc');
-function applyViewMode() {
+// ==================== AUTO-RESOLUTION ENGINE (Exact Screen Detection) ====================
+let manualViewMode = localStorage.getItem('view_mode_manual') || '';
+let viewMode = 'pc';
+
+function adaptResolution() {
+  const vv = window.visualViewport;
+  const vw = Math.round(vv ? vv.width : window.innerWidth);
+  const vh = Math.round(vv ? vv.height : window.innerHeight);
+  const isTouch = window.matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+  const isRealPhone = vw <= 900 || (isTouch && vw <= 1024);
+
+  document.documentElement.style.setProperty('--vw', vw + 'px');
+  document.documentElement.style.setProperty('--vh', vh + 'px');
+
+  // Auto-select optimal mode for the exact device screen (unless PC user manually toggled)
+  viewMode = isRealPhone ? 'phone' : (manualViewMode || 'pc');
+
   document.body.classList.toggle('mode-phone', viewMode === 'phone');
   document.body.classList.toggle('mode-pc', viewMode !== 'phone');
+  document.body.classList.toggle('is-real-phone', isRealPhone);
+  document.body.classList.toggle('dev-xs', vw <= 360);
+  document.body.classList.toggle('dev-sm', vw > 360 && vw <= 430);
+  document.body.classList.toggle('dev-md', vw > 430 && vw <= 900);
+  document.body.classList.toggle('dev-lg', vw > 900);
 }
+
 function setViewMode(m) {
-  viewMode = m;
-  localStorage.setItem('view_mode', m);
-  applyViewMode();
+  manualViewMode = m;
+  localStorage.setItem('view_mode_manual', m);
+  adaptResolution();
   renderNav();
   renderBottomNav();
   renderDock();
   toast(m === 'phone' ? 'Mode Téléphone activé' : 'Mode PC activé');
 }
-applyViewMode();
+
+adaptResolution();
+window.addEventListener('resize', () => { adaptResolution(); });
+window.addEventListener('orientationchange', () => { setTimeout(adaptResolution, 120); });
+if (window.visualViewport) window.visualViewport.addEventListener('resize', adaptResolution);
 
 // ==================== BACKGROUND NOTIFICATIONS & PWA ====================
 let deferredPrompt = null, swReg = null;
@@ -426,7 +450,7 @@ function renderNav(pg = currentPage().pg) {
             <button class="${viewMode === 'pc' ? 'on' : ''}" onclick="setViewMode('pc')">${IC.pc}<span>PC</span></button>
             <button class="${viewMode === 'phone' ? 'on' : ''}" onclick="setViewMode('phone')">${IC.phone}<span>Phone</span></button>
           </div>
-          <button class="icon-btn" onclick="openCart()" title="Mon panier">
+          <button class="icon-btn nav-cart-btn" onclick="openCart()" title="Mon panier">
             ${IC.cart}
             ${cnt ? `<span class="badge-dot gold">${cnt}</span>` : ''}
           </button>
