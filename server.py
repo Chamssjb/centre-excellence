@@ -261,18 +261,18 @@ def seed_demo_data():
                    "Retrouvez ici vos séances, le suivi des présences et votre relevé mensuel.",
                    '#/prof', user_id=tuid)
 
-    # Demo students (deterministic IDs)
+    # Demo students (deterministic IDs, link Youssef & Mehdi to parent@excellence.tn)
     s_defs = [
-        ('stu-1', 'Youssef Ben Ali', 'Bac Maths', '+216 98 111 201', 140.0),
-        ('stu-2', 'Nour Trabelsi', '3ème Sciences', '+216 55 320 412', 120.0),
-        ('stu-3', 'Mehdi Gharbi', 'Bac Sciences', '+216 22 874 510', 140.0),
-        ('stu-4', 'Sarra Mansouri', '9ème Année', '+216 97 540 219', 100.0),
-        ('stu-5', 'Aziz Khelifi', '2ème Sciences', '+216 50 612 330', 110.0),
-        ('stu-6', 'Ines Bouazizi', 'Bac Maths', '+216 29 445 780', 140.0),
+        ('stu-1', 'Youssef Ben Ali', 'Bac Maths', '+216 98 111 201', 140.0, 'parent@excellence.tn', client_uid),
+        ('stu-2', 'Nour Trabelsi', '3ème Sciences', '+216 55 320 412', 120.0, 'trabelsi.parent@gmail.com', None),
+        ('stu-3', 'Mehdi Gharbi', 'Bac Sciences', '+216 22 874 510', 140.0, 'parent@excellence.tn', client_uid),
+        ('stu-4', 'Sarra Mansouri', '9ème Année', '+216 97 540 219', 100.0, 'mansouri.parent@gmail.com', None),
+        ('stu-5', 'Aziz Khelifi', '2ème Sciences', '+216 50 612 330', 110.0, 'khelifi.parent@gmail.com', None),
+        ('stu-6', 'Ines Bouazizi', 'Bac Maths', '+216 29 445 780', 140.0, 'bouazizi.parent@gmail.com', None),
     ]
-    students = [put('students', {'id': sid, 'nom': n, 'niveau': lv, 'tel': tel, 'fee': fee}) for sid, n, lv, tel, fee in s_defs]
+    students = [put('students', {'id': sid, 'nom': n, 'niveau': lv, 'tel': tel, 'fee': fee, 'parent_email': pe, 'user_id': puid}) for sid, n, lv, tel, fee, pe, puid in s_defs]
 
-    # Demo sessions in current month
+    # Demo sessions in current month (supports 'present', 'retard', 'absent')
     d1 = mth + '-02'
     d2 = mth + '-05'
     d3 = mth + '-07'
@@ -281,11 +281,11 @@ def seed_demo_data():
     s0, s1, s2, s3, s4, s5 = [s['id'] for s in students]
     t0, t1, t2 = [t['id'] for t in teachers]
 
-    put('sessions', {'id': 'ses-1', 'date': d1, 'teacher': t0, 'subject': 'Maths Bac — Analyse', 'hours': 2.0, 'tp': True, 'att': {s0: True, s2: True, s5: True}})
-    put('sessions', {'id': 'ses-2', 'date': d2, 'teacher': t1, 'subject': 'Physique — Électricité', 'hours': 2.0, 'tp': True, 'att': {s0: True, s1: False, s2: True, s4: True}})
-    put('sessions', {'id': 'ses-3', 'date': d3, 'teacher': t0, 'subject': 'Maths Bac — Probabilités', 'hours': 2.0, 'tp': True, 'att': {s0: True, s2: False, s5: True}})
-    put('sessions', {'id': 'ses-4', 'date': d4, 'teacher': t2, 'subject': 'Français — Méthodologie Essai', 'hours': 1.5, 'tp': True, 'att': {s1: True, s3: True, s4: True}})
-    put('sessions', {'id': 'ses-5', 'date': d5, 'teacher': t1, 'subject': 'Chimie — Cinétique', 'hours': 1.5, 'tp': True, 'att': {s0: True, s1: True, s2: True, s5: False}})
+    put('sessions', {'id': 'ses-1', 'date': d1, 'teacher': t0, 'subject': 'Maths Bac — Analyse', 'hours': 2.0, 'tp': True, 't_status': 'present', 't_late': 0, 'att': {s0: 'present', s2: 'present', s5: 'present'}})
+    put('sessions', {'id': 'ses-2', 'date': d2, 'teacher': t1, 'subject': 'Physique — Électricité', 'hours': 2.0, 'tp': True, 't_status': 'retard', 't_late': 10, 'att': {s0: 'present', s1: 'absent', s2: 'retard', s4: 'present'}})
+    put('sessions', {'id': 'ses-3', 'date': d3, 'teacher': t0, 'subject': 'Maths Bac — Probabilités', 'hours': 2.0, 'tp': True, 't_status': 'present', 't_late': 0, 'att': {s0: 'present', s2: 'absent', s5: 'present'}})
+    put('sessions', {'id': 'ses-4', 'date': d4, 'teacher': t2, 'subject': 'Français — Méthodologie Essai', 'hours': 1.5, 'tp': True, 't_status': 'present', 't_late': 0, 'att': {s1: 'present', s3: 'retard', s4: 'present'}})
+    put('sessions', {'id': 'ses-5', 'date': d5, 'teacher': t1, 'subject': 'Chimie — Cinétique', 'hours': 1.5, 'tp': True, 't_status': 'present', 't_late': 0, 'att': {s0: 'present', s1: 'present', s2: 'present', s5: 'absent'}})
 
     # Demo invoices & payments (link parent account Sonia Ben Ali to Youssef & Mehdi for payment tracking demo)
     dl_soon = (date.today() + timedelta(days=4)).isoformat()
@@ -406,6 +406,87 @@ def init():
     db.commit()
 
 
+def norm_att(v):
+    if v is True or v == 'present':
+        return 'present'
+    if v == 'retard':
+        return 'retard'
+    return 'absent'
+
+
+def save_session_and_alert(b, actor_role='admin'):
+    """Save a session (with present/retard/absent for teacher & students) and dispatch Admin + Parent alerts (Notif + Chat + Tel/Gmail info)."""
+    tid = clean(b.get('teacher'), 40)
+    t = get('teachers', tid)
+    t_name = t['nom'] if t else 'Professeur'
+    t_status = clean(b.get('t_status'), 20)
+    if t_status not in ('present', 'retard', 'absent'):
+        t_status = 'present' if b.get('tp', True) else 'absent'
+    tp = t_status != 'absent'
+    t_late = int(num(b.get('t_late'), 0)) if t_status == 'retard' else 0
+    raw_att = b.get('att') or {}
+    att = {k: norm_att(v) for k, v in raw_att.items()}
+    subj = clean(b.get('subject'), 120) or (t.get('matiere') if t else 'Cours')
+    s_date = clean(b.get('date'), 10) or today()
+    hours = num(b.get('hours'), 1.5)
+
+    studs = {s['id']: s for s in lst('students')}
+    alerts = []
+    abs_names, ret_names = [], []
+    for sid, st_val in att.items():
+        if st_val in ('absent', 'retard'):
+            st = studs.get(sid)
+            if not st:
+                continue
+            if st_val == 'absent':
+                abs_names.append(st['nom'])
+                msg_txt = f"Alerte Absence — {st['nom']} a été marqué(e) ABSENT(E) à la séance « {subj} » du {s_date} ({t_name})."
+                title = f"Absence : {st['nom']}"
+            else:
+                ret_names.append(st['nom'])
+                msg_txt = f"Alerte Retard — {st['nom']} est arrivé(e) EN RETARD à la séance « {subj} » du {s_date} ({t_name})."
+                title = f"Retard : {st['nom']}"
+            # 1. Notify parent in-app + background if linked user exists
+            puid = st.get('user_id')
+            if not puid and st.get('parent_email'):
+                ur = db.execute('SELECT id FROM users WHERE email=?', (st['parent_email'].lower(),)).fetchone()
+                if ur:
+                    puid = ur['id']
+            if puid:
+                notify(title, msg_txt, '#/account', user_id=puid)
+                # 2. Send automatic message into parent's Live Chat
+                put('chats', {
+                    'thread': puid, 'sender_name': f"Centre l'Excellence ({t_name})",
+                    'sender_role': 'admin', 'text': msg_txt, 'at': now_iso(), 'read_admin': True
+                })
+            alerts.append({
+                'student': st['nom'], 'status': st_val, 'tel': st.get('tel', ''),
+                'email': st.get('parent_email', ''), 'message': msg_txt
+            })
+
+    doc = put('sessions', {
+        'date': s_date, 'teacher': tid, 'subject': subj, 'hours': hours,
+        'tp': tp, 't_status': t_status, 't_late': t_late, 'att': att,
+        'by': actor_role, 'alerts': alerts
+    })
+
+    # Notify Admin immediately with full summary (especially when logged by Prof!)
+    parts = [f"{t_name} ({'Présent' if t_status == 'present' else f'Retard {t_late}min' if t_status == 'retard' else 'ABSENT'}) · {subj}"]
+    if abs_names:
+        parts.append('Absents: ' + ', '.join(abs_names))
+    if ret_names:
+        parts.append('Retards: ' + ', '.join(ret_names))
+    notify("Appel enregistré — " + s_date, ' | '.join(parts), '#/admin/ses', role='admin')
+
+    # Also notify Teacher if logged by Admin
+    if actor_role == 'admin':
+        tu = db.execute('SELECT id FROM users WHERE teacher_id=?', (tid,)).fetchone()
+        if tu:
+            notify("Nouvelle séance enregistrée", f"{s_date} · {subj} ({hours}h)", '#/prof', user_id=tu['id'])
+
+    return doc, alerts
+
+
 def summary(tid, mth):
     t = get('teachers', tid)
     if not t:
@@ -413,23 +494,34 @@ def summary(tid, mth):
     studs = {s['id']: s['nom'] for s in lst('students')}
     ss = [s for s in lst('sessions') if s['teacher'] == tid and s['date'].startswith(mth)]
     hours = sum(num(s['hours']) for s in ss if s.get('tp'))
-    seen, pres, absn = set(), 0, 0
+    t_retards = sum(1 for s in ss if s.get('t_status') == 'retard')
+    t_absences = sum(1 for s in ss if not s.get('tp') or s.get('t_status') == 'absent')
+    seen, pres, ret, absn = set(), 0, 0, 0
     for s in ss:
         for i, v in s.get('att', {}).items():
             seen.add(i)
-            pres += 1 if v else 0
-            absn += 0 if v else 1
+            nv = norm_att(v)
+            if nv == 'present':
+                pres += 1
+            elif nv == 'retard':
+                ret += 1
+            else:
+                absn += 1
     due = hours * num(t['rate'])
     paid = sum(num(e['amount']) for e in lst('expenses') if e.get('teacher') == tid and e.get('month') == mth)
     out = [{
-        'id': s['id'], 'date': s['date'], 'subject': s.get('subject', ''), 'hours': s['hours'], 'tp': s.get('tp'),
-        'present': [studs.get(i, '?') for i, v in s.get('att', {}).items() if v],
-        'absent': [studs.get(i, '?') for i, v in s.get('att', {}).items() if not v]
+        'id': s['id'], 'date': s['date'], 'subject': s.get('subject', ''), 'hours': s['hours'],
+        'tp': s.get('tp'), 't_status': s.get('t_status') or ('present' if s.get('tp') else 'absent'),
+        't_late': s.get('t_late', 0), 'alerts': s.get('alerts', []),
+        'present': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'present'],
+        'retard': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'retard'],
+        'absent': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'absent']
     } for s in ss]
     return {
         'teacher': {'id': t['id'], 'nom': t['nom'], 'matiere': t.get('matiere'), 'rate': t['rate'], 'tel': t.get('tel', '')},
         'month': mth, 'sessions': out, 'hours': hours, 'students': len(seen),
-        'present': pres, 'absent': absn, 'due': due, 'paid': paid
+        'present': pres, 'retard': ret, 'absent': absn, 't_retards': t_retards, 't_absences': t_absences,
+        'due': due, 'paid': paid
     }
 
 
@@ -821,6 +913,33 @@ class H(BaseHTTPRequestHandler):
             s = summary(tid, q.get('month') or today()[:7])
             return self.send(200, s) if s else self.send(404, {'error': 'Introuvable'})
 
+        # ----- TEACHER PORTAL: View own schedule, students & submit attendance directly -----
+        if m == 'GET' and path == 'prof/dashboard':
+            if u['role'] not in ('prof', 'admin'):
+                return self.send(403, {'error': 'Accès refusé'})
+            tid = q.get('teacher') if u['role'] == 'admin' else u['teacher_id']
+            if not tid:
+                return self.send(400, {'error': 'Professeur introuvable'})
+            s = summary(tid, q.get('month') or today()[:7])
+            if not s:
+                return self.send(404, {'error': 'Introuvable'})
+            t_nom = s['teacher']['nom']
+            sched = [x for x in DEFAULT_TIMETABLE if t_nom.lower() in x['teacher'].lower() or x['teacher'] == 'Équipe Excellence']
+            return self.send(200, {
+                'summary': s,
+                'schedule': sched,
+                'students': [{'id': x['id'], 'nom': x['nom'], 'niveau': x.get('niveau', ''), 'tel': x.get('tel', ''), 'parent_email': x.get('parent_email', '')} for x in lst('students')]
+            })
+
+        if m == 'POST' and path == 'prof/session':
+            if u['role'] not in ('prof', 'admin'):
+                return self.send(403, {'error': 'Accès refusé'})
+            b = self.body()
+            if u['role'] == 'prof':
+                b['teacher'] = u['teacher_id']
+            doc, alerts = save_session_and_alert(b, actor_role=u['role'])
+            return self.send(200, {'ok': 1, 'session': doc, 'alerts': alerts})
+
         # ----- ADMIN ONLY -----
         if u['role'] != 'admin':
             return self.send(403, {'error': 'Accès refusé'})
@@ -921,13 +1040,7 @@ class H(BaseHTTPRequestHandler):
                     b['amount'] = num(b.get('amount'))
                     b.setdefault('date', today())
                 elif kind == 'sessions':
-                    b['hours'] = num(b.get('hours'))
-                    doc = put(kind, b)
-                    tu = db.execute('SELECT id FROM users WHERE teacher_id=?', (b.get('teacher'),)).fetchone()
-                    if tu:
-                        notify("Nouvelle séance enregistrée",
-                               f"{b.get('date')} · {b.get('subject') or 'Cours'} ({b.get('hours')}h)",
-                               '#/prof', user_id=tu['id'])
+                    doc, _ = save_session_and_alert(b, actor_role='admin')
                     return self.send(200, doc)
                 return self.send(200, put(kind, b))
             if m == 'PUT' and len(parts) == 3:

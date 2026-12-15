@@ -1476,10 +1476,107 @@ function pwCard() {
 }
 async function chPw(e) { const f = e.target; await api('password', 'POST', fd(e)); f.reset(); toast('Mot de passe modifié'); }
 
+function normAtt(v) { return (v === true || v === 'present') ? 'present' : v === 'retard' ? 'retard' : 'absent'; }
+function tStatusTag(s) {
+  const st = s.t_status || (s.tp ? 'present' : 'absent');
+  if (st === 'retard') return `<span class="chip gold">Retard${s.t_late ? ' +' + s.t_late + 'm' : ''}</span>`;
+  return st === 'present' ? '<span class="chip ok">Présent</span>' : '<span class="chip bad">Absent</span>';
+}
+
+function parentAlertsModal(alerts) {
+  if (!alerts || !alerts.length) return;
+  openFloatWindow('Alertes Parents envoyées (Notif + Chat + Tél/Gmail)', `
+    <p style="margin:0 0 14px;color:var(--muted);font-size:13.5px">Les notifications et messages <b>Chat en direct</b> ont été envoyés automatiquement aux parents connectés. Vous pouvez aussi envoyer par <b>WhatsApp</b> ou <b>Gmail</b> en 1 clic :</p>
+    ${alerts.map(a => {
+      const wa = (a.tel || '').replace(/[^0-9]/g, '');
+      const mailto = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(a.email || '')}&su=${encodeURIComponent("Centre l'Excellence — Alerte " + a.status + " (" + a.student + ")")}&body=${encodeURIComponent(a.message)}`;
+      return `<div class="alert-item">
+        <div>
+          <span class="chip ${a.status === 'absent' ? 'bad' : 'gold'}">${a.status === 'absent' ? 'ABSENT' : 'RETARD'}</span>
+          <strong style="margin-left:6px">${esc(a.student)}</strong><br>
+          <small style="color:var(--muted)">${esc(a.tel || '—')}${a.email ? ' · ' + esc(a.email) : ''}</small>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${wa ? `<a class="btn sm wa" target="_blank" rel="noopener" href="https://wa.me/${wa}?text=${encodeURIComponent(a.message)}">WhatsApp</a>` : ''}
+          ${a.tel ? `<a class="btn sm ghost" href="sms:${esc(a.tel)}?body=${encodeURIComponent(a.message)}">SMS</a>` : ''}
+          <a class="btn sm brand" target="_blank" rel="noopener" href="${mailto}">Gmail</a>
+        </div>
+      </div>`;
+    }).join('')}`, 'sm');
+}
+
+function attendanceFormHtml(students, isProf, defaultSubj = '') {
+  return `
+    <div class="form-grid" style="margin-bottom:16px">
+      <div class="field"><label>Date *</label><input type="date" name="date" value="${today()}" required></div>
+      ${isProf ? '' : `<div class="field"><label>Professeur *</label><select name="teacher" required>${A.teachers.map(t => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select></div>`}
+      <div class="field"><label>Matière / Groupe</label><input name="subject" id="ses-subj" value="${esc(defaultSubj)}" placeholder="Ex: Maths Bac Gr.1"></div>
+      <div class="field"><label>Durée (h) *</label><input type="number" step="0.25" name="hours" value="1.5" required></div>
+      <div class="field"><label>Statut Professeur</label>
+        <select name="t_status" onchange="this.form.t_late.style.display=this.value==='retard'?'block':'none'">
+          <option value="present">Présent (à l'heure)</option>
+          <option value="retard">En retard</option>
+          <option value="absent">Absent</option>
+        </select>
+      </div>
+      <div class="field"><label>Retard Prof (min)</label><input type="number" name="t_late" min="0" value="0" placeholder="Ex: 10"></div>
+    </div>
+    <div style="font-size:13px;font-weight:700;margin-bottom:10px">Appel des élèves (Présent / Retard / Absent) :</div>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:18px">
+      ${students.map(s => `
+        <div class="att-row">
+          <div><b>${esc(s.nom)}</b> <small style="color:var(--muted)">${esc(s.niveau || '')}</small></div>
+          <div class="att-pills">
+            <label><input type="radio" name="st_${s.id}" value="present" checked><span>Présent</span></label>
+            <label><input type="radio" name="st_${s.id}" value="retard"><span>Retard</span></label>
+            <label><input type="radio" name="st_${s.id}" value="absent"><span>Absent</span></label>
+          </div>
+        </div>`).join('') || '<span style="color:var(--muted)">Aucun élève inscrit.</span>'}
+    </div>
+    <button class="btn brand lg">Enregistrer l'appel & Envoyer les alertes</button>`;
+}
+
+let PROF_DATA = null;
 async function profPage() {
-  const q = `summary?month=${month}` + (U.role === 'admin' && tsel ? '&teacher=' + tsel : '');
-  const s = await api(q);
-  $('#view').innerHTML = `<div class="wrap"><section class="sec">${teacherView(s, false)}</section></div>`;
+  const q = `prof/dashboard?month=${month}` + (U.role === 'admin' && tsel ? '&teacher=' + tsel : '');
+  PROF_DATA = await api(q);
+  const s = PROF_DATA.summary;
+  const sched = PROF_DATA.schedule || [];
+  const studs = PROF_DATA.students || [];
+  $('#view').innerHTML = `<div class="wrap"><section class="sec">
+    ${teacherView(s, false)}
+    <div class="card" style="margin-top:22px;margin-bottom:22px">
+      <h3 style="margin-bottom:12px">Mes séances programmées</h3>
+      <div class="grid-3">
+        ${sched.map(sc => `<div class="card tt-card" style="padding:14px">
+          <div class="tt-day">${esc(sc.day)} · ${esc(sc.room)}</div>
+          <b>${esc(sc.subject)}</b>
+          <div class="tt-time">${esc(sc.time)} · ${esc(sc.level)}</div>
+          <button class="btn sm soft" style="margin-top:8px" onclick="prefillProfSes(${jse(sc.subject + ' — ' + sc.level)})">Faire l'appel</button>
+        </div>`).join('') || '<p style="color:var(--muted)">Aucune séance programmée.</p>'}
+      </div>
+    </div>
+    <div class="card" id="prof-appel-card">
+      <h3 style="margin-bottom:14px">Faire l'appel (enregistré directement chez l'Admin + alerte Parent)</h3>
+      <form onsubmit="submitProfSession(event)">${attendanceFormHtml(studs, true, s.teacher.matiere || '')}</form>
+    </div>
+  </section></div>`;
+}
+function prefillProfSes(txt) {
+  const inp = $('#ses-subj');
+  if (inp) { inp.value = txt; $('#prof-appel-card')?.scrollIntoView({ behavior: 'smooth' }); }
+}
+async function submitProfSession(e) {
+  e.preventDefault();
+  const f = new FormData(e.target), att = {};
+  (PROF_DATA?.students || []).forEach(s => att[s.id] = f.get('st_' + s.id) || 'present');
+  const res = await api('prof/session', 'POST', {
+    date: f.get('date'), subject: f.get('subject'), hours: +f.get('hours'),
+    t_status: f.get('t_status'), t_late: +(f.get('t_late') || 0), att
+  });
+  toast('Appel enregistré chez l\'Admin !');
+  await profPage();
+  if (res.alerts && res.alerts.length) parentAlertsModal(res.alerts);
 }
 function teacherView(s, adm) {
   return `
@@ -1496,16 +1593,18 @@ function teacherView(s, adm) {
       <div class="kpi"><span>Heures enseignées</span><b>${s.hours} h</b></div>
       <div class="kpi"><span>Élèves différents</span><b>${s.students}</b></div>
       <div class="kpi ok"><span>Présences élèves</span><b>${s.present}</b></div>
+      <div class="kpi gold"><span>Retards élèves</span><b>${s.retard || 0}</b></div>
       <div class="kpi bad"><span>Absences élèves</span><b>${s.absent}</b></div>
-      <div class="kpi"><span>Salaire dû</span><b>${fmt(s.due)}</b></div>
-      <div class="kpi ok"><span>Déjà payé</span><b>${fmt(s.paid)}</b></div>
-      <div class="kpi gold"><span>Reste à payer</span><b>${fmt(Math.max(0, s.due - s.paid))}</b></div>
+      <div class="kpi gold"><span>Retards / Abs. Prof</span><b>${s.t_retards || 0} / ${s.t_absences || 0}</b></div>
+      <div class="kpi"><span>Salaire dû / Payé</span><b>${fmt(s.due)}</b><small style="color:var(--ok)">Payé : ${fmt(s.paid)}</small></div>
     </div>
     <div class="card"><h3 style="margin-bottom:14px">Détail des séances (${s.month})</h3><div class="tbl"><table>
-      <tr><th>Date</th><th>Matière</th><th>Heures</th><th>Prof</th><th>Présents</th><th>Absents</th></tr>
+      <tr><th>Date</th><th>Matière</th><th>H</th><th>Prof</th><th>Présents</th><th>Retards</th><th>Absents</th></tr>
       ${s.sessions.map(x => `<tr><td>${x.date}</td><td><b>${esc(x.subject || 'Cours')}</b></td><td>${x.hours} h</td>
-      <td><span class="chip ${x.tp ? 'ok' : 'bad'}">${x.tp ? 'Présent' : 'Absent'}</span></td>
-      <td>${x.present.map(esc).join(', ') || '—'}</td><td style="color:var(--bad)">${x.absent.map(esc).join(', ') || '—'}</td></tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucune séance ce mois-ci.</td></tr>'}
+      <td>${tStatusTag(x)}</td>
+      <td>${(x.present || []).map(esc).join(', ') || '—'}</td>
+      <td style="color:var(--gold);font-weight:600">${(x.retard || []).map(esc).join(', ') || '—'}</td>
+      <td style="color:var(--bad);font-weight:600">${(x.absent || []).map(esc).join(', ') || '—'}</td></tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucune séance ce mois-ci.</td></tr>'}
     </table></div></div>`;
 }
 
@@ -1692,19 +1791,21 @@ const AV = {
           <div class="field"><label>Nom complet *</label><input name="nom" required></div>
           <div class="field"><label>Niveau</label><input name="niveau"></div>
           <div class="field"><label>Téléphone</label><input name="tel"></div>
+          <div class="field"><label>Email parent (Gmail)</label><input type="email" name="parent_email" placeholder="parent@gmail.com"></div>
           <div class="field"><label>Mensualité (DT)</label><input type="number" step="0.001" name="fee" value="0"></div>
           <div class="field" style="justify-content:end"><button class="btn brand">Ajouter</button></div>
         </form>
       </div>
       <div class="card"><div class="tbl"><table>
-        <tr><th>Élève</th><th>Niveau</th><th>Tél</th><th>Mensualité</th><th>Absences</th><th>Impayés</th><th>Actions</th></tr>
+        <tr><th>Élève</th><th>Niveau</th><th>Tél</th><th>Mensualité</th><th>Abs. / Ret.</th><th>Impayés</th><th>Actions</th></tr>
         ${A.students.map(s => {
-          const ab = A.sessions.reduce((n, x) => n + (x.att && x.att[s.id] === false ? 1 : 0), 0);
+          const ab = A.sessions.reduce((n, x) => n + (x.att && s.id in x.att && normAtt(x.att[s.id]) === 'absent' ? 1 : 0), 0);
+          const rt = A.sessions.reduce((n, x) => n + (x.att && s.id in x.att && normAtt(x.att[s.id]) === 'retard' ? 1 : 0), 0);
           const imp = sum(A.invoices.filter(i => !i.paid && (i.student_id === s.id || i.client === s.nom)));
           return `<tr>
             <td><a href="#" onclick="openStudent(${jse(s.id)});return false" style="font-weight:700">${esc(s.nom)}</a></td>
             <td>${esc(s.niveau || '—')}</td><td>${esc(s.tel || '—')}</td><td>${fmt(s.fee)}</td>
-            <td><span class="chip ${ab ? 'bad' : 'ok'}">${ab}</span></td>
+            <td><span class="chip ${ab ? 'bad' : 'ok'}">${ab} abs</span> <span class="chip ${rt ? 'gold' : 'gray'}">${rt} ret</span></td>
             <td style="color:${imp ? 'var(--bad)' : 'var(--ok)'};font-weight:700">${fmt(imp)}</td>
             <td><button class="btn sm soft" onclick="openStudent(${jse(s.id)})">Dossier</button> <button class="btn sm bad" onclick="delDoc('students',${jse(s.id)})">Suppr</button></td>
           </tr>`;
@@ -1732,31 +1833,24 @@ const AV = {
       </table></div></div>`;
   },
   ses() {
-    return `<div class="main-head"><h2>Séances & Absences</h2></div>
-      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Enregistrer une séance</h3>
-        <form onsubmit="addSes(event)">
-          <div class="form-grid" style="margin-bottom:16px">
-            <div class="field"><label>Date *</label><input type="date" name="date" value="${today()}" required></div>
-            <div class="field"><label>Professeur *</label><select name="teacher" required>${A.teachers.map(t => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select></div>
-            <div class="field"><label>Matière / Groupe</label><input name="subject"></div>
-            <div class="field"><label>Durée (h) *</label><input type="number" step="0.25" name="hours" value="1.5" required></div>
-            <div class="field" style="justify-content:end"><label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="tp" checked> Professeur présent</label></div>
-          </div>
-          <div style="font-size:13px;font-weight:700;margin-bottom:10px">Élèves présents (décochez les absents) :</div>
-          <div class="grid-4" style="margin-bottom:18px">${A.students.map(s => `<label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font-size:13.5px"><input type="checkbox" name="st_${s.id}" checked> ${esc(s.nom)}</label>`).join('')}</div>
-          <button class="btn brand">Enregistrer la séance</button>
-        </form>
+    return `<div class="main-head"><h2>Séances, Absences & Retards</h2></div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Enregistrer une séance (Appel Admin)</h3>
+        <form onsubmit="addSes(event)">${attendanceFormHtml(A.students, false)}</form>
       </div>
-      <div class="card"><h3 style="margin-bottom:14px">Historique</h3><div class="tbl"><table>
-        <tr><th>Date</th><th>Professeur</th><th>Matière</th><th>H</th><th>Prof</th><th>Présents</th><th>Absents</th><th></th></tr>
+      <div class="card"><h3 style="margin-bottom:14px">Tableau des séances (Admin + Professeurs)</h3><div class="tbl"><table>
+        <tr><th>Date</th><th>Professeur</th><th>Matière</th><th>H</th><th>Statut Prof</th><th>Prés.</th><th>Retards</th><th>Absents</th><th>Actions</th></tr>
         ${[...A.sessions].reverse().map(x => {
           const ids = Object.keys(x.att || {});
-          return `<tr><td>${x.date}</td><td><a href="#" onclick="tsel=${jse(x.teacher)};location.hash='#/admin/tsp';return false">${esc(nameOf(A.teachers, x.teacher))}</a></td>
+          const pres = ids.filter(i => normAtt(x.att[i]) === 'present').length;
+          const rets = ids.filter(i => normAtt(x.att[i]) === 'retard').map(i => esc(nameOf(A.students, i)));
+          const abss = ids.filter(i => normAtt(x.att[i]) === 'absent').map(i => esc(nameOf(A.students, i)));
+          return `<tr><td>${x.date}</td><td><a href="#" onclick="tsel=${jse(x.teacher)};location.hash='#/admin/tsp';return false">${esc(nameOf(A.teachers, x.teacher))}</a>${x.by === 'prof' ? ' <span class="chip">Prof</span>' : ''}</td>
             <td>${esc(x.subject || '—')}</td><td>${x.hours} h</td>
-            <td><span class="chip ${x.tp ? 'ok' : 'bad'}">${x.tp ? 'Présent' : 'Absent'}</span></td>
-            <td><span class="chip ok">${ids.filter(i => x.att[i]).length}</span></td>
-            <td style="color:var(--bad)">${ids.filter(i => !x.att[i]).map(i => esc(nameOf(A.students, i))).join(', ') || '—'}</td>
-            <td><button class="btn sm bad" onclick="delDoc('sessions',${jse(x.id)})">${IC.x}</button></td></tr>`;
+            <td>${tStatusTag(x)}</td>
+            <td><span class="chip ok">${pres}</span></td>
+            <td style="color:var(--gold);font-weight:600">${rets.join(', ') || '—'}</td>
+            <td style="color:var(--bad);font-weight:600">${abss.join(', ') || '—'}</td>
+            <td style="white-space:nowrap">${(x.alerts && x.alerts.length) ? `<button class="btn sm soft" onclick="showSesAlerts(${jse(x.id)})">Alertes (${x.alerts.length})</button> ` : ''}<button class="btn sm bad" onclick="delDoc('sessions',${jse(x.id)})">${IC.x}</button></td></tr>`;
         }).join('')}
       </table></div></div>`;
   },
@@ -1859,7 +1953,7 @@ function openStudent(id) {
     <p style="color:var(--muted);margin:0 0 16px">${esc(s.niveau || '')} · ${esc(s.tel || '')} · Mensualité <b>${fmt(s.fee)}</b></p>
     <h4 style="margin-bottom:10px">Assiduité (${sess.length} séances)</h4>
     <div class="tbl" style="margin-bottom:20px"><table><tr><th>Date</th><th>Matière</th><th>Professeur</th><th>Statut</th></tr>
-    ${sess.map(x => `<tr><td>${x.date}</td><td>${esc(x.subject || '—')}</td><td>${esc(nameOf(A.teachers, x.teacher))}</td><td><span class="chip ${x.att[id] ? 'ok' : 'bad'}">${x.att[id] ? 'Présent' : 'Absent'}</span></td></tr>`).join('') || '<tr><td colspan="4">Aucune séance</td></tr>'}</table></div>
+    ${sess.map(x => { const st = normAtt(x.att[id]); return `<tr><td>${x.date}</td><td>${esc(x.subject || '—')}</td><td>${esc(nameOf(A.teachers, x.teacher))}</td><td><span class="chip ${st === 'present' ? 'ok' : st === 'retard' ? 'gold' : 'bad'}">${st === 'present' ? 'Présent' : st === 'retard' ? 'Retard' : 'Absent'}</span></td></tr>`; }).join('') || '<tr><td colspan="4">Aucune séance</td></tr>'}</table></div>
     <h4 style="margin-bottom:10px">Factures liées (${invs.length})</h4>
     <div class="tbl"><table><tr><th>N°</th><th>Désignation</th><th>Montant</th><th>Statut</th><th></th></tr>
     ${invs.map(i => `<tr><td><b>${i.no}</b></td><td>${esc(i.label)}</td><td>${fmt(i.amount)}</td><td><span class="chip ${i.paid ? 'ok' : 'bad'}">${i.paid ? 'Payée' : 'Impayée'}</span></td><td>${i.paid ? '' : `<button class="btn sm ok" onclick="act('pay_invoice',${jse(i.id)});closeModal()">Encaisser</button> `}<button class="btn sm ghost" onclick="printInv(${jse(i.id)})">Imprimer</button></td></tr>`).join('') || '<tr><td colspan="5">Aucune facture</td></tr>'}</table></div>`);
@@ -1917,7 +2011,23 @@ async function submitRestock(e, id) {
     await mut(() => api('c/products/' + id, 'PUT', { stock: (+p.stock || 0) + (+o.qty) }), 'Stock mis à jour');
   }
 }
-async function addSes(e) { e.preventDefault(); const f = new FormData(e.target), att = {}; A.students.forEach(s => att[s.id] = f.has('st_' + s.id)); await mut(() => api('c/sessions', 'POST', { date: f.get('date'), teacher: f.get('teacher'), subject: f.get('subject'), hours: +f.get('hours'), tp: f.has('tp'), att }), 'Séance enregistrée'); }
+function showSesAlerts(id) {
+  const s = A.sessions.find(x => x.id === id);
+  if (s && s.alerts) parentAlertsModal(s.alerts);
+}
+async function addSes(e) {
+  e.preventDefault();
+  const f = new FormData(e.target), att = {};
+  A.students.forEach(s => att[s.id] = f.get('st_' + s.id) || 'present');
+  let res;
+  await mut(async () => {
+    res = await api('prof/session', 'POST', {
+      date: f.get('date'), teacher: f.get('teacher'), subject: f.get('subject'),
+      hours: +f.get('hours'), t_status: f.get('t_status'), t_late: +(f.get('t_late') || 0), att
+    });
+  }, 'Séance enregistrée & alertes envoyées');
+  if (res && res.alerts && res.alerts.length) parentAlertsModal(res.alerts);
+}
 async function saveSite(e) { const o = fd(e); if (uploadedImg) { o.hero_image = uploadedImg; uploadedImg = ''; } S = await api('site', 'PUT', o); document.title = S.name; toast('Paramètres enregistrés'); renderNav('admin'); }
 
 function printInv(id) {

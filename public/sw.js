@@ -1,4 +1,4 @@
-const CACHE = 'excellence-v7';
+const CACHE = 'excellence-v8';
 const SHELL = ['/', '/index.html', '/style.css', '/games.js', '/app.js', '/manifest.json', '/img/logo.jpg', '/img/icon-192.png', '/img/icon-512.png'];
 
 self.addEventListener('install', e => {
