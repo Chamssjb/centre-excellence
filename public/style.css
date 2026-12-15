@@ -510,6 +510,76 @@ body.mode-phone .quiz-opts { grid-template-columns: 1fr !important; }
   background: var(--navy); color: var(--gold-bright); font-weight: 800; letter-spacing: .12em;
 }
 
+/* Dark Mode Theme */
+body.dark {
+  --bg: #070d1a;
+  --surface: #111b31;
+  --ink: #f1f5f9;
+  --muted: #94a3b8;
+  --line: #1f2e4d;
+  --navy: #f8fafc;
+}
+body.dark .nav { background: rgba(11, 22, 44, .92); border-color: #1f2e4d; }
+body.dark .icon-btn, body.dark input, body.dark select, body.dark textarea, body.dark .btn.ghost { background: #0d1629; color: #f1f5f9; border-color: #243559; }
+body.dark .brand { color: #fff; }
+body.dark .mode-switch { background: #0d1629; border-color: #243559; }
+body.dark .mode-switch button.on { background: #1e3a8a; color: #fff; }
+body.dark section.sec.alt { background: #0b1426; }
+body.dark .card, body.dark .kpi, body.dark .faq-item { background: #111b31; border-color: #1f2e4d; }
+body.dark th { background: #0d1629; color: #94a3b8; }
+body.dark tr:hover td { background: #162340; }
+body.dark .float-win, body.dark .drawer, body.dark .notif-pop, body.dark .install-card { background: #111b31; color: #f1f5f9; border-color: #243559; }
+body.dark .win-bar { background: #0d1629; border-color: #1f2e4d; }
+body.dark .quiz-opt { background: #0d1629; color: #f1f5f9; border-color: #243559; }
+body.dark .quiz-opt:hover { background: #162544; }
+body.dark .side { background: #050a14; }
+body.dark footer.site-foot { background: #050a14; }
+body.dark .bottom-nav { background: rgba(11, 22, 44, .95); border-color: #1f2e4d; }
+body.dark .hero h1, body.dark .hero-card { color: #fff; }
+body.dark .btn { background: #1e3a8a; color: #fff; }
+
+/* Payment Status, Member Pass & Finance Chart */
+.pay-banner {
+  border-radius: 20px; padding: 24px; color: #fff; margin-bottom: 22px;
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 18px;
+}
+.pay-banner.ok { background: linear-gradient(135deg, #065f46, #059669); }
+.pay-banner.due { background: linear-gradient(135deg, #7f1d1d, #dc2626); }
+.pay-banner.warn { background: linear-gradient(135deg, #78350f, #d97706); }
+.member-pass {
+  background: linear-gradient(135deg, #0b162c 0%, #1e3a8a 60%, #172554 100%);
+  color: #fff; border-radius: 22px; padding: 24px; position: relative; overflow: hidden;
+  border: 1px solid rgba(251, 191, 36, .35); box-shadow: var(--shadow-lg);
+}
+.member-pass::after {
+  content: ''; position: absolute; top: -40px; right: -40px; width: 160px; height: 160px;
+  border-radius: 99px; background: radial-gradient(circle, rgba(251, 191, 36, .25), transparent 70%);
+}
+.chart-bars { display: flex; flex-direction: column; gap: 12px; }
+.chart-row { display: grid; grid-template-columns: 110px 1fr 110px; gap: 12px; align-items: center; font-size: 13px; }
+.chart-track { height: 14px; background: #e2e8f0; border-radius: 99px; overflow: hidden; }
+body.dark .chart-track { background: #1f2e4d; }
+.chart-fill { height: 100%; border-radius: 99px; transition: width .4s ease; }
+
+/* Live Chat UI */
+.chat-box { display: flex; flex-direction: column; height: 420px; }
+.chat-msgs { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px 14px; }
+.bubble { max-width: 82%; padding: 10px 14px; border-radius: 16px; font-size: 13.5px; line-height: 1.45; }
+.bubble.me { align-self: flex-end; background: var(--brand); color: #fff; border-bottom-right-radius: 4px; }
+.bubble.them { align-self: flex-start; background: #f1f5f9; color: #0f172a; border-bottom-left-radius: 4px; }
+body.dark .bubble.them { background: #1e293b; color: #f1f5f9; }
+.bubble small { display: block; font-size: 10.5px; opacity: .75; margin-top: 4px; }
+.chat-form { display: flex; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.chat-form input { flex: 1; }
+.chat-split { display: grid; grid-template-columns: 240px 1fr; gap: 16px; }
+@media (max-width: 760px) { .chat-split { grid-template-columns: 1fr; } }
+.thread-item {
+  padding: 12px; border-radius: 12px; border: 1px solid var(--line); cursor: pointer;
+  margin-bottom: 8px; transition: .15s;
+}
+.thread-item.on { border-color: var(--brand); background: #eff6ff; }
+body.dark .thread-item.on { background: #162544; }
+
 /* Toast */
 .toast-wrap { position: fixed; top: 76px; right: 22px; z-index: 220; display: flex; flex-direction: column; gap: 8px; }
 .toast { background: var(--navy); color: #fff; padding: 12px 18px; border-radius: 12px; font-size: 13.5px; font-weight: 600; box-shadow: var(--shadow-lg); display: flex; align-items: center; gap: 9px; animation: floatPop .2s ease; }

@@ -36,6 +36,10 @@ const IC = {
   msg: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
   gift: '<svg class="ic" viewBox="0 0 24 24"><polyline points="20 12 20 22 4 22 4 12"/><rect x="2" y="7" width="20" height="5"/><line x1="12" y1="22" x2="12" y2="7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg>',
   game: '<svg class="ic" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="4"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/></svg>',
+  moon: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+  sun: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>',
+  sheet: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
+  send: '<svg class="ic" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>',
 };
 
 // App State
@@ -43,7 +47,15 @@ let S = {}, P = [], PROGS = [], TIPS = [], TESTIS = [], FAQS = [], STATS = {}, U
 let NOTIFS = { items: [], unread: 0 }, notifOpen = false, cartOpen = false;
 let cart = JSON.parse(localStorage.getItem('cart') || '{}');
 let A = {}, atab = 'dash', tsel = '', month = today().slice(0, 7);
-let PORTAL = null, stab = 'emp';
+let PORTAL = null, stab = 'emp', chatTimer = null, adminChatThread = '';
+let guestId = localStorage.getItem('ce_guest') || ('g-' + Math.random().toString(36).slice(2, 8));
+localStorage.setItem('ce_guest', guestId);
+
+// Dark / Light Theme
+let darkMode = localStorage.getItem('ce_theme') === 'dark';
+function applyTheme() { document.body.classList.toggle('dark', darkMode); }
+function toggleTheme() { darkMode = !darkMode; localStorage.setItem('ce_theme', darkMode ? 'dark' : 'light'); applyTheme(); renderNav(); toast(darkMode ? 'Mode sombre activé' : 'Mode clair activé'); }
+applyTheme();
 let storeQ = '', storeCat = 'Tous', prefillProg = null;
 let authMode = 'in', resetState = { step: 1, email: '', demoCode: '' };
 let uploadedImg = '';
@@ -142,14 +154,28 @@ window.addEventListener('appinstalled', () => {
 });
 
 function shouldShowInstallGate() {
-  if (isStandalone()) return false;
-  if (localStorage.getItem('pwa_installed') === '1') return false;
-  return true;
+  if (!isStandalone() && localStorage.getItem('pwa_installed') !== '1') return 'install';
+  if ('Notification' in window && Notification.permission === 'default' && localStorage.getItem('notif_gate_done') !== '1') return 'notif';
+  return false;
 }
 
 function renderInstallGate(force = false) {
-  if (!force && !shouldShowInstallGate()) {
+  const gate = force ? 'install' : shouldShowInstallGate();
+  if (!gate) {
     $('#install-root').innerHTML = '';
+    return;
+  }
+  if (gate === 'notif') {
+    $('#install-root').innerHTML = `
+      <div class="install-gate">
+        <div class="install-card">
+          <img class="install-icon" src="/img/icon-192.png" alt="Centre l'Excellence">
+          <span class="chip gold" style="margin-bottom:10px">Autorisation obligatoire</span>
+          <h2 class="serif" style="font-size:25px;color:var(--navy);margin-bottom:8px">Activer les notifications</h2>
+          <p style="color:var(--muted);font-size:14px;margin:0 0 20px">Pour recevoir les alertes de <b>paiement & échéances</b>, <b>absences</b>, <b>réponses du chat</b> et <b>commandes</b> en temps réel, autorisez les notifications.</p>
+          <button class="btn brand lg" style="width:100%;margin-bottom:10px" onclick="allowMandatoryNotifs()">${IC.bell} Autoriser les notifications maintenant</button>
+        </div>
+      </div>`;
     return;
   }
   const canPrompt = !!deferredPrompt;
@@ -158,13 +184,13 @@ function renderInstallGate(force = false) {
     <div class="install-gate">
       <div class="install-card">
         <img class="install-icon" src="/img/icon-192.png" alt="Centre l'Excellence">
-        <span class="chip gold" style="margin-bottom:10px">Installation requise</span>
+        <span class="chip gold" style="margin-bottom:10px">Étape 1 / 2 · Installation requise</span>
         <h2 class="serif" style="font-size:26px;color:var(--navy);margin-bottom:8px">Centre l'Excellence</h2>
-        <p style="color:var(--muted);font-size:14px;margin:0">Pour une expérience fluide, rapide et sécurisée avec notifications en temps réel, installez l'application officielle sur votre appareil.</p>
+        <p style="color:var(--muted);font-size:14px;margin:0">Installez l'application officielle sur votre appareil pour profiter du mode Phone/PC, du chat en direct et des notifications.</p>
         <div class="install-perks">
           <div class="install-perk">${IC.bell} Notifications live</div>
           <div class="install-perk">${IC.phone} Mode Phone & PC</div>
-          <div class="install-perk">${IC.book} Bibliothèque rapide</div>
+          <div class="install-perk">${IC.msg} Chat en direct</div>
           <div class="install-perk">${IC.check} Accès en 1 clic</div>
         </div>
         ${canPrompt ? `
@@ -174,8 +200,7 @@ function renderInstallGate(force = false) {
             <strong>Installation sur iPhone / iPad (Safari) :</strong>
             <ol>
               <li>Appuyez sur le bouton <b>Partager</b> (en bas de l'écran).</li>
-              <li>Sélectionnez <b>« Sur l'écran d'accueil »</b>.</li>
-              <li>Appuyez sur <b>Ajouter</b>, puis ouvrez l'app depuis l'écran d'accueil.</li>
+              <li>Sélectionnez <b>« Sur l'écran d'accueil »</b> puis <b>Ajouter</b>.</li>
             </ol>
           </div>
           <button class="btn brand lg" style="width:100%;margin-bottom:10px" onclick="confirmManualInstall()">J'ai installé l'application</button>
@@ -183,15 +208,34 @@ function renderInstallGate(force = false) {
           <div class="install-steps">
             <strong>Comment installer sur cet appareil :</strong>
             <ol>
-              <li>Dans Chrome / Edge : cliquez sur l'icône <b>Installer</b> dans la barre d'adresse (ou Menu ⋮ → <b>Installer l'application</b>).</li>
-              <li>Sur téléphone Android : Menu ⋮ → <b>Installer l'application</b>.</li>
+              <li>Chrome / Edge PC : cliquez sur l'icône <b>Installer</b> dans la barre d'adresse (ou Menu ⋮ → <b>Installer l'application</b>).</li>
+              <li>Android : Menu ⋮ → <b>Installer l'application</b>.</li>
             </ol>
           </div>
-          <button class="btn brand lg" style="width:100%;margin-bottom:10px" onclick="confirmManualInstall()">J'ai installé l'application / Ouvrir</button>
+          <button class="btn brand lg" style="width:100%;margin-bottom:10px" onclick="confirmManualInstall()">J'ai installé l'application / Continuer</button>
         `}
         ${force ? `<button class="btn ghost sm" onclick="$('#install-root').innerHTML=''">Fermer</button>` : ''}
       </div>
     </div>`;
+}
+
+async function allowMandatoryNotifs() {
+  if (!('Notification' in window)) {
+    localStorage.setItem('notif_gate_done', '1');
+    renderInstallGate();
+    return;
+  }
+  const perm = await Notification.requestPermission();
+  if (perm === 'granted') {
+    localStorage.setItem('notif_gate_done', '1');
+    $('#install-root').innerHTML = '';
+    toast('Notifications autorisées !');
+    showSystemNotification("Centre l'Excellence", "Notifications activées avec succès !", '#/');
+  } else if (perm === 'denied') {
+    localStorage.setItem('notif_gate_done', '1');
+    $('#install-root').innerHTML = '';
+    toast('Notifications bloquées par le navigateur (activables dans les paramètres)', 'err');
+  }
 }
 
 async function triggerInstall() {
@@ -201,16 +245,15 @@ async function triggerInstall() {
   if (res.outcome === 'accepted') {
     localStorage.setItem('pwa_installed', '1');
     deferredPrompt = null;
-    $('#install-root').innerHTML = '';
-    toast("Application installée avec succès !");
+    toast("Application installée !");
+    renderInstallGate();
   } else {
     toast("Installation requise pour continuer", 'err');
   }
 }
 function confirmManualInstall() {
   localStorage.setItem('pwa_installed', '1');
-  $('#install-root').innerHTML = '';
-  toast("Bienvenue sur Centre l'Excellence !");
+  renderInstallGate();
 }
 
 // ==================== API & UTILITIES ====================
@@ -270,7 +313,7 @@ function openFloatWindow(title, bodyHtml, size = '') {
     </div>`;
   initDrag($('#active-win'), $('#win-drag-handle'));
 }
-function closeModal() { $('#modal-root').innerHTML = ''; }
+function closeModal() { if (chatTimer) { clearInterval(chatTimer); chatTimer = null; } $('#modal-root').innerHTML = ''; }
 
 function initDrag(win, handle) {
   if (!win || !handle || viewMode === 'phone') return;
@@ -291,6 +334,7 @@ function initDrag(win, handle) {
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { closeModal(); closeCart(); if (notifOpen) { notifOpen = false; renderNav(); } }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && U && U.role === 'admin') { e.preventDefault(); openAdminSearch(); }
 });
 document.addEventListener('click', e => {
   if (notifOpen && !e.target.closest('.notif-wrap')) { notifOpen = false; renderNav(); }
@@ -371,12 +415,13 @@ function renderNav(pg = currentPage().pg) {
         <a class="brand" href="#/"><img class="brand-logo" src="/img/logo.jpg" alt="Logo"><span>${esc(S.name || "Centre l'Excellence")}</span></a>
         <nav class="nav-links">
           ${link('', 'Accueil')}
-          ${link('student', 'Espace Élève & Jeux')}
+          ${U && U.role === 'client' ? link('student', 'Espace Parent & Jeux') : ''}
           ${link('store', 'Bibliothèque')}
           ${link('inscription', 'Inscription')}
           ${link('contact', 'Contact')}
         </nav>
         <div class="nav-actions">
+          <button class="icon-btn" onclick="toggleTheme()" title="Mode sombre / clair">${darkMode ? IC.sun : IC.moon}</button>
           <div class="mode-switch" title="Changer de mode d'affichage">
             <button class="${viewMode === 'pc' ? 'on' : ''}" onclick="setViewMode('pc')">${IC.pc}<span>PC</span></button>
             <button class="${viewMode === 'phone' ? 'on' : ''}" onclick="setViewMode('phone')">${IC.phone}<span>Phone</span></button>
@@ -397,7 +442,9 @@ function renderBottomNav(pg = currentPage().pg) {
   $('#bottom-nav').innerHTML = `
     <nav class="bottom-nav">
       <a href="#/" class="${pg === 'home' ? 'on' : ''}">${IC.home}<span>Accueil</span></a>
-      <a href="#/student" class="${pg === 'student' ? 'on' : ''}">${IC.game}<span>Élève</span></a>
+      ${U && U.role === 'client'
+        ? `<a href="#/student" class="${pg === 'student' ? 'on' : ''}">${IC.game}<span>Jeux</span></a>`
+        : `<a href="#/inscription" class="${pg === 'inscription' ? 'on' : ''}">${IC.file}<span>Inscrire</span></a>`}
       <a href="#/store" class="${pg === 'store' ? 'on' : ''}">${IC.book}<span>Biblio</span></a>
       <a href="#/contact" class="${pg === 'contact' ? 'on' : ''}">${IC.pin}<span>Contact</span></a>
       <a href="${dest}" class="${['login', 'account', 'prof', 'admin'].includes(pg) ? 'on' : ''}">${IC.user}<span>${lbl}</span></a>
@@ -408,11 +455,49 @@ function renderDock() {
   const cnt = cartCount();
   $('#dock-root').innerHTML = `
     <div class="float-dock noprint">
-      <button class="dock-btn gold" onclick="openQuickInscription()" title="Inscription rapide">${IC.file}<span class="lbl">Inscription</span></button>
+      <button class="dock-btn gold" onclick="openChat()" title="Chat en direct">${IC.msg}<span class="lbl">Chat</span></button>
+      <button class="dock-btn" onclick="openQuickInscription()" title="Inscription rapide">${IC.file}<span class="lbl">Inscription</span></button>
       <button class="dock-btn" onclick="openCart()" title="Panier">${IC.cart}<span class="lbl">Panier${cnt ? ' (' + cnt + ')' : ''}</span></button>
-      <button class="dock-btn" onclick="openQuickContact()" title="Localisation & Contact">${IC.pin}<span class="lbl">Contact</span></button>
-      ${!isStandalone() ? `<button class="dock-btn" onclick="renderInstallGate(true)" title="Installer l'application">${IC.dl}<span class="lbl">App</span></button>` : ''}
+      <button class="dock-btn" onclick="openQuickContact()" title="Contact">${IC.pin}<span class="lbl">Contact</span></button>
+      ${!isStandalone() ? `<button class="dock-btn" onclick="renderInstallGate(true)" title="Installer l'app">${IC.dl}<span class="lbl">App</span></button>` : ''}
     </div>`;
+}
+
+/* ==================== LIVE CHAT WIDGET ==================== */
+async function openChat() {
+  if (U && U.role === 'admin') { location.hash = '#/admin/chat'; return; }
+  openFloatWindow("Chat en direct — Centre l'Excellence", `
+    <div class="chat-box">
+      <div class="chat-msgs" id="chat-msgs"><p style="color:var(--muted);text-align:center">Chargement…</p></div>
+      <form class="chat-form" onsubmit="sendChatMsg(event)">
+        ${!U ? '<input name="name" placeholder="Votre nom" style="max-width:130px">' : ''}
+        <input name="text" required placeholder="Écrivez votre message..." autocomplete="off">
+        <button class="btn brand sm">${IC.send}</button>
+      </form>
+    </div>`, 'sm');
+  await refreshChatWidget();
+  chatTimer = setInterval(refreshChatWidget, 6000);
+}
+async function refreshChatWidget() {
+  const box = $('#chat-msgs'); if (!box) return;
+  try {
+    const q = U ? '' : '?guest=' + encodeURIComponent(guestId);
+    const d = await api('chat' + q);
+    const msgs = d.messages || [];
+    const welcome = `<div class="bubble them"><b>Centre l'Excellence</b><br>Bonjour ! Posez-nous vos questions sur les cours, paiements ou la bibliothèque. Nous vous répondons en direct.<small>Accueil</small></div>`;
+    box.innerHTML = welcome + msgs.map(m => `
+      <div class="bubble ${m.sender_role === 'client' ? 'me' : 'them'}">
+        ${m.sender_role === 'admin' ? '<b>Centre l\'Excellence</b><br>' : ''}
+        ${esc(m.text)}<small>${esc(m.at || '')}</small>
+      </div>`).join('');
+    box.scrollTop = box.scrollHeight;
+  } catch {}
+}
+async function sendChatMsg(e) {
+  const o = fd(e);
+  e.target.querySelector('input[name="text"]').value = '';
+  await api('chat', 'POST', { text: o.text, guest: guestId, name: o.name });
+  await refreshChatWidget();
 }
 
 function notifDropdown() {
@@ -1016,6 +1101,24 @@ async function studentHubPage() {
 }
 
 window.renderStudentHub = function renderStudentHub() {
+  // Games & Gifts strictly restricted to logged-in Parents / Clients (role === 'client')
+  if (!U || U.role !== 'client') {
+    const isAdm = U && U.role === 'admin';
+    $('#view').innerHTML = `
+      <div class="wrap"><section class="sec">
+        <div class="card" style="max-width:540px;margin:30px auto;text-align:center;padding:38px 26px">
+          <span class="chip gold" style="margin-bottom:12px">Accès réservé aux Parents / Élèves</span>
+          <h2 class="serif" style="margin-bottom:10px">${isAdm ? 'Espace réservé aux Parents' : 'Connectez-vous pour accéder aux Jeux & Suivi'}</h2>
+          <p style="color:var(--muted);margin:0 0 22px">${isAdm
+            ? "Les jeux et récompenses sont réservés aux comptes Parents / Élèves. En tant qu'administrateur, gérez le centre depuis votre tableau de bord."
+            : "L'emploi du temps, le suivi des examens, les jeux (3 niveaux × 30 questions) et les cadeaux sont réservés aux comptes Parents / Élèves connectés."}</p>
+          ${isAdm
+            ? `<a class="btn brand lg" href="#/admin">Aller à l'Administration</a>`
+            : `<button class="btn brand lg" onclick="openLoginFloat()">${IC.user} Connexion Espace Parent</button>`}
+        </div>
+      </section></div>`;
+    return;
+  }
   const gs = window.GameState;
   const pts = gs ? gs.data.points : 0;
   const compCount = gs ? gs.data.completed.length : 0;
@@ -1035,11 +1138,14 @@ window.renderStudentHub = function renderStudentHub() {
     <div class="wrap"><section class="sec">
       <div class="sec-head">
         <div>
-          <div class="eyebrow">Interface Client & Élève</div>
+          <div class="eyebrow">Espace Parent & Élève</div>
           <h2>Suivi Scolaire, Cadeaux & Jeux</h2>
           <p class="sec-sub">Consultez votre emploi du temps, vos examens, relevez les 3 défis de 30 questions (0 erreur) et gagnez des cadeaux !</p>
         </div>
-        <div class="chip gold" style="padding:8px 14px;font-size:13.5px">${IC.award} ${pts} Points Excellence</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <a class="btn sm ghost" href="#/account">${IC.wallet} Mes Paiements</a>
+          <div class="chip gold" style="padding:8px 14px;font-size:13.5px">${IC.award} ${pts} Points Excellence</div>
+        </div>
       </div>
       <div class="hub-tabs">
         ${tabs.map(([k, ic, lbl]) => `<a href="#/student/${k}" class="${stab === k ? 'on' : ''}">${ic}<span>${lbl}</span></a>`).join('')}
@@ -1254,14 +1360,92 @@ function renderGamesTab() {
     </div>`;
 }
 
-/* ==================== CLIENT ACCOUNT & TEACHER SPACE ==================== */
+/* ==================== CLIENT ACCOUNT (PAYMENTS, CREDIT, DEADLINE, PASS) ==================== */
+function daysDiff(dateStr) {
+  if (!dateStr) return null;
+  const diff = Math.ceil((new Date(dateStr + 'T00:00:00') - new Date(today() + 'T00:00:00')) / 86400000);
+  return diff;
+}
+function copyText(txt, lbl = 'Copié !') {
+  navigator.clipboard?.writeText(txt).then(() => toast(lbl)).catch(() => toast(txt));
+}
 async function accountPage() {
   const d = await api('my');
+  const b = d.billing || { status: 'payé', paid_total: 0, credit: 0, unpaid_count: 0, next_deadline: null };
+  const dlDays = daysDiff(b.next_deadline);
+  const bannerCls = b.credit <= 0 ? 'ok' : (dlDays !== null && dlDays < 0 ? 'due' : 'warn');
+  const dlLabel = !b.next_deadline ? 'Aucune échéance en attente'
+    : dlDays < 0 ? `EN RETARD de ${Math.abs(dlDays)} jour(s) (${b.next_deadline})`
+    : dlDays === 0 ? `Échéance AUJOURD'HUI (${b.next_deadline})`
+    : `Date limite dans ${dlDays} jour(s) (${b.next_deadline})`;
+
   $('#view').innerHTML = `<div class="wrap"><section class="sec">
     <div class="sec-head">
-      <div><div class="eyebrow">Mon espace</div><h2>Bonjour, ${esc(U.name)}</h2></div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn gold" href="#/student/jeux">${IC.game} Jeux & Cadeaux</a><a class="btn soft" href="#/student/emp">${IC.cal} Emploi & Examens</a><a class="btn ghost" href="#/store">Bibliothèque</a><button class="btn brand" onclick="openQuickInscription()">Nouvelle inscription</button></div>
+      <div><div class="eyebrow">Espace Parent / Client</div><h2>Bonjour, ${esc(U.name)}</h2></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <a class="btn gold" href="#/student/jeux">${IC.game} Jeux & Cadeaux</a>
+        <a class="btn soft" href="#/student/emp">${IC.cal} Emploi & Examens</a>
+        <button class="btn brand" onclick="openChat()">${IC.msg} Chat Centre</button>
+      </div>
     </div>
+
+    <div class="pay-banner ${bannerCls}">
+      <div>
+        <div style="font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:.1em;opacity:.85">Situation de paiement</div>
+        <h2 style="color:#fff;font-size:28px;margin:4px 0">${b.credit <= 0 ? 'Paiements à jour ✓' : 'Crédit restant : ' + fmt(b.credit)}</h2>
+        <div style="font-size:14px;opacity:.92">${b.credit <= 0 ? 'Toutes vos factures sont réglées. Merci !' : `${b.unpaid_count} facture(s) impayée(s) · <b>${dlLabel}</b>`}</div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:12px;opacity:.85">Total déjà payé</div>
+        <div style="font-size:24px;font-weight:800">${fmt(b.paid_total)}</div>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:22px">
+      <div class="card">
+        <h3 style="margin-bottom:12px">Procédure de paiement</h3>
+        <div class="info-list" style="margin:0 0 14px">
+          <div class="info-item"><div class="info-ic">1</div><div><strong>Espèces ou Chèque au centre</strong><br><small style="color:var(--muted)">À l'accueil (${esc(S.address)}) · ${esc(S.hours)}. Reçu officiel remis sur place.</small></div></div>
+          <div class="info-item"><div class="info-ic">2</div><div><strong>Virement Bancaire (RIB)</strong><br><small style="color:var(--muted)">${esc(b.rib || '')}</small> <button class="btn sm ghost" style="margin-left:6px" onclick="copyText(${jse(b.rib || '')},'RIB copié !')">Copier RIB</button></div></div>
+          <div class="info-item"><div class="info-ic">3</div><div><strong>Paiement D17 / Mobile</strong><br><small style="color:var(--muted)">Numéro centre : <b>${esc(b.d17 || S.phone)}</b> — Envoyez le reçu dans le Chat pour validation immédiate.</small></div></div>
+        </div>
+        <button class="btn sm brand" onclick="openChat()">${IC.msg} Envoyer un justificatif dans le Chat</button>
+      </div>
+
+      <div class="member-pass">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px">
+          <div style="display:flex;align-items:center;gap:10px">
+            <img src="/img/logo.jpg" style="width:42px;height:42px;border-radius:10px;border:1px solid rgba(251,191,36,.5)">
+            <div><strong style="font-size:15px">${esc(S.name)}</strong><br><small style="color:#cbd5e1">Carte Membre Officielle</small></div>
+          </div>
+          <span class="chip ${b.credit <= 0 ? 'ok' : 'gold'}">${b.credit <= 0 ? 'À JOUR' : 'CRÉDIT'}</span>
+        </div>
+        <div style="font-size:21px;font-weight:800;margin-bottom:4px">${esc(U.name)}</div>
+        <div style="font-size:13px;color:#cbd5e1;margin-bottom:16px">${esc(U.email)} · ID #${esc(U.id.toUpperCase())}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;padding-top:12px;border-top:1px solid rgba(255,255,255,.15);font-size:12.5px">
+          <span>Points Jeux : <b style="color:var(--gold-bright)">${window.GameState ? window.GameState.data.points : 0} pts</b></span>
+          <span>Échéance : <b>${b.next_deadline || 'OK'}</b></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:22px">
+      <h3 style="margin-bottom:14px">Mes factures, crédits & échéances</h3>
+      <div class="tbl"><table>
+        <tr><th>N°</th><th>Date</th><th>Désignation</th><th>Échéance (Deadline)</th><th>Montant</th><th>Statut</th><th></th></tr>
+        ${(d.invoices || []).map(i => {
+          const dd = daysDiff(i.deadline);
+          return `<tr>
+            <td><b>${i.no}</b></td><td>${i.date}</td><td>${esc(i.label)}</td>
+            <td>${i.paid ? '—' : `<span class="chip ${dd !== null && dd < 0 ? 'bad' : 'gold'}">${esc(i.deadline || '—')}</span>`}</td>
+            <td><b>${fmt(i.amount)}</b></td>
+            <td><span class="chip ${i.paid ? 'ok' : 'bad'}">${i.paid ? 'Payée' : 'Impayée (Crédit)'}</span></td>
+            <td><button class="btn sm ghost" onclick="printClientInv(${jse(i.no)},${jse(i.date)},${jse(i.client)},${jse(i.label)},${i.amount},${i.paid ? 'true' : 'false'})">${IC.print}</button></td>
+          </tr>`;
+        }).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucune facture enregistrée</td></tr>'}
+      </table></div>
+    </div>
+
     <div class="grid-2">
       <div class="card"><h3 style="margin-bottom:14px">Mes commandes bibliothèque</h3><div class="tbl"><table>
         <tr><th>Date</th><th>Articles</th><th>Total</th><th>Statut</th></tr>
@@ -1269,11 +1453,18 @@ async function accountPage() {
       </table></div></div>
       <div class="card"><h3 style="margin-bottom:14px">Mes demandes d'inscription</h3><div class="tbl"><table>
         <tr><th>Date</th><th>Élève</th><th>Niveau</th><th>Statut</th></tr>
-        ${d.registrations.map(r => `<tr><td>${r.date}</td><td>${esc(r.prenom + ' ' + r.nom)}</td><td>${esc(r.niveau)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune inscription</td></tr>'}
+        ${d.registrations.map(r => `<tr><td>${r.date}</td><td>${esc((r.prenom || '') + ' ' + (r.nom || ''))}</td><td>${esc(r.niveau)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune inscription</td></tr>'}
       </table></div></div>
     </div>
     <div style="margin-top:22px">${pwCard()}</div>
   </section></div>`;
+}
+function printClientInv(no, dt, client, label, amount, paid) {
+  const w = window.open('');
+  w.document.write(`<!DOCTYPE html><html><head><title>Reçu ${no}</title><style>body{font-family:Segoe UI,sans-serif;max-width:720px;margin:40px auto;color:#0f172a}header{display:flex;justify-content:space-between;border-bottom:2px solid #0b162c;padding-bottom:16px;margin-bottom:24px}table{width:100%;border-collapse:collapse;margin:20px 0}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}</style></head>
+  <body><header><div style="display:flex;align-items:center;gap:12px"><img src="/img/logo.jpg" style="width:48px;height:48px;border-radius:10px"><div><h1 style="margin:0">${esc(S.name)}</h1><div>${esc(S.address)} · ${esc(S.phone)}</div></div></div><div style="text-align:right"><h2>Facture ${no}</h2><div>Date : ${dt}</div></div></header>
+  <p>Client : <strong>${esc(client)}</strong></p><table><tr><th>Désignation</th><th>Montant</th></tr><tr><td>${esc(label)}</td><td>${fmt(amount)}</td></tr></table><p>Statut : <b>${paid ? 'PAYÉE' : 'À PAYER (CRÉDIT)'}</b></p></body></html>`);
+  w.document.close(); w.print();
 }
 function pwCard() {
   return `<div class="card"><h3 style="margin-bottom:14px">Sécurité — Changer le mot de passe</h3>
@@ -1327,7 +1518,7 @@ const nameOf = (arr, id) => (arr.find(a => a.id === id) || {}).nom || '—';
 
 async function loadAll() {
   const d = await api('admin/all');
-  ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages'].forEach(k => { A[k] = d[k] || []; });
+  ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats'].forEach(k => { A[k] = d[k] || []; });
   P = A.products;
   if (d.notifications) { NOTIFS = d.notifications; updateNotifBadge(); dispatchNewBgNotifs(NOTIFS.items || []); }
 }
@@ -1338,9 +1529,11 @@ async function renderAdmin() {
   const pReg = A.registrations.filter(r => r.status === 'attente').length;
   const pOrd = A.orders.filter(o => o.status === 'attente').length;
   const pMsg = A.messages.filter(m => m.status === 'nouveau').length;
+  const pChat = A.chats.filter(c => c.sender_role === 'client' && !c.read_admin).length;
   const items = [
     ['dash', IC.dash, 'Tableau de bord', 0],
-    ['msg', IC.msg, 'Messages clients', pMsg],
+    ['chat', IC.msg, 'Chat en direct', pChat],
+    ['msg', IC.mail, 'Messages clients', pMsg],
     ['reg', IC.file, 'Inscriptions', pReg],
     ['stu', IC.users, 'Élèves', 0],
     ['tea', IC.award, 'Professeurs', 0],
@@ -1348,6 +1541,7 @@ async function renderAdmin() {
     ['tsp', IC.user, 'Espace Professeur', 0],
     ['lib', IC.book, 'Bibliothèque & Commandes', pOrd],
     ['fin', IC.wallet, 'Financement', 0],
+    ['sheets', IC.sheet, 'Sheets (Import/Export)', 0],
     ['set', IC.gear, 'Paramètres', 0],
   ];
   $('#view').innerHTML = `
@@ -1368,7 +1562,7 @@ const AV = {
     const pOrd = A.orders.filter(o => o.status === 'attente').length;
     return `
       <div class="main-head"><div><div class="eyebrow">Vue d'ensemble</div><h2>Tableau de bord</h2></div>
-      <div style="display:flex;gap:8px"><a class="btn sm brand" href="#/admin/ses">+ Séance</a><a class="btn sm gold" href="#/admin/fin">+ Facture</a></div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm ghost" onclick="openAdminSearch()">${IC.search} Recherche (Ctrl+K)</button><a class="btn sm soft" href="#/admin/sheets">${IC.sheet} Sheets</a><a class="btn sm brand" href="#/admin/ses">+ Séance</a><a class="btn sm gold" href="#/admin/fin">+ Facture</a></div></div>
       <div class="kpi-grid">
         <div class="kpi click" onclick="location.hash='#/admin/stu'"><span>Élèves</span><b>${A.students.length}</b></div>
         <div class="kpi click" onclick="location.hash='#/admin/tea'"><span>Professeurs</span><b>${A.teachers.length}</b></div>
@@ -1379,6 +1573,10 @@ const AV = {
         <div class="kpi click ${inc - exp >= 0 ? 'ok' : 'bad'}" onclick="location.hash='#/admin/fin'"><span>Solde Net</span><b>${fmt(inc - exp)}</b></div>
         <div class="kpi click bad" onclick="location.hash='#/admin/fin'"><span>Impayés</span><b>${fmt(imp)}</b></div>
       </div>
+      <div class="card" style="margin-bottom:20px">
+        <h3 style="margin-bottom:14px">Aperçu financier visuel</h3>
+        ${financeChartHtml(inc, exp, imp)}
+      </div>
       <div class="grid-2">
         <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h3>Dernières inscriptions</h3><a href="#/admin/reg" style="font-size:13px;font-weight:700">Tout voir →</a></div>
           <div class="tbl"><table><tr><th>Élève</th><th>Niveau</th><th>Statut</th></tr>
@@ -1387,6 +1585,69 @@ const AV = {
         <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h3>Dernières commandes</h3><a href="#/admin/lib" style="font-size:13px;font-weight:700">Tout voir →</a></div>
           <div class="tbl"><table><tr><th>Client</th><th>Total</th><th>Statut</th></tr>
           ${[...A.orders].reverse().slice(0, 5).map(o => `<tr><td><b>${esc(o.client)}</b><br><small style="color:var(--muted)">${o.date}</small></td><td>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</td><td>${badge(o.status)}</td></tr>`).join('') || '<tr><td colspan="3">Aucune</td></tr>'}</table></div>
+        </div>
+      </div>`;
+  },
+  chat() {
+    const threads = {};
+    A.chats.forEach(c => {
+      const t = c.thread || 'guest';
+      if (!threads[t]) threads[t] = { id: t, name: c.sender_role === 'client' ? c.sender_name : 'Client ' + t, msgs: [] };
+      if (c.sender_role === 'client' && c.sender_name) threads[t].name = c.sender_name;
+      threads[t].msgs.push(c);
+    });
+    const list = Object.values(threads);
+    if (!adminChatThread || !threads[adminChatThread]) adminChatThread = list[0]?.id || '';
+    const active = threads[adminChatThread];
+    return `<div class="main-head"><h2>Chat en direct avec les clients</h2></div>
+      <div class="card"><div class="chat-split">
+        <div>
+          <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:10px">CONVERSATIONS (${list.length})</div>
+          ${list.map(t => `<div class="thread-item ${t.id === adminChatThread ? 'on' : ''}" onclick="adminChatThread=${jse(t.id)};renderAdmin()">
+            <b>${esc(t.name)}</b><br><small style="color:var(--muted)">${esc((t.msgs[t.msgs.length - 1]?.text || '').slice(0, 42))}</small>
+          </div>`).join('') || '<p style="color:var(--muted)">Aucune conversation.</p>'}
+        </div>
+        <div class="chat-box" style="height:460px">
+          ${active ? `
+            <div style="padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:10px"><b>${esc(active.name)}</b> <small style="color:var(--muted)">(${active.msgs.length} messages)</small></div>
+            <div class="chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.sender_role === 'admin' ? 'me' : 'them'}">${esc(m.text)}<small>${esc(m.sender_name)} · ${esc(m.at || '')}</small></div>`).join('')}</div>
+            <form class="chat-form" onsubmit="sendAdminChat(event,${jse(active.id)})">
+              <input name="text" required placeholder="Répondre à ${esc(active.name)}...">
+              <button class="btn brand sm">${IC.send} Envoyer</button>
+            </form>` : '<p style="color:var(--muted)">Sélectionnez une conversation.</p>'}
+        </div>
+      </div></div>`;
+  },
+  sheets() {
+    return `<div class="main-head"><h2>Sheets — Import & Export Excel / CSV</h2></div>
+      <div class="grid-2" style="margin-bottom:20px">
+        <div class="card">
+          <h3 style="margin-bottom:8px">Exporter les Sheets (Excel / CSV)</h3>
+          <p style="color:var(--muted);font-size:13.5px;margin:0 0 16px">Téléchargez vos tableaux prêts pour Microsoft Excel & Google Sheets (encodage UTF-8 avec accents).</p>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <button class="btn brand" onclick="exportSheet('students')">${IC.dl} Exporter Sheet Élèves (${A.students.length})</button>
+            <button class="btn ok" onclick="exportSheet('invoices')">${IC.dl} Exporter Sheet Factures & Finance (${A.invoices.length})</button>
+            <button class="btn gold" onclick="exportSheet('cashflow')">${IC.dl} Exporter Bilan Paiements & Dépenses</button>
+            <button class="btn ghost" onclick="exportSheet('teachers')">${IC.dl} Exporter Sheet Professeurs (${A.teachers.length})</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:8px">Importer un Sheet CSV</h3>
+          <p style="color:var(--muted);font-size:13.5px;margin:0 0 14px">Importez en masse vos élèves ou factures depuis Excel (enregistré en <b>.csv</b>).</p>
+          <div style="margin-bottom:16px;padding:14px;border:1px dashed var(--line);border-radius:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <strong>1. Importer Élèves</strong>
+              <button class="btn sm ghost" onclick="downloadTemplate('students')">Modèle CSV</button>
+            </div>
+            <input type="file" accept=".csv,text/csv" onchange="importCsvFile(event,'students')">
+          </div>
+          <div style="padding:14px;border:1px dashed var(--line);border-radius:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <strong>2. Importer Factures / Finance</strong>
+              <button class="btn sm ghost" onclick="downloadTemplate('invoices')">Modèle CSV</button>
+            </div>
+            <input type="file" accept=".csv,text/csv" onchange="importCsvFile(event,'invoices')">
+          </div>
         </div>
       </div>`;
   },
@@ -1551,6 +1812,7 @@ const AV = {
           <div class="field"><label>Client / Élève *</label><input name="client" list="cl" required><datalist id="cl">${A.students.map(s => `<option value="${esc(s.nom)}">`).join('')}</datalist></div>
           <div class="field"><label>Désignation *</label><input name="label" required></div>
           <div class="field"><label>Montant (DT) *</label><input type="number" step="0.001" name="amount" required></div>
+          <div class="field"><label>Échéance (Deadline)</label><input type="date" name="deadline" value="${today()}"></div>
           <div class="field" style="justify-content:end"><button class="btn brand">Créer</button></div>
         </form>
       </div>
@@ -1667,6 +1929,113 @@ function printInv(id) {
   <table><tr><th>Désignation</th><th style="text-align:right">Montant</th></tr><tr><td>${esc(i.label)}</td><td style="text-align:right">${fmt(i.amount)}</td></tr><tr><th>Total</th><th style="text-align:right">${fmt(i.amount)}</th></tr></table>
   <p>Statut : <span class="st">${i.paid ? 'PAYÉE' : 'À PAYER'}</span></p></body></html>`);
   w.document.close(); w.print();
+}
+
+/* ==================== SHEETS (CSV/EXCEL), FINANCE CHART, CHAT & QUICK SEARCH ==================== */
+function financeChartHtml(inc, exp, imp) {
+  const max = Math.max(inc, exp, imp, 1);
+  const row = (lbl, val, color) => `<div class="chart-row">
+    <strong style="color:var(--muted)">${lbl}</strong>
+    <div class="chart-track"><div class="chart-fill" style="width:${Math.round((val / max) * 100)}%;background:${color}"></div></div>
+    <strong style="text-align:right">${fmt(val)}</strong>
+  </div>`;
+  return `<div class="chart-bars">${row('Recettes', inc, '#059669')}${row('Dépenses', exp, '#d97706')}${row('Impayés', imp, '#dc2626')}</div>`;
+}
+
+async function sendAdminChat(e, threadId) {
+  const o = fd(e);
+  await mut(() => api('chat', 'POST', { thread: threadId, text: o.text }), 'Réponse envoyée');
+}
+
+function downloadCsv(filename, headers, rows) {
+  const escCsv = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const lines = [headers.map(escCsv).join(';'), ...rows.map(r => r.map(escCsv).join(';'))];
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast('Sheet téléchargé : ' + filename);
+}
+
+function exportSheet(kind) {
+  const dt = today();
+  if (kind === 'students') {
+    downloadCsv(`eleves-excellence-${dt}.csv`,
+      ['Nom', 'Niveau', 'Téléphone', 'Mensualité (DT)', 'Absences', 'Impayés (DT)'],
+      A.students.map(s => [
+        s.nom, s.niveau || '', s.tel || '', s.fee || 0,
+        A.sessions.reduce((n, x) => n + (x.att && x.att[s.id] === false ? 1 : 0), 0),
+        sum(A.invoices.filter(i => !i.paid && (i.student_id === s.id || i.client === s.nom)))
+      ]));
+  } else if (kind === 'invoices') {
+    downloadCsv(`finance-factures-${dt}.csv`,
+      ['N°', 'Date', 'Échéance', 'Client', 'Désignation', 'Montant (DT)', 'Statut'],
+      A.invoices.map(i => [i.no, i.date, i.deadline || '', i.client, i.label, i.amount, i.paid ? 'Payée' : 'Impayée']));
+  } else if (kind === 'cashflow') {
+    const rows = [
+      ...A.payments.map(p => [p.date, 'Recette', p.label, p.amount]),
+      ...A.expenses.map(e => [e.date || '', 'Dépense', e.label, -Math.abs(+e.amount || 0)]),
+    ];
+    downloadCsv(`bilan-financier-${dt}.csv`, ['Date', 'Type', 'Libellé', 'Montant (DT)'], rows);
+  } else if (kind === 'teachers') {
+    downloadCsv(`professeurs-${dt}.csv`,
+      ['Nom', 'Matière', 'Téléphone', 'Tarif/h (DT)', 'Email'],
+      A.teachers.map(t => [t.nom, t.matiere || '', t.tel || '', t.rate || 0, t.email || '']));
+  }
+}
+
+function downloadTemplate(kind) {
+  if (kind === 'students') {
+    downloadCsv('modele-eleves.csv', ['nom', 'niveau', 'tel', 'mensualite'],
+      [['Amine Tounsi', 'Bac Maths', '+216 98 000 111', '140'], ['Salma Kefi', '3ème Sciences', '+216 55 000 222', '120']]);
+  } else {
+    downloadCsv('modele-factures.csv', ['client', 'designation', 'montant', 'statut', 'deadline'],
+      [['Youssef Ben Ali', 'Mensualité Janvier', '140', 'impayée', today()], ['Nour Trabelsi', 'Pack Révision', '35', 'payée', today()]]);
+  }
+}
+
+function parseCsvText(txt) {
+  const lines = txt.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
+  if (lines.length < 2) return [];
+  const sep = lines[0].includes(';') ? ';' : ',';
+  const splitLine = l => l.split(sep).map(c => c.trim().replace(/^"|"$/g, '').replace(/""/g, '"'));
+  const headers = splitLine(lines[0]).map(h => h.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+  return lines.slice(1).map(l => {
+    const cols = splitLine(l);
+    const obj = {};
+    headers.forEach((h, i) => obj[h] = cols[i] ?? '');
+    return obj;
+  });
+}
+
+async function importCsvFile(e, kind) {
+  const file = e.target.files[0]; if (!file) return;
+  const txt = await file.text();
+  const rows = parseCsvText(txt);
+  if (!rows.length) { toast('Fichier CSV vide ou format invalide', 'err'); return; }
+  let res;
+  await mut(async () => { res = await api('import/' + kind, 'POST', { rows }); });
+  toast(`${res.imported || 0} ligne(s) importée(s) avec succès !`);
+  e.target.value = '';
+}
+
+function openAdminSearch() {
+  openFloatWindow('Recherche rapide (Ctrl+K)', `
+    <input id="adm-q" placeholder="Chercher un élève, professeur, facture..." style="width:100%;margin-bottom:14px" oninput="runAdminSearch(this.value)" autofocus>
+    <div id="adm-q-res" style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto"></div>`, 'sm');
+  setTimeout(() => { $('#adm-q')?.focus(); runAdminSearch(''); }, 50);
+}
+function runAdminSearch(q) {
+  const box = $('#adm-q-res'); if (!box) return;
+  const s = (q || '').toLowerCase();
+  const hits = [
+    ...(A.students || []).filter(x => !s || x.nom.toLowerCase().includes(s)).slice(0, 5).map(x => `<button class="quiz-opt" onclick="closeModal();openStudent(${jse(x.id)})"><span class="chip">Élève</span><span>${esc(x.nom)} (${esc(x.niveau || '')})</span></button>`),
+    ...(A.teachers || []).filter(x => !s || x.nom.toLowerCase().includes(s)).slice(0, 4).map(x => `<button class="quiz-opt" onclick="closeModal();tsel=${jse(x.id)};location.hash='#/admin/tsp'"><span class="chip gold">Prof</span><span>${esc(x.nom)}</span></button>`),
+    ...(A.invoices || []).filter(x => !s || (x.no + ' ' + x.client + ' ' + x.label).toLowerCase().includes(s)).slice(0, 4).map(x => `<button class="quiz-opt" onclick="closeModal();printInv(${jse(x.id)})"><span class="chip ${x.paid ? 'ok' : 'bad'}">${x.no}</span><span>${esc(x.client)} · ${fmt(x.amount)}</span></button>`),
+  ];
+  box.innerHTML = hits.join('') || '<p style="color:var(--muted);text-align:center">Aucun résultat</p>';
 }
 
 boot();

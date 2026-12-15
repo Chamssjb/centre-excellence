@@ -13,7 +13,7 @@ DB_PATH = '/tmp/data.db' if IS_VERCEL else os.path.join(BASE, 'data.db')
 PORT = int(os.environ.get('PORT', 8000))
 HOST = os.environ.get('HOST', '0.0.0.0')
 SECRET = os.environ.get('SESSION_SECRET', 'ce-excellence-2026-hmac-key-v2').encode()
-KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims']
+KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats']
 
 lock = threading.Lock()
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
@@ -217,11 +217,17 @@ def next_no():
     return 'F%s-%04d' % (date.today().year, len(lst('invoices')) + 1)
 
 
-def make_invoice(client, label, amount, paid, student_id=None, order_id=None, inv_date=None):
+def make_invoice(client, label, amount, paid, student_id=None, order_id=None, inv_date=None, deadline=None, user_id=None):
     d = inv_date or today()
+    if not deadline:
+        try:
+            dt = datetime.strptime(d, '%Y-%m-%d').date() + timedelta(days=10)
+            deadline = dt.isoformat()
+        except Exception:
+            deadline = today()
     inv = put('invoices', {
-        'no': next_no(), 'date': d, 'client': client, 'label': label,
-        'amount': num(amount), 'paid': bool(paid), 'student_id': student_id, 'order_id': order_id
+        'no': next_no(), 'date': d, 'deadline': deadline, 'client': client, 'label': label,
+        'amount': num(amount), 'paid': bool(paid), 'student_id': student_id, 'order_id': order_id, 'user_id': user_id
     })
     if paid:
         put('payments', {'date': d, 'invoice': inv['id'], 'label': inv['no'] + ' - ' + client, 'amount': num(amount)})
@@ -281,13 +287,27 @@ def seed_demo_data():
     put('sessions', {'id': 'ses-4', 'date': d4, 'teacher': t2, 'subject': 'Français — Méthodologie Essai', 'hours': 1.5, 'tp': True, 'att': {s1: True, s3: True, s4: True}})
     put('sessions', {'id': 'ses-5', 'date': d5, 'teacher': t1, 'subject': 'Chimie — Cinétique', 'hours': 1.5, 'tp': True, 'att': {s0: True, s1: True, s2: True, s5: False}})
 
-    # Demo invoices & payments
-    make_invoice(students[0]['nom'], f'Mensualité {mth}', 140.0, True, student_id=s0, inv_date=d1)
-    make_invoice(students[1]['nom'], f'Mensualité {mth}', 120.0, True, student_id=s1, inv_date=d2)
-    make_invoice(students[2]['nom'], f'Mensualité {mth}', 140.0, False, student_id=s2, inv_date=d2)
-    make_invoice(students[3]['nom'], f'Mensualité {mth}', 100.0, True, student_id=s3, inv_date=d3)
-    make_invoice(students[4]['nom'], f'Mensualité {mth}', 110.0, False, student_id=s4, inv_date=d4)
-    make_invoice(students[5]['nom'], f'Mensualité {mth}', 140.0, True, student_id=s5, inv_date=d4)
+    # Demo invoices & payments (link parent account Sonia Ben Ali to Youssef & Mehdi for payment tracking demo)
+    dl_soon = (date.today() + timedelta(days=4)).isoformat()
+    dl_late = (date.today() - timedelta(days=2)).isoformat()
+    make_invoice(students[0]['nom'], f'Mensualité {mth}', 140.0, True, student_id=s0, inv_date=d1, deadline=dl_soon, user_id=client_uid)
+    make_invoice(students[1]['nom'], f'Mensualité {mth}', 120.0, True, student_id=s1, inv_date=d2, deadline=dl_soon)
+    make_invoice(students[2]['nom'], f'Mensualité {mth}', 140.0, False, student_id=s2, inv_date=d2, deadline=dl_soon, user_id=client_uid)
+    make_invoice(students[3]['nom'], f'Mensualité {mth}', 100.0, True, student_id=s3, inv_date=d3, deadline=dl_soon)
+    make_invoice(students[4]['nom'], f'Mensualité {mth}', 110.0, False, student_id=s4, inv_date=d4, deadline=dl_late)
+    make_invoice(students[5]['nom'], f'Mensualité {mth}', 140.0, True, student_id=s5, inv_date=d4, deadline=dl_soon)
+
+    # Demo chat thread
+    put('chats', {
+        'id': 'chat-1', 'thread': client_uid, 'sender_name': 'Sonia Ben Ali', 'sender_role': 'client',
+        'text': "Bonjour ! Est-ce que je peux régler la mensualité de Mehdi samedi matin à l'accueil ?",
+        'at': now_iso(), 'read_admin': False
+    })
+    put('chats', {
+        'id': 'chat-2', 'thread': client_uid, 'sender_name': "Centre l'Excellence", 'sender_role': 'admin',
+        'text': "Bonjour Mme Sonia ! Oui bien sûr, l'accueil est ouvert samedi de 08h00 à 20h00. Vous pouvez payer en espèces ou via D17.",
+        'at': now_iso(), 'read_admin': True
+    })
 
     # Demo expenses (including partial salary for Prof. Karim)
     put('expenses', {'id': 'exp-1', 'date': d1, 'label': f'Loyer du centre ({mth})', 'amount': 450.0})
@@ -608,6 +628,33 @@ class H(BaseHTTPRequestHandler):
             notify('Mot de passe réinitialisé', 'Votre mot de passe a été modifié avec succès.', '#/account', user_id=u_row['id'])
             return self.send(200, {'ok': 1})
 
+        # ----- LIVE CHAT (Client / Visitor <-> Admin) -----
+        if m == 'GET' and path == 'chat':
+            tid = q.get('thread') or (u['id'] if u else clean(q.get('guest'), 40))
+            all_c = lst('chats')
+            if u and u['role'] == 'admin' and not q.get('thread'):
+                return self.send(200, {'messages': all_c})
+            msgs = [c for c in all_c if c.get('thread') == tid]
+            return self.send(200, {'messages': msgs})
+
+        if m == 'POST' and path == 'chat':
+            b = self.body()
+            text = clean(b.get('text'), 800)
+            if not text:
+                return self.send(400, {'error': 'Message vide'})
+            is_adm = bool(u and u['role'] == 'admin')
+            thread = clean(b.get('thread'), 60) if is_adm else (u['id'] if u else clean(b.get('guest'), 40) or 'guest')
+            sname = "Centre l'Excellence" if is_adm else (u['name'] if u else clean(b.get('name'), 60) or 'Visiteur')
+            msg = put('chats', {
+                'thread': thread, 'sender_name': sname, 'sender_role': 'admin' if is_adm else 'client',
+                'text': text, 'at': now_iso(), 'read_admin': is_adm
+            })
+            if is_adm:
+                notify("Nouveau message du centre", text[:100], '#/account', user_id=thread)
+            else:
+                notify("Message Chat en direct", f"{sname} : {text[:80]}", '#/admin/chat', role='admin')
+            return self.send(200, {'ok': 1, 'message': msg})
+
         if m == 'GET' and path == 'student/portal':
             claims = lst('claims')
             if u:
@@ -735,9 +782,26 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': 1, 'items': items, 'unread': sum(1 for x in items if not x['read'])})
 
         if m == 'GET' and path == 'my':
+            all_invs = lst('invoices')
+            my_invs = [i for i in all_invs if i.get('user_id') == u['id'] or (i.get('client') or '').lower() == (u['name'] or '').lower()]
+            paid_total = sum(num(i['amount']) for i in my_invs if i.get('paid'))
+            unpaid_invs = [i for i in my_invs if not i.get('paid')]
+            credit = sum(num(i['amount']) for i in unpaid_invs)
+            deadlines = sorted([i.get('deadline') or i.get('date') for i in unpaid_invs if i.get('deadline') or i.get('date')])
+            next_deadline = deadlines[0] if deadlines else None
             return self.send(200, {
                 'orders': [o for o in lst('orders') if o.get('user') == u['id']],
-                'registrations': [r for r in lst('registrations') if r.get('user') == u['id']]
+                'registrations': [r for r in lst('registrations') if r.get('user') == u['id']],
+                'invoices': my_invs,
+                'billing': {
+                    'status': 'payé' if credit <= 0 else 'crédit',
+                    'paid_total': paid_total,
+                    'credit': credit,
+                    'unpaid_count': len(unpaid_invs),
+                    'next_deadline': next_deadline,
+                    'rib': 'TN59 1000 6035 1835 9847 8831',
+                    'd17': site().get('phone', '+216 71 245 800'),
+                }
             })
 
         if m == 'POST' and path == 'password':
@@ -771,6 +835,38 @@ class H(BaseHTTPRequestHandler):
             nitems = [dict(r) for r in rows]
             out['notifications'] = {'items': nitems, 'unread': sum(1 for x in nitems if not x['read'])}
             return self.send(200, out)
+
+        # Bulk CSV/Sheet Import (Students & Finance/Invoices)
+        if m == 'POST' and path == 'import/students':
+            rows = self.body().get('rows') or []
+            added = 0
+            for r in rows[:500]:
+                nom = clean(r.get('nom') or r.get('name'), 80)
+                if not nom:
+                    continue
+                put('students', {
+                    'nom': nom, 'niveau': clean(r.get('niveau'), 40),
+                    'tel': clean(r.get('tel') or r.get('telephone'), 30), 'fee': num(r.get('fee') or r.get('mensualite'))
+                })
+                added += 1
+            return self.send(200, {'ok': 1, 'imported': added})
+
+        if m == 'POST' and path == 'import/invoices':
+            rows = self.body().get('rows') or []
+            added = 0
+            for r in rows[:500]:
+                client = clean(r.get('client'), 80)
+                label = clean(r.get('label') or r.get('designation'), 120)
+                amt = num(r.get('amount') or r.get('montant'))
+                if not client or amt <= 0:
+                    continue
+                st_str = clean(r.get('status') or r.get('statut')).lower()
+                is_paid = st_str in ('1', 'true', 'oui', 'payée', 'payee', 'payé', 'paye', 'paid')
+                make_invoice(client, label or 'Facture importée', amt, is_paid,
+                             inv_date=clean(r.get('date'), 10) or today(),
+                             deadline=clean(r.get('deadline') or r.get('echeance'), 10) or None)
+                added += 1
+            return self.send(200, {'ok': 1, 'imported': added})
 
         if m == 'POST' and path == 'upload':
             b = self.body()
@@ -927,7 +1023,8 @@ class H(BaseHTTPRequestHandler):
                         notify("Commande annulée", "Votre commande bibliothèque a été annulée.", '#/account', user_id=o['user'])
                 return self.send(200, {'ok': 1})
             if a == 'invoice':
-                make_invoice(clean(b.get('client'), 80), clean(b.get('label')), num(b.get('amount')), False, student_id=b.get('student_id'))
+                make_invoice(clean(b.get('client'), 80), clean(b.get('label')), num(b.get('amount')), False,
+                             student_id=b.get('student_id'), deadline=clean(b.get('deadline'), 10) or None)
                 return self.send(200, {'ok': 1})
             if a == 'pay_invoice':
                 i = get('invoices', b.get('id'))
