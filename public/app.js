@@ -1653,29 +1653,72 @@ async function renderAdmin() {
   const pOrd = A.orders.filter(o => o.status === 'attente').length;
   const pMsg = A.messages.filter(m => m.status === 'nouveau').length;
   const pChat = A.chats.filter(c => c.sender_role === 'client' && !c.read_admin).length;
-  const items = [
-    ['dash', IC.dash, 'Tableau de bord', 0],
-    ['chat', IC.msg, 'Chat en direct', pChat],
-    ['msg', IC.mail, 'Messages clients', pMsg],
-    ['reg', IC.file, 'Inscriptions', pReg],
-    ['stu', IC.users, 'Élèves', 0],
-    ['tea', IC.award, 'Professeurs', 0],
-    ['ses', IC.cal, 'Séances & Absences', 0],
-    ['tsp', IC.user, 'Espace Professeur', 0],
-    ['lib', IC.book, 'Bibliothèque & Commandes', pOrd],
-    ['fin', IC.wallet, 'Financement', 0],
-    ['sheets', IC.sheet, 'Sheets (Import/Export)', 0],
-    ['set', IC.gear, 'Paramètres', 0],
+  const groups = [
+    {
+      label: 'Général & Contacts',
+      items: [
+        ['dash', IC.dash, 'Tableau de bord', 0],
+        ['chat', IC.msg, 'Chat en direct', pChat],
+        ['msg', IC.mail, 'Messages clients', pMsg],
+        ['reg', IC.file, 'Inscriptions', pReg],
+      ],
+    },
+    {
+      label: 'Pédagogie',
+      items: [
+        ['stu', IC.users, 'Élèves', 0],
+        ['tea', IC.award, 'Professeurs', 0],
+        ['ses', IC.cal, 'Séances & Absences', 0],
+        ['tsp', IC.user, 'Espace Professeur', 0],
+      ],
+    },
+    {
+      label: 'Finance & Boutique',
+      items: [
+        ['fin', IC.wallet, 'Financement', 0],
+        ['lib', IC.book, 'Bibliothèque', pOrd],
+        ['sheets', IC.sheet, 'Sheets Excel/CSV', 0],
+        ['set', IC.gear, 'Paramètres', 0],
+      ],
+    },
   ];
+  const allItems = groups.flatMap(g => g.items);
+  const cur = allItems.find(x => x[0] === atab) || allItems[0];
+  const totalBadges = pReg + pOrd + pMsg + pChat;
+  window._admGroups = groups;
+
   $('#view').innerHTML = `
+    <div class="adm-mob-bar noprint">
+      <div class="adm-mob-top">
+        <div style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:14.5px;color:var(--navy)">${cur[1]}<span>${cur[2]}</span></div>
+        <button class="btn sm brand" onclick="openAdminMenu()">☰ Menu Admin${totalBadges ? ` (${totalBadges})` : ''}</button>
+      </div>
+      <div class="adm-quick-grid">
+        <a href="#/admin/dash" class="${atab === 'dash' ? 'on' : ''}">Accueil</a>
+        <a href="#/admin/stu" class="${atab === 'stu' ? 'on' : ''}">Élèves</a>
+        <a href="#/admin/ses" class="${atab === 'ses' ? 'on' : ''}">Absences</a>
+        <a href="#/admin/fin" class="${atab === 'fin' ? 'on' : ''}">Finance</a>
+      </div>
+    </div>
     <div class="dash">
       <aside class="side">
-        <div class="side-lbl">Administration</div>
-        ${items.map(([k, ic, label, cnt]) => `<a href="#/admin/${k}" class="${atab === k ? 'on' : ''}">${ic}<span>${label}</span>${cnt ? `<span class="cnt">${cnt}</span>` : ''}</a>`).join('')}
+        ${groups.map(g => `<div class="side-lbl">${g.label}</div>${g.items.map(([k, ic, label, cnt]) => `<a href="#/admin/${k}" class="${atab === k ? 'on' : ''}">${ic}<span>${label}</span>${cnt ? `<span class="cnt">${cnt}</span>` : ''}</a>`).join('')}`).join('')}
       </aside>
       <div class="main" id="am"></div>
     </div>`;
   $('#am').innerHTML = await AV[atab]();
+}
+
+function openAdminMenu() {
+  const groups = window._admGroups || [];
+  openFloatWindow('Menu Administration', groups.map(g => `
+    <div style="font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:12px 0 8px">${g.label}</div>
+    <div class="adm-menu-grid">
+      ${g.items.map(([k, ic, label, cnt]) => `
+        <a href="#/admin/${k}" onclick="closeModal()" class="adm-menu-tile ${atab === k ? 'on' : ''}">
+          ${ic}<span>${label}</span>${cnt ? `<span class="cnt">${cnt}</span>` : ''}
+        </a>`).join('')}
+    </div>`).join(''), 'sm');
 }
 
 const AV = {

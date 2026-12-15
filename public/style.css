@@ -661,6 +661,35 @@ body.dark .att-pills { background: #0d1629; }
   padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px;
 }
 
+/* Clean Mobile Admin Menu Bar & Vertical Grid Drawer (Zero horizontal scroll!) */
+.adm-mob-bar { display: none; }
+.adm-menu-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.adm-menu-tile {
+  display: flex; align-items: center; gap: 9px; padding: 11px 12px;
+  border-radius: 12px; border: 1px solid var(--line); background: var(--surface);
+  color: var(--ink); font-size: 13px; font-weight: 700; transition: .15s;
+}
+.adm-menu-tile.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+.adm-menu-tile .cnt { margin-left: auto; background: var(--gold); color: #fff; font-size: 11px; padding: 1px 7px; border-radius: 99px; }
+
+body.mode-phone .side { display: none !important; }
+body.mode-phone .adm-mob-bar {
+  display: block; background: var(--surface); border-bottom: 1px solid var(--line);
+  padding: 10px 12px; position: sticky; top: 51px; z-index: 30;
+}
+@media (max-width: 960px) {
+  .side { display: none !important; }
+  .adm-mob-bar { display: block; background: var(--surface); border-bottom: 1px solid var(--line); padding: 10px 14px; }
+}
+.adm-mob-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.adm-quick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.adm-quick-grid a {
+  text-align: center; padding: 7px 4px; border-radius: 9px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--muted); font-size: 11.5px; font-weight: 700;
+}
+.adm-quick-grid a.on { background: var(--navy); color: #fff; border-color: var(--navy); }
+body.dark .adm-quick-grid a.on { background: var(--brand); border-color: var(--brand); }
+
 /* Toast */
 .toast-wrap { position: fixed; top: 76px; right: 22px; z-index: 220; display: flex; flex-direction: column; gap: 8px; }
 .toast { background: var(--navy); color: #fff; padding: 12px 18px; border-radius: 12px; font-size: 13.5px; font-weight: 600; box-shadow: var(--shadow-lg); display: flex; align-items: center; gap: 9px; animation: floatPop .2s ease; }
