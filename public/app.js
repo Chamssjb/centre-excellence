@@ -1,17 +1,21 @@
-/* Centre l'Excellence — Unified Modern Web App */
+/* Centre l'Excellence — Premium PWA Web App with Floating Windows & Phone/PC Mode */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const jse = s => JSON.stringify(String(s ?? '')).replace(/"/g, '&quot;');
 const fmt = n => (+n || 0).toFixed(3) + ' DT';
 const today = () => new Date().toISOString().slice(0, 10);
 const sum = a => a.reduce((s, x) => s + (+x.amount || 0), 0);
 
 // Crisp Lucide-style SVG icons
 const IC = {
+  home: '<svg class="ic" viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>',
   book: '<svg class="ic" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
   cart: '<svg class="ic" viewBox="0 0 24 24"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>',
   bell: '<svg class="ic" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
   pin: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>',
-  phone: '<svg class="ic" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>',
+  phone: '<svg class="ic" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>',
+  pc: '<svg class="ic" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+  call: '<svg class="ic" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>',
   mail: '<svg class="ic" viewBox="0 0 24 24"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>',
   clock: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
   search: '<svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
@@ -28,9 +32,10 @@ const IC = {
   file: '<svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
   award: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="8" r="7"/><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88"/></svg>',
   print: '<svg class="ic" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>',
+  dl: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
 };
 
-// App state
+// App State
 let S = {}, P = [], PROGS = [], TIPS = [], TESTIS = [], FAQS = [], STATS = {}, U = null;
 let NOTIFS = { items: [], unread: 0 }, notifOpen = false, cartOpen = false;
 let cart = JSON.parse(localStorage.getItem('cart') || '{}');
@@ -39,6 +44,121 @@ let storeQ = '', storeCat = 'Tous', prefillProg = null;
 let authMode = 'in', resetState = { step: 1, email: '', demoCode: '' };
 let uploadedImg = '';
 
+// Device View Mode: 'phone' or 'pc'
+let viewMode = localStorage.getItem('view_mode') || (window.innerWidth <= 768 ? 'phone' : 'pc');
+function applyViewMode() {
+  document.body.classList.toggle('mode-phone', viewMode === 'phone');
+  document.body.classList.toggle('mode-pc', viewMode !== 'phone');
+}
+function setViewMode(m) {
+  viewMode = m;
+  localStorage.setItem('view_mode', m);
+  applyViewMode();
+  renderNav();
+  renderBottomNav();
+  renderDock();
+  toast(m === 'phone' ? 'Mode Téléphone activé' : 'Mode PC activé');
+}
+applyViewMode();
+
+// ==================== MANDATORY PWA INSTALL GATE ====================
+let deferredPrompt = null;
+const isStandalone = () =>
+  window.matchMedia('(display-mode: standalone)').matches ||
+  window.navigator.standalone === true ||
+  document.referrer.includes('android-app://');
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredPrompt = e;
+  renderInstallGate();
+  renderDock();
+});
+window.addEventListener('appinstalled', () => {
+  localStorage.setItem('pwa_installed', '1');
+  deferredPrompt = null;
+  $('#install-root').innerHTML = '';
+  toast("Application Centre l'Excellence installée !");
+  renderDock();
+});
+
+function shouldShowInstallGate() {
+  if (isStandalone()) return false;
+  if (localStorage.getItem('pwa_installed') === '1') return false;
+  return true;
+}
+
+function renderInstallGate(force = false) {
+  if (!force && !shouldShowInstallGate()) {
+    $('#install-root').innerHTML = '';
+    return;
+  }
+  const canPrompt = !!deferredPrompt;
+  const ios = isIOS();
+  $('#install-root').innerHTML = `
+    <div class="install-gate">
+      <div class="install-card">
+        <img class="install-icon" src="/img/icon-192.png" alt="Centre l'Excellence">
+        <span class="chip gold" style="margin-bottom:10px">Installation requise</span>
+        <h2 class="serif" style="font-size:26px;color:var(--navy);margin-bottom:8px">Centre l'Excellence</h2>
+        <p style="color:var(--muted);font-size:14px;margin:0">Pour une expérience fluide, rapide et sécurisée avec notifications en temps réel, installez l'application officielle sur votre appareil.</p>
+        <div class="install-perks">
+          <div class="install-perk">${IC.bell} Notifications live</div>
+          <div class="install-perk">${IC.phone} Mode Phone & PC</div>
+          <div class="install-perk">${IC.book} Bibliothèque rapide</div>
+          <div class="install-perk">${IC.check} Accès en 1 clic</div>
+        </div>
+        ${canPrompt ? `
+          <button class="btn brand lg" style="width:100%;margin-bottom:12px" onclick="triggerInstall()">${IC.dl} Installer l'application maintenant</button>
+        ` : ios ? `
+          <div class="install-steps">
+            <strong>Installation sur iPhone / iPad (Safari) :</strong>
+            <ol>
+              <li>Appuyez sur le bouton <b>Partager</b> (en bas de l'écran).</li>
+              <li>Sélectionnez <b>« Sur l'écran d'accueil »</b>.</li>
+              <li>Appuyez sur <b>Ajouter</b>, puis ouvrez l'app depuis l'écran d'accueil.</li>
+            </ol>
+          </div>
+          <button class="btn brand lg" style="width:100%;margin-bottom:10px" onclick="confirmManualInstall()">J'ai installé l'application</button>
+        ` : `
+          <div class="install-steps">
+            <strong>Comment installer sur cet appareil :</strong>
+            <ol>
+              <li>Dans Chrome / Edge : cliquez sur l'icône <b>Installer</b> dans la barre d'adresse (ou Menu ⋮ → <b>Installer l'application</b>).</li>
+              <li>Sur téléphone Android : Menu ⋮ → <b>Installer l'application</b>.</li>
+            </ol>
+          </div>
+          <button class="btn brand lg" style="width:100%;margin-bottom:10px" onclick="confirmManualInstall()">J'ai installé l'application / Ouvrir</button>
+        `}
+        ${force ? `<button class="btn ghost sm" onclick="$('#install-root').innerHTML=''">Fermer</button>` : ''}
+      </div>
+    </div>`;
+}
+
+async function triggerInstall() {
+  if (!deferredPrompt) { renderInstallGate(true); return; }
+  deferredPrompt.prompt();
+  const res = await deferredPrompt.userChoice;
+  if (res.outcome === 'accepted') {
+    localStorage.setItem('pwa_installed', '1');
+    deferredPrompt = null;
+    $('#install-root').innerHTML = '';
+    toast("Application installée avec succès !");
+  } else {
+    toast("Installation requise pour continuer", 'err');
+  }
+}
+function confirmManualInstall() {
+  localStorage.setItem('pwa_installed', '1');
+  $('#install-root').innerHTML = '';
+  toast("Bienvenue sur Centre l'Excellence !");
+}
+
+// ==================== API & UTILITIES ====================
 async function api(path, method = 'GET', body) {
   const r = await fetch('/api/' + path, {
     method,
@@ -72,7 +192,6 @@ async function refreshNotifs() {
     updateNotifBadge();
   } catch {}
 }
-
 function updateNotifBadge() {
   const b = $('#notif-badge');
   if (!b) return;
@@ -80,18 +199,70 @@ function updateNotifBadge() {
   b.textContent = NOTIFS.unread > 9 ? '9+' : NOTIFS.unread;
 }
 
-async function boot() {
-  const d = await api('public');
-  S = d.site; P = d.products; PROGS = d.programs || []; TIPS = d.tips || []; TESTIS = d.testimonials || []; FAQS = d.faq || []; STATS = d.stats || {}; U = d.user;
-  document.title = S.name;
-  await refreshNotifs();
-  route();
-  setInterval(refreshNotifs, 20000);
+// Draggable Floating Windows (on PC mode)
+function openFloatWindow(title, bodyHtml, size = '') {
+  $('#modal-root').innerHTML = `
+    <div class="modal-bg" onclick="if(event.target===this)closeModal()">
+      <div class="float-win ${size}" id="active-win">
+        <div class="win-bar" id="win-drag-handle">
+          <div class="win-dots"><i class="r" onclick="closeModal()" title="Fermer"></i><i class="y"></i><i class="g"></i></div>
+          <div class="win-title">${esc(title)}</div>
+          <button class="icon-btn" style="width:30px;height:30px;border-radius:8px" onclick="closeModal()">${IC.x}</button>
+        </div>
+        <div class="modal-body">${bodyHtml}</div>
+      </div>
+    </div>`;
+  initDrag($('#active-win'), $('#win-drag-handle'));
 }
-addEventListener('hashchange', () => { notifOpen = false; route(); });
+function closeModal() { $('#modal-root').innerHTML = ''; }
+
+function initDrag(win, handle) {
+  if (!win || !handle || viewMode === 'phone') return;
+  let dx = 0, dy = 0, ox = 0, oy = 0, dragging = false;
+  handle.addEventListener('mousedown', e => {
+    if (e.target.closest('button') || e.target.classList.contains('r')) return;
+    dragging = true; dx = e.clientX - ox; dy = e.clientY - oy;
+    const onMove = ev => {
+      if (!dragging) return;
+      ox = ev.clientX - dx; oy = ev.clientY - dy;
+      win.style.transform = `translate(${ox}px, ${oy}px)`;
+    };
+    const onUp = () => { dragging = false; window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { closeModal(); closeCart(); if (notifOpen) { notifOpen = false; renderNav(); } }
+});
 document.addEventListener('click', e => {
   if (notifOpen && !e.target.closest('.notif-wrap')) { notifOpen = false; renderNav(); }
 });
+
+// ==================== BOOT & ROUTING ====================
+async function boot() {
+  renderInstallGate();
+  try {
+    const d = await api('public');
+    S = d.site; P = d.products; PROGS = d.programs || []; TIPS = d.tips || [];
+    TESTIS = d.testimonials || []; FAQS = d.faq || []; STATS = d.stats || {}; U = d.user;
+    // Clamp cart quantities to current stock
+    Object.keys(cart).forEach(id => {
+      const p = P.find(x => x.id === id);
+      if (!p || p.stock <= 0) delete cart[id];
+      else if (cart[id] > p.stock) cart[id] = p.stock;
+    });
+    saveCart();
+    document.title = S.name;
+    await refreshNotifs();
+    route();
+    setInterval(refreshNotifs, 20000);
+  } catch (e) {
+    $('#view').innerHTML = '<div class="wrap" style="padding:80px 20px;text-align:center"><h2>Connexion au serveur impossible</h2><p>Rechargez la page dans quelques instants.</p><button class="btn brand" onclick="location.reload()">Réessayer</button></div>';
+  }
+}
+addEventListener('hashchange', () => { notifOpen = false; route(); });
 
 function currentPage() {
   const h = (location.hash.slice(2) || '').split('/');
@@ -101,7 +272,9 @@ function currentPage() {
 function route() {
   const { pg, sub } = currentPage();
   renderNav(pg);
+  renderBottomNav(pg);
   renderFooter(pg);
+  renderDock();
   scrollTo(0, 0);
   const V = $('#view');
   if (pg === 'home') V.innerHTML = homePage();
@@ -120,10 +293,10 @@ function route() {
 function renderNav(pg = currentPage().pg) {
   const link = (p, label) => `<a href="#/${p}" class="${(p === '' ? pg === 'home' : pg === p) ? 'on' : ''}">${label}</a>`;
   const cnt = cartCount();
-  let authHtml = `<a class="btn sm brand" href="#/login">${IC.user} Connexion</a>`;
+  let authHtml = `<button class="btn sm brand" onclick="openLoginFloat()">${IC.user} Connexion</button>`;
   if (U) {
     const dest = U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
-    const label = U.role === 'admin' ? 'Administration' : U.role === 'prof' ? 'Espace Prof' : U.name.split(' ')[0];
+    const label = U.role === 'admin' ? 'Admin' : U.role === 'prof' ? 'Prof' : U.name.split(' ')[0];
     authHtml = `
       <div class="notif-wrap">
         <button class="icon-btn" onclick="toggleNotifs(event)" title="Notifications">
@@ -138,7 +311,7 @@ function renderNav(pg = currentPage().pg) {
   $('#nav').innerHTML = `
     <header class="nav">
       <div class="nav-in">
-        <a class="brand" href="#/"><span class="brand-mark">E</span><span>${esc(S.name)}</span></a>
+        <a class="brand" href="#/"><span class="brand-mark">E</span><span>${esc(S.name || "Centre l'Excellence")}</span></a>
         <nav class="nav-links">
           ${link('', 'Accueil')}
           ${link('store', 'Bibliothèque')}
@@ -146,6 +319,10 @@ function renderNav(pg = currentPage().pg) {
           ${link('contact', 'Localisation')}
         </nav>
         <div class="nav-actions">
+          <div class="mode-switch" title="Changer de mode d'affichage">
+            <button class="${viewMode === 'pc' ? 'on' : ''}" onclick="setViewMode('pc')">${IC.pc}<span>PC</span></button>
+            <button class="${viewMode === 'phone' ? 'on' : ''}" onclick="setViewMode('phone')">${IC.phone}<span>Phone</span></button>
+          </div>
           <button class="icon-btn" onclick="openCart()" title="Mon panier">
             ${IC.cart}
             ${cnt ? `<span class="badge-dot gold">${cnt}</span>` : ''}
@@ -156,43 +333,44 @@ function renderNav(pg = currentPage().pg) {
     </header>`;
 }
 
+function renderBottomNav(pg = currentPage().pg) {
+  const dest = !U ? '#/login' : U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
+  const lbl = !U ? 'Compte' : U.role === 'admin' ? 'Admin' : U.role === 'prof' ? 'Prof' : 'Compte';
+  $('#bottom-nav').innerHTML = `
+    <nav class="bottom-nav">
+      <a href="#/" class="${pg === 'home' ? 'on' : ''}">${IC.home}<span>Accueil</span></a>
+      <a href="#/store" class="${pg === 'store' ? 'on' : ''}">${IC.book}<span>Biblio</span></a>
+      <a href="#/inscription" class="${pg === 'inscription' ? 'on' : ''}">${IC.file}<span>Inscrire</span></a>
+      <a href="#/contact" class="${pg === 'contact' ? 'on' : ''}">${IC.pin}<span>Carte</span></a>
+      <a href="${dest}" class="${['login', 'account', 'prof', 'admin'].includes(pg) ? 'on' : ''}">${IC.user}<span>${lbl}</span></a>
+    </nav>`;
+}
+
+function renderDock() {
+  const cnt = cartCount();
+  $('#dock-root').innerHTML = `
+    <div class="float-dock noprint">
+      <button class="dock-btn gold" onclick="openQuickInscription()" title="Inscription rapide">${IC.file}<span class="lbl">Inscription</span></button>
+      <button class="dock-btn" onclick="openCart()" title="Panier">${IC.cart}<span class="lbl">Panier${cnt ? ' (' + cnt + ')' : ''}</span></button>
+      <button class="dock-btn" onclick="openQuickContact()" title="Localisation & Contact">${IC.pin}<span class="lbl">Contact</span></button>
+      ${!isStandalone() ? `<button class="dock-btn" onclick="renderInstallGate(true)" title="Installer l'application">${IC.dl}<span class="lbl">App</span></button>` : ''}
+    </div>`;
+}
+
 function notifDropdown() {
   const rows = NOTIFS.items.map(n => `
-    <div class="notif-item ${n.read ? '' : 'unread'}" onclick="clickNotif('${n.id}','${esc(n.link || '')}')">
+    <div class="notif-item ${n.read ? '' : 'unread'}" onclick="clickNotif(${jse(n.id)},${jse(n.link || '')})">
       ${n.read ? '' : '<span class="notif-dot"></span>'}
-      <div>
-        <h5>${esc(n.title)}</h5>
-        <p>${esc(n.body)}</p>
-        <time>${esc(n.created_at)}</time>
-      </div>
+      <div><h5>${esc(n.title)}</h5><p>${esc(n.body)}</p><time>${esc(n.created_at)}</time></div>
     </div>`).join('') || '<div style="padding:28px;text-align:center;color:var(--muted);font-size:13.5px">Aucune notification</div>';
   return `<div class="notif-pop">
-    <div class="notif-head">
-      <strong>Notifications</strong>
-      ${NOTIFS.unread ? `<button class="btn sm ghost" onclick="markAllRead()">Tout lire</button>` : ''}
-    </div>
+    <div class="notif-head"><strong>Notifications</strong>${NOTIFS.unread ? `<button class="btn sm ghost" onclick="markAllRead()">Tout lire</button>` : ''}</div>
     <div class="notif-list">${rows}</div>
   </div>`;
 }
-
-async function toggleNotifs(e) {
-  e.stopPropagation();
-  notifOpen = !notifOpen;
-  if (notifOpen) await refreshNotifs();
-  renderNav();
-}
-async function clickNotif(id, link) {
-  await api('notifications/read', 'POST', { id });
-  notifOpen = false;
-  await refreshNotifs();
-  renderNav();
-  if (link) location.hash = link;
-}
-async function markAllRead() {
-  await api('notifications/read', 'POST', { all: true });
-  await refreshNotifs();
-  renderNav();
-}
+async function toggleNotifs(e) { e.stopPropagation(); notifOpen = !notifOpen; if (notifOpen) await refreshNotifs(); renderNav(); }
+async function clickNotif(id, link) { await api('notifications/read', 'POST', { id }); notifOpen = false; await refreshNotifs(); renderNav(); if (link) location.hash = link; }
+async function markAllRead() { await api('notifications/read', 'POST', { all: true }); await refreshNotifs(); renderNav(); }
 
 function renderFooter(pg) {
   if (pg === 'admin') { $('#foot').innerHTML = ''; return; }
@@ -234,6 +412,40 @@ async function logout() {
   route();
 }
 
+/* ==================== FLOATING QUICK WINDOWS ==================== */
+function openQuickInscription(matiere = '') {
+  openFloatWindow("Inscription rapide — Centre l'Excellence", `
+    <form class="form-grid" onsubmit="sendReg(event, true)">
+      <div class="field"><label>Nom de l'élève *</label><input name="nom" required placeholder="Ex: Ben Ali"></div>
+      <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Ex: Youssef"></div>
+      <div class="field"><label>Niveau scolaire</label>
+        <select name="niveau">${['7ème', '8ème', '9ème', '1ère secondaire', '2ème', '3ème', 'Bac'].map(x => `<option>${x}</option>`).join('')}</select>
+      </div>
+      <div class="field"><label>Matières souhaitées</label><input name="matieres" value="${esc(matiere)}" placeholder="Maths, Physique..."></div>
+      <div class="field"><label>Nom du parent *</label><input name="parent" required></div>
+      <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
+      <div class="field full"><label>Remarques</label><textarea name="notes" placeholder="Disponibilités..."></textarea></div>
+      <div class="field full"><button class="btn brand lg" style="width:100%">Envoyer la demande ${IC.arrow}</button></div>
+    </form>`);
+}
+
+function openQuickContact() {
+  openFloatWindow("Localisation & Coordonnées", `
+    <div class="info-list" style="margin-top:0">
+      <div class="info-item"><div class="info-ic">${IC.pin}</div><div><strong>Adresse</strong><br>${esc(S.address)}</div></div>
+      <div class="info-item"><div class="info-ic">${IC.call}</div><div><strong>Téléphone</strong><br><a href="tel:${esc(S.phone)}">${esc(S.phone)}</a></div></div>
+      <div class="info-item"><div class="info-ic">${IC.mail}</div><div><strong>Email</strong><br><a href="mailto:${esc(S.email)}">${esc(S.email)}</a></div></div>
+      <div class="info-item"><div class="info-ic">${IC.clock}</div><div><strong>Horaires</strong><br>${esc(S.hours)}</div></div>
+    </div>
+    <iframe class="map" style="min-height:240px;margin-bottom:14px" loading="lazy" src="https://www.google.com/maps?q=${encodeURIComponent(S.map || '')}&output=embed"></iframe>
+    <a class="btn brand" style="width:100%" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(S.map || '')}">${IC.pin} Itinéraire Google Maps</a>`, 'sm');
+}
+
+function openLoginFloat() {
+  authMode = 'in';
+  openFloatWindow("Connexion — Centre l'Excellence", loginInnerHtml(true), 'sm');
+}
+
 /* ==================== PUBLIC PAGES ==================== */
 function homePage() {
   const featured = P.slice(0, 3);
@@ -247,13 +459,13 @@ function homePage() {
           <h1 class="serif">${esc(S.name)}</h1>
           <p class="lead">${esc(S.slogan)}</p>
           <div class="hero-ctas">
-            <a class="btn lg gold" href="#/inscription">Inscrire un élève ${IC.arrow}</a>
-            <a class="btn lg ghost" style="background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.3)" href="#/store">${IC.book} Explorer la bibliothèque</a>
+            <button class="btn lg gold" onclick="openQuickInscription()">Inscrire un élève ${IC.arrow}</button>
+            <a class="btn lg ghost" style="background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.3)" href="#/store">${IC.book} Bibliothèque</a>
           </div>
         </div>
         <div class="hero-card">
-          <div style="font-size:13px;font-weight:700;color:#fcd34d;text-transform:uppercase;letter-spacing:.08em">Pourquoi nous choisir</div>
-          <p style="color:#e2e8f0;font-size:14.5px;margin:8px 0 0">Groupes réduits, suivi d'assiduité rigoureux et ressources pédagogiques exclusives dans un seul espace.</p>
+          <div style="font-size:12.5px;font-weight:700;color:#fcd34d;text-transform:uppercase;letter-spacing:.09em">Centre de référence</div>
+          <p style="color:#e2e8f0;font-size:14.5px;margin:8px 0 0">Groupes réduits, suivi d'assiduité rigoureux et ressources pédagogiques exclusives dans une seule application.</p>
           <div class="hero-kpis">
             <div class="hero-kpi"><b>${STATS.students || 6}+</b><span>Élèves actifs</span></div>
             <div class="hero-kpi"><b>${STATS.teachers || 3}</b><span>Professeurs experts</span></div>
@@ -270,21 +482,19 @@ function homePage() {
           <div>
             <div class="eyebrow">Nos programmes</div>
             <h2>Des cours conçus pour la réussite</h2>
-            <p class="sec-sub">Choisissez une matière : le formulaire d'inscription se pré-remplit automatiquement.</p>
+            <p class="sec-sub">Cliquez sur « S'inscrire » : la fenêtre flottante d'inscription s'ouvre pré-remplie.</p>
           </div>
-          <a class="btn ghost" href="#/inscription">Inscription libre ${IC.arrow}</a>
+          <a class="btn ghost" href="#/inscription">Formulaire complet ${IC.arrow}</a>
         </div>
         <div class="grid-4">
           ${PROGS.map(pr => `
             <div class="card lift prog-card">
-              <div class="prog-top">
-                <span class="chip">${esc(pr.level)}</span>
-              </div>
+              <div><span class="chip">${esc(pr.level)}</span></div>
               <h3 style="font-size:18px;color:var(--navy)">${esc(pr.title)}</h3>
               <p>${esc(pr.desc)}</p>
               <div class="prog-foot">
                 <span>${esc(pr.schedule)}</span>
-                <button class="btn sm soft" onclick="enrollProgram('${esc(pr.matiere)}','${esc(pr.level)}')">S'inscrire</button>
+                <button class="btn sm soft" onclick="openQuickInscription(${jse(pr.matiere)})">S'inscrire</button>
               </div>
             </div>`).join('')}
         </div>
@@ -297,9 +507,9 @@ function homePage() {
           <div>
             <div class="eyebrow">Bibliothèque du centre</div>
             <h2>Manuels & Packs de révision</h2>
-            <p class="sec-sub">Consultez nos ouvrages avec photos et descriptions détaillées. Commandez en ligne sans compte obligatoire et payez au centre.</p>
+            <p class="sec-sub">Photos, descriptions complètes et commande directe sans compte obligatoire.</p>
           </div>
-          <a class="btn brand" href="#/store">Voir toute la bibliothèque ${IC.arrow}</a>
+          <a class="btn brand" href="#/store">Toute la bibliothèque ${IC.arrow}</a>
         </div>
         <div class="grid-3">${featured.map(productCard).join('')}</div>
       </div>
@@ -315,20 +525,20 @@ function homePage() {
           </div>
         </div>
         <div class="pillar-grid">
-          <div class="card">
+          <div class="card lift">
             <div class="pillar-num">01</div>
             <h3 style="margin-bottom:8px;color:var(--navy)">Diagnostic & Groupes de niveau</h3>
-            <p style="margin:0;color:var(--muted);font-size:14px">Chaque élève intègre un groupe homogène de 12 élèves maximum. Le professeur adapte le rythme, reprend les lacunes fondamentales et pousse vers l'excellence.</p>
+            <p style="margin:0;color:var(--muted);font-size:14px">Chaque élève intègre un groupe homogène de 12 élèves maximum pour reprendre les bases et viser l'excellence.</p>
           </div>
-          <div class="card">
+          <div class="card lift">
             <div class="pillar-num">02</div>
             <h3 style="margin-bottom:8px;color:var(--navy)">Assiduité & Transparence totale</h3>
-            <p style="margin:0;color:var(--muted);font-size:14px">Présences et absences sont enregistrées à chaque séance pour les élèves comme pour les enseignants. Les parents suivent l'évolution sans mauvaise surprise.</p>
+            <p style="margin:0;color:var(--muted);font-size:14px">Présences et absences sont enregistrées à chaque séance pour les élèves comme pour les enseignants.</p>
           </div>
-          <div class="card">
+          <div class="card lift">
             <div class="pillar-num">03</div>
             <h3 style="margin-bottom:8px;color:var(--navy)">Supports exclusifs & Examens blancs</h3>
-            <p style="margin:0;color:var(--muted);font-size:14px">Nos séries d'exercices et manuels de la bibliothèque accompagnent directement les cours, complétés par des devoirs de synthèse chronométrés avant chaque trimestre.</p>
+            <p style="margin:0;color:var(--muted);font-size:14px">Nos séries d'exercices et packs de la bibliothèque accompagnent les cours avec des devoirs chronométrés.</p>
           </div>
         </div>
       </div>
@@ -340,7 +550,7 @@ function homePage() {
           <div>
             <div class="eyebrow">Conseils de réussite</div>
             <h2>Nos recommandations pour mieux réviser</h2>
-            <p class="sec-sub">Des habitudes simples et efficaces appliquées par nos meilleurs élèves tout au long de l'année.</p>
+            <p class="sec-sub">Des méthodes concrètes appliquées par nos meilleurs élèves tout au long de l'année.</p>
           </div>
         </div>
         <div class="grid-4">
@@ -357,14 +567,11 @@ function homePage() {
     <section class="sec">
       <div class="wrap">
         <div class="sec-head">
-          <div>
-            <div class="eyebrow">Témoignages</div>
-            <h2>La confiance des parents et des élèves</h2>
-          </div>
+          <div><div class="eyebrow">Témoignages</div><h2>La confiance des parents et des élèves</h2></div>
         </div>
         <div class="grid-3">
           ${TESTIS.map(t => `
-            <div class="card quote-card">
+            <div class="card lift quote-card">
               <blockquote>« ${esc(t.quote)} »</blockquote>
               <div class="quote-author">
                 <div class="avatar">${esc(t.name.split(' ').map(w => w[0]).slice(0, 2).join(''))}</div>
@@ -378,10 +585,7 @@ function homePage() {
     <section class="sec alt">
       <div class="wrap">
         <div class="sec-head" style="justify-content:center;text-align:center">
-          <div>
-            <div class="eyebrow">Questions fréquentes</div>
-            <h2>Tout savoir avant de nous rejoindre</h2>
-          </div>
+          <div><div class="eyebrow">Questions fréquentes</div><h2>Tout savoir avant de nous rejoindre</h2></div>
         </div>
         <div class="faq-list">
           ${FAQS.map((f, idx) => `<details class="faq-item" ${idx === 0 ? 'open' : ''}><summary>${esc(f.q)}</summary><p>${esc(f.a)}</p></details>`).join('')}
@@ -389,34 +593,25 @@ function homePage() {
       </div>
     </section>
 
-    <section class="sec">
-      <div class="wrap">${locationSection()}</div>
-    </section>`;
-}
-
-function enrollProgram(matiere, level) {
-  prefillProg = { matiere, level };
-  location.hash = '#/inscription';
+    <section class="sec"><div class="wrap">${locationSection()}</div></section>`;
 }
 
 function productCard(p) {
   return `
     <div class="card lift prod-card">
-      <div class="prod-img-wrap" onclick="openProduct('${p.id}')">
+      <div class="prod-img-wrap" onclick="openProduct(${jse(p.id)})">
         <img src="${esc(p.image || '/img/book-maths.jpg')}" alt="${esc(p.title)}" loading="lazy">
         <span class="prod-cat">${esc(p.category || 'Bibliothèque')}</span>
       </div>
       <div class="prod-body">
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          ${p.level ? `<span class="chip gold">${esc(p.level)}</span>` : ''}
-        </div>
-        <div class="prod-title" onclick="openProduct('${p.id}')">${esc(p.title)}</div>
+        <div>${p.level ? `<span class="chip gold">${esc(p.level)}</span>` : ''}</div>
+        <div class="prod-title" onclick="openProduct(${jse(p.id)})">${esc(p.title)}</div>
         <p class="prod-desc">${esc(p.description || 'Ouvrage pédagogique sélectionné par nos professeurs.')}</p>
         <div class="prod-foot">
-          <div class="price">${fmt(p.price)}<small class="${p.stock > 0 ? '' : 'out'}">${p.stock > 0 ? 'En stock (' + p.stock + ')' : 'Rupture de stock'}</small></div>
+          <div class="price">${fmt(p.price)}<small class="${p.stock > 0 ? '' : 'out'}">${p.stock > 0 ? 'En stock (' + p.stock + ')' : 'Rupture'}</small></div>
           <div style="display:flex;gap:6px">
-            <button class="btn sm ghost" onclick="openProduct('${p.id}')">Détails</button>
-            <button class="btn sm brand" ${p.stock > 0 ? '' : 'disabled'} onclick="addCart('${p.id}')">${IC.cart} Ajouter</button>
+            <button class="btn sm ghost" onclick="openProduct(${jse(p.id)})">Détails</button>
+            <button class="btn sm brand" ${p.stock > 0 ? '' : 'disabled'} onclick="addCart(${jse(p.id)})">${IC.cart} Ajouter</button>
           </div>
         </div>
       </div>
@@ -426,45 +621,33 @@ function productCard(p) {
 function openProduct(id) {
   const p = P.find(x => x.id === id);
   if (!p) return;
-  $('#modal-root').innerHTML = `
-    <div class="modal-bg" onclick="if(event.target===this)closeModal()">
-      <div class="modal">
-        <div class="modal-head">
-          <h3>${esc(p.title)}</h3>
-          <button class="icon-btn" onclick="closeModal()">${IC.x}</button>
+  openFloatWindow(p.title, `
+    <div class="prod-modal-grid">
+      <img src="${esc(p.image || '/img/book-maths.jpg')}" alt="${esc(p.title)}">
+      <div>
+        <div style="display:flex;gap:8px;margin-bottom:12px">
+          <span class="chip">${esc(p.category || 'Bibliothèque')}</span>
+          ${p.level ? `<span class="chip gold">${esc(p.level)}</span>` : ''}
         </div>
-        <div class="modal-body">
-          <div class="prod-modal-grid">
-            <img src="${esc(p.image || '/img/book-maths.jpg')}" alt="${esc(p.title)}">
-            <div>
-              <div style="display:flex;gap:8px;margin-bottom:12px">
-                <span class="chip">${esc(p.category || 'Bibliothèque')}</span>
-                ${p.level ? `<span class="chip gold">${esc(p.level)}</span>` : ''}
-              </div>
-              <div class="price" style="font-size:28px;margin-bottom:14px">${fmt(p.price)}
-                <small class="${p.stock > 0 ? '' : 'out'}">${p.stock > 0 ? 'Disponible au centre (' + p.stock + ' exemplaires)' : 'Momentanément épuisé'}</small>
-              </div>
-              <p style="color:var(--muted);font-size:14.5px;margin:0 0 22px">${esc(p.description || 'Manuel pédagogique officiel disponible au retrait au centre.')}</p>
-              <div style="display:flex;gap:10px;flex-wrap:wrap">
-                <button class="btn brand lg" ${p.stock > 0 ? '' : 'disabled'} onclick="addCart('${p.id}');closeModal();openCart()">${IC.cart} Ajouter au panier</button>
-                <button class="btn ghost lg" onclick="closeModal()">Fermer</button>
-              </div>
-              <p style="font-size:12.5px;color:var(--muted);margin-top:16px">Retrait et paiement directement à l'accueil du centre (${esc(S.address)}).</p>
-            </div>
-          </div>
+        <div class="price" style="font-size:28px;margin-bottom:14px">${fmt(p.price)}
+          <small class="${p.stock > 0 ? '' : 'out'}">${p.stock > 0 ? 'Disponible au centre (' + p.stock + ' exemplaires)' : 'Momentanément épuisé'}</small>
         </div>
+        <p style="color:var(--muted);font-size:14.5px;margin:0 0 22px">${esc(p.description || 'Manuel pédagogique officiel disponible au retrait au centre.')}</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <button class="btn brand lg" ${p.stock > 0 ? '' : 'disabled'} onclick="addCart(${jse(p.id)});closeModal();openCart()">${IC.cart} Ajouter au panier</button>
+          <button class="btn ghost lg" onclick="closeModal()">Fermer</button>
+        </div>
+        <p style="font-size:12.5px;color:var(--muted);margin-top:16px">Retrait et paiement à l'accueil du centre (${esc(S.address)}).</p>
       </div>
-    </div>`;
+    </div>`);
 }
-function closeModal() { $('#modal-root').innerHTML = ''; }
 
 function storePage() {
   const cats = ['Tous', ...new Set(P.map(p => p.category || 'Général'))];
   const filtered = P.filter(p => {
     const okCat = storeCat === 'Tous' || (p.category || 'Général') === storeCat;
     const q = storeQ.toLowerCase();
-    const okQ = !q || (p.title + ' ' + (p.description || '') + ' ' + (p.level || '')).toLowerCase().includes(q);
-    return okCat && okQ;
+    return okCat && (!q || (p.title + ' ' + (p.description || '') + ' ' + (p.level || '')).toLowerCase().includes(q));
   });
   return `
     <div class="wrap"><section class="sec">
@@ -472,20 +655,15 @@ function storePage() {
         <div>
           <div class="eyebrow">Boutique & Ressources</div>
           <h2>Bibliothèque ${esc(S.name)}</h2>
-          <p class="sec-sub">Commandez vos manuels et packs en ligne (sans compte obligatoire). Paiement et retrait à l'accueil du centre.</p>
+          <p class="sec-sub">Commandez en ligne (connexion facultative), payez et récupérez au centre.</p>
         </div>
         <button class="btn gold" onclick="openCart()">${IC.cart} Mon panier (${cartCount()})</button>
       </div>
       <div class="filter-bar">
-        <div class="search-box">
-          ${IC.search}
-          <input placeholder="Rechercher un manuel, niveau, matière..." value="${esc(storeQ)}" oninput="storeQ=this.value;updateStoreGrid()">
-        </div>
-        <div class="pills">
-          ${cats.map(c => `<button class="${storeCat === c ? 'on' : ''}" onclick="storeCat='${esc(c)}';route()">${esc(c)}</button>`).join('')}
-        </div>
+        <div class="search-box">${IC.search}<input placeholder="Rechercher un manuel, niveau, matière..." value="${esc(storeQ)}" oninput="storeQ=this.value;updateStoreGrid()"></div>
+        <div class="pills">${cats.map(c => `<button class="${storeCat === c ? 'on' : ''}" onclick="storeCat=${jse(c)};route()">${esc(c)}</button>`).join('')}</div>
       </div>
-      <div id="store-grid" class="grid-3">${filtered.map(productCard).join('') || '<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted)">Aucun ouvrage ne correspond à votre recherche.</div>'}</div>
+      <div id="store-grid" class="grid-3">${filtered.map(productCard).join('') || '<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted)">Aucun ouvrage trouvé.</div>'}</div>
     </section></div>`;
 }
 function updateStoreGrid() {
@@ -501,8 +679,7 @@ function addCart(id) {
   if (!p) return;
   if ((cart[id] || 0) >= p.stock) { toast('Stock maximum atteint', 'err'); return; }
   cart[id] = (cart[id] || 0) + 1;
-  saveCart();
-  renderNav();
+  saveCart(); renderNav(); renderDock();
   if (cartOpen) renderCartDrawer();
   toast('Ajouté au panier');
 }
@@ -511,7 +688,7 @@ function qtyCart(id, delta) {
   const next = (cart[id] || 0) + delta;
   if (next <= 0) delete cart[id];
   else if (p && next <= p.stock) cart[id] = next;
-  saveCart(); renderNav(); renderCartDrawer();
+  saveCart(); renderNav(); renderDock(); renderCartDrawer();
 }
 function openCart() { cartOpen = true; renderCartDrawer(); }
 function closeCart() { cartOpen = false; $('#drawer-root').innerHTML = ''; }
@@ -528,22 +705,17 @@ function renderCartDrawer() {
         <div style="font-size:13px;color:var(--muted)">${fmt(p.price)} × ${cart[id]} = <b>${fmt(sub)}</b></div>
       </div>
       <div class="qty-ctrl">
-        <button onclick="qtyCart('${id}',-1)">−</button>
+        <button onclick="qtyCart(${jse(id)},-1)">−</button>
         <span>${cart[id]}</span>
-        <button onclick="qtyCart('${id}',1)">+</button>
+        <button onclick="qtyCart(${jse(id)},1)">+</button>
       </div>
     </div>`;
   }).join('');
   $('#drawer-root').innerHTML = `
     <div class="backdrop" onclick="if(event.target===this)closeCart()">
       <div class="drawer">
-        <div class="drawer-head">
-          <h3>Mon panier (${cartCount()})</h3>
-          <button class="icon-btn" onclick="closeCart()">${IC.x}</button>
-        </div>
-        <div class="drawer-body">
-          ${ids.length ? rows : `<div style="text-align:center;padding:48px 16px;color:var(--muted)">Votre panier est vide.<br><br><a class="btn brand sm" href="#/store" onclick="closeCart()">Parcourir la bibliothèque</a></div>`}
-        </div>
+        <div class="drawer-head"><h3>Mon panier (${cartCount()})</h3><button class="icon-btn" onclick="closeCart()">${IC.x}</button></div>
+        <div class="drawer-body">${ids.length ? rows : `<div style="text-align:center;padding:48px 16px;color:var(--muted)">Votre panier est vide.<br><br><a class="btn brand sm" href="#/store" onclick="closeCart()">Parcourir la bibliothèque</a></div>`}</div>
         ${ids.length ? `
           <div class="drawer-foot">
             <div style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;margin-bottom:14px">
@@ -562,7 +734,7 @@ async function submitOrder(e) {
   const o = fd(e);
   const items = Object.entries(cart).map(([pid, qty]) => ({ pid, qty }));
   await api('orders', 'POST', { ...o, items });
-  cart = {}; saveCart(); closeCart(); renderNav(); await refreshNotifs();
+  cart = {}; saveCart(); closeCart(); renderNav(); renderDock(); await refreshNotifs();
   toast('Commande confirmée ! Passez au centre pour payer et retirer.');
 }
 
@@ -573,15 +745,12 @@ function inscriptionPage() {
   return `
     <div class="wrap"><section class="sec">
       <div class="sec-head">
-        <div>
-          <div class="eyebrow">Admission</div>
-          <h2>Inscription en ligne</h2>
-          <p class="sec-sub">Remplissez ce formulaire en 1 minute. Notre équipe vous contactera rapidement pour confirmer votre groupe et votre emploi du temps.</p>
-        </div>
+        <div><div class="eyebrow">Admission</div><h2>Inscription en ligne</h2>
+        <p class="sec-sub">Remplissez ce formulaire en 1 minute. Notre équipe vous contactera rapidement.</p></div>
       </div>
       <div class="loc-grid">
         <div class="card">
-          <form class="form-grid" onsubmit="sendReg(event)">
+          <form class="form-grid" onsubmit="sendReg(event, false)">
             <div class="field"><label>Nom de l'élève *</label><input name="nom" required placeholder="Ex: Ben Ali"></div>
             <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Ex: Youssef"></div>
             <div class="field"><label>Date de naissance</label><input type="date" name="naissance"></div>
@@ -589,36 +758,27 @@ function inscriptionPage() {
               <select name="niveau">${['7ème', '8ème', '9ème', '1ère secondaire', '2ème', '3ème', 'Bac'].map(x => `<option>${x}</option>`).join('')}</select>
             </div>
             <div class="field full"><label>Matières souhaitées</label><input name="matieres" value="${esc(preM)}" placeholder="Maths, Physique-Chimie, Français..."></div>
-            <div class="field"><label>Nom du parent *</label><input name="parent" required placeholder="Nom complet du parent"></div>
+            <div class="field"><label>Nom du parent *</label><input name="parent" required></div>
             <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
-            <div class="field full"><label>Email (facultatif)</label><input type="email" name="email" value="${esc(U?.email || '')}" placeholder="email@exemple.com"></div>
-            <div class="field full"><label>Remarques / disponibilités</label><textarea name="notes" placeholder="Ex: disponible le mercredi après-midi et le samedi matin..."></textarea></div>
+            <div class="field full"><label>Email (facultatif)</label><input type="email" name="email" value="${esc(U?.email || '')}"></div>
+            <div class="field full"><label>Remarques / disponibilités</label><textarea name="notes"></textarea></div>
             <div class="field full"><button class="btn brand lg">Envoyer la demande d'inscription ${IC.arrow}</button></div>
           </form>
         </div>
-        <div style="display:flex;flex-direction:column;gap:18px">
-          <div class="card" style="background:var(--navy);color:#fff">
-            <h3 style="color:#fbbf24;margin-bottom:10px">Comment ça marche ?</h3>
-            <p style="color:#cbd5e1;font-size:14px;margin:0 0 12px">1. Vous envoyez la demande en ligne (connexion facultative).</p>
-            <p style="color:#cbd5e1;font-size:14px;margin:0 0 12px">2. L'administration reçoit une notification immédiate et valide votre inscription.</p>
-            <p style="color:#cbd5e1;font-size:14px;margin:0">3. Vous recevez votre emploi du temps et le suivi des absences est activé.</p>
-          </div>
-          <div class="card">
-            <h3 style="margin-bottom:12px">Besoin d'aide ?</h3>
-            <div class="info-list" style="margin:0">
-              <div class="info-item"><div class="info-ic">${IC.phone}</div><div><strong>Téléphone</strong><br><a href="tel:${esc(S.phone)}">${esc(S.phone)}</a></div></div>
-              <div class="info-item"><div class="info-ic">${IC.clock}</div><div><strong>Horaires d'accueil</strong><br>${esc(S.hours)}</div></div>
-              <div class="info-item"><div class="info-ic">${IC.pin}</div><div><strong>Adresse</strong><br>${esc(S.address)}</div></div>
-            </div>
-          </div>
+        <div class="card" style="background:var(--navy);color:#fff;align-self:start">
+          <h3 style="color:var(--gold-bright);margin-bottom:12px">Étapes d'admission</h3>
+          <p style="color:#cbd5e1;font-size:14px">1. Envoyez votre demande (connexion facultative).</p>
+          <p style="color:#cbd5e1;font-size:14px">2. L'administration reçoit une notification immédiate et vous appelle.</p>
+          <p style="color:#cbd5e1;font-size:14px">3. Votre groupe et votre suivi des absences sont activés.</p>
         </div>
       </div>
     </section></div>`;
 }
-async function sendReg(e) {
+async function sendReg(e, isModal = false) {
   const f = e.target;
   await api('inscription', 'POST', fd(e));
   f.reset();
+  if (isModal) closeModal();
   await refreshNotifs();
   toast('Inscription envoyée ! Nous vous contacterons très vite.');
 }
@@ -626,11 +786,8 @@ async function sendReg(e) {
 function locationSection() {
   return `
     <div class="sec-head">
-      <div>
-        <div class="eyebrow">Nous trouver</div>
-        <h2>Localisation & Coordonnées</h2>
-        <p class="sec-sub">Notre accueil et notre bibliothèque sont ouverts à tous, sans rendez-vous.</p>
-      </div>
+      <div><div class="eyebrow">Nous trouver</div><h2>Localisation & Coordonnées</h2>
+      <p class="sec-sub">Notre accueil et notre bibliothèque sont ouverts à tous, sans rendez-vous.</p></div>
     </div>
     <div class="loc-grid">
       <div class="card">
@@ -638,96 +795,78 @@ function locationSection() {
         <p style="color:var(--muted);font-size:14px;margin-top:6px">${esc(S.about)}</p>
         <div class="info-list">
           <div class="info-item"><div class="info-ic">${IC.pin}</div><div><strong>Adresse</strong><br>${esc(S.address)}</div></div>
-          <div class="info-item"><div class="info-ic">${IC.phone}</div><div><strong>Téléphone</strong><br><a href="tel:${esc(S.phone)}">${esc(S.phone)}</a></div></div>
+          <div class="info-item"><div class="info-ic">${IC.call}</div><div><strong>Téléphone</strong><br><a href="tel:${esc(S.phone)}">${esc(S.phone)}</a></div></div>
           <div class="info-item"><div class="info-ic">${IC.mail}</div><div><strong>Email</strong><br><a href="mailto:${esc(S.email)}">${esc(S.email)}</a></div></div>
           <div class="info-item"><div class="info-ic">${IC.clock}</div><div><strong>Horaires</strong><br>${esc(S.hours)}</div></div>
         </div>
-        <a class="btn brand" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(S.map)}">${IC.pin} Ouvrir dans Google Maps</a>
+        <a class="btn brand" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(S.map || '')}">${IC.pin} Ouvrir dans Google Maps</a>
       </div>
-      <iframe class="map" loading="lazy" src="https://www.google.com/maps?q=${encodeURIComponent(S.map)}&output=embed"></iframe>
+      <iframe class="map" loading="lazy" src="https://www.google.com/maps?q=${encodeURIComponent(S.map || '')}&output=embed"></iframe>
     </div>`;
 }
 
 /* ==================== AUTH & RESET PASSWORD ==================== */
-function loginPage() {
+function loginInnerHtml(inModal = false) {
+  const redraw = inModal ? 'openFloatWindow("Connexion — Centre l\'Excellence", loginInnerHtml(true), "sm")' : 'route()';
   if (authMode === 'reset') {
-    return `<div class="auth-wrap"><div class="card">
-      <h2 style="margin-bottom:6px">Réinitialiser le mot de passe</h2>
-      <p style="color:var(--muted);font-size:13.5px;margin:0 0 20px">${resetState.step === 1 ? 'Entrez votre email pour recevoir un code de vérification à 6 chiffres.' : 'Entrez le code reçu et choisissez un nouveau mot de passe.'}</p>
+    return `
+      <h3 style="margin-bottom:6px">Réinitialiser le mot de passe</h3>
+      <p style="color:var(--muted);font-size:13.5px;margin:0 0 18px">${resetState.step === 1 ? 'Entrez votre email pour recevoir un code à 6 chiffres.' : 'Entrez le code reçu et votre nouveau mot de passe.'}</p>
       ${resetState.step === 1 ? `
-        <form onsubmit="reqReset(event)" class="form-grid" style="grid-template-columns:1fr">
+        <form onsubmit="reqReset(event,${inModal})" class="form-grid" style="grid-template-columns:1fr">
           <div class="field"><label>Email du compte</label><input type="email" name="email" required value="${esc(resetState.email)}" placeholder="vous@exemple.com"></div>
           <button class="btn brand lg">Envoyer le code</button>
         </form>` : `
-        <div class="demo-box">
-          Code de vérification généré (valable 15 min) :<br>
-          <b class="code">${esc(resetState.demoCode)}</b>
-        </div>
-        <form onsubmit="confirmReset(event)" class="form-grid" style="grid-template-columns:1fr">
+        <div class="demo-box">Code de vérification généré (15 min) :<br><b class="code">${esc(resetState.demoCode)}</b></div>
+        <form onsubmit="confirmReset(event,${inModal})" class="form-grid" style="grid-template-columns:1fr">
           <div class="field"><label>Code à 6 chiffres</label><input name="code" required maxlength="6" placeholder="000000"></div>
-          <div class="field"><label>Nouveau mot de passe (6+ caractères)</label><input type="password" name="password" required minlength="6"></div>
-          <button class="btn ok lg">Confirmer le nouveau mot de passe</button>
+          <div class="field"><label>Nouveau mot de passe (6+)</label><input type="password" name="password" required minlength="6"></div>
+          <button class="btn ok lg">Confirmer</button>
         </form>`}
-      <div style="margin-top:16px;text-align:center">
-        <a href="#" onclick="authMode='in';resetState={step:1,email:'',demoCode:''};route();return false" style="font-size:13.5px;font-weight:600">← Retour à la connexion</a>
-      </div>
-    </div></div>`;
+      <div style="margin-top:16px;text-align:center"><a href="#" onclick="authMode='in';resetState={step:1,email:'',demoCode:''};${redraw};return false" style="font-size:13.5px;font-weight:600">← Retour à la connexion</a></div>`;
   }
-  return `<div class="auth-wrap"><div class="card">
+  return `
     <div class="seg">
-      <button class="${authMode === 'in' ? 'on' : ''}" onclick="authMode='in';route()">Connexion</button>
-      <button class="${authMode === 'up' ? 'on' : ''}" onclick="authMode='up';route()">Créer un compte</button>
+      <button class="${authMode === 'in' ? 'on' : ''}" onclick="authMode='in';${redraw}">Connexion</button>
+      <button class="${authMode === 'up' ? 'on' : ''}" onclick="authMode='up';${redraw}">Créer un compte</button>
     </div>
     <form class="form-grid" style="grid-template-columns:1fr" onsubmit="${authMode === 'in' ? 'doLogin' : 'doSignup'}(event)">
-      ${authMode === 'up' ? '<div class="field"><label>Nom complet</label><input name="name" required placeholder="Votre nom"></div>' : ''}
+      ${authMode === 'up' ? '<div class="field"><label>Nom complet</label><input name="name" required></div>' : ''}
       <div class="field"><label>Email</label><input type="email" name="email" required placeholder="email@excellence.tn"></div>
       <div class="field"><label>Mot de passe</label><input type="password" name="password" required minlength="6" placeholder="••••••••"></div>
-      ${authMode === 'in' ? `<div style="text-align:right;margin-top:-6px"><a href="#" onclick="authMode='reset';resetState={step:1,email:'',demoCode:''};route();return false" style="font-size:13px;font-weight:600">Mot de passe oublié ?</a></div>` : ''}
+      ${authMode === 'in' ? `<div style="text-align:right;margin-top:-6px"><a href="#" onclick="authMode='reset';resetState={step:1,email:'',demoCode:''};${redraw};return false" style="font-size:13px;font-weight:600">Mot de passe oublié ?</a></div>` : ''}
       <button class="btn brand lg">${authMode === 'in' ? 'Se connecter' : 'Créer mon compte'}</button>
     </form>
-    <p style="color:var(--muted);font-size:12.5px;margin:18px 0 0;text-align:center">La connexion est facultative pour visiter le site, consulter la bibliothèque ou s'inscrire.</p>
     ${authMode === 'in' ? `
       <div class="demo-pills">
-        <div style="width:100%;font-size:12px;font-weight:700;color:var(--muted);text-align:center">Accès rapide (comptes démo pour tester)</div>
+        <div style="width:100%;font-size:12px;font-weight:700;color:var(--muted);text-align:center">Accès rapide (comptes démo)</div>
         <button type="button" onclick="quickLogin('admin@excellence.tn','admin123')">Admin</button>
         <button type="button" onclick="quickLogin('karim@excellence.tn','prof123')">Prof. Karim</button>
-        <button type="button" onclick="quickLogin('parent@excellence.tn','client123')">Parent / Client</button>
-      </div>` : ''}
-  </div></div>`;
+        <button type="button" onclick="quickLogin('parent@excellence.tn','client123')">Parent</button>
+      </div>` : ''}`;
 }
-async function quickLogin(email, password) {
-  const d = await api('login', 'POST', { email, password });
-  U = d.user; await refreshNotifs();
-  toast('Connecté : ' + U.name);
-  location.hash = U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
-}
-async function doLogin(e) {
-  const d = await api('login', 'POST', fd(e));
-  U = d.user; await refreshNotifs();
+function loginPage() { return `<div class="auth-wrap"><div class="card">${loginInnerHtml(false)}</div></div>`; }
+async function doLogin(e) { const d = await api('login', 'POST', fd(e)); finishLogin(d.user); }
+async function doSignup(e) { const o = fd(e); await api('signup', 'POST', o); const d = await api('login', 'POST', o); finishLogin(d.user); }
+async function quickLogin(email, password) { const d = await api('login', 'POST', { email, password }); finishLogin(d.user); }
+async function finishLogin(user) {
+  U = user; closeModal(); await refreshNotifs();
   toast('Bienvenue ' + U.name);
   location.hash = U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
-}
-async function doSignup(e) {
-  const o = fd(e);
-  await api('signup', 'POST', o);
-  const d = await api('login', 'POST', o);
-  U = d.user; await refreshNotifs();
-  toast('Compte créé avec succès !');
-  location.hash = '#/account';
-}
-async function reqReset(e) {
-  const o = fd(e);
-  const d = await api('reset/request', 'POST', o);
-  resetState = { step: 2, email: o.email, demoCode: d.demo_code };
-  toast('Code de vérification généré');
   route();
 }
-async function confirmReset(e) {
+async function reqReset(e, inModal) {
+  const o = fd(e); const d = await api('reset/request', 'POST', o);
+  resetState = { step: 2, email: o.email, demoCode: d.demo_code };
+  toast('Code généré');
+  inModal ? openFloatWindow("Réinitialisation", loginInnerHtml(true), 'sm') : route();
+}
+async function confirmReset(e, inModal) {
   const o = fd(e);
   await api('reset/confirm', 'POST', { email: resetState.email, code: o.code, password: o.password });
   authMode = 'in'; resetState = { step: 1, email: '', demoCode: '' };
-  toast('Mot de passe réinitialisé ! Connectez-vous.');
-  route();
+  toast('Mot de passe réinitialisé !');
+  inModal ? openFloatWindow("Connexion", loginInnerHtml(true), 'sm') : route();
 }
 
 /* ==================== CLIENT ACCOUNT & TEACHER SPACE ==================== */
@@ -736,24 +875,21 @@ async function accountPage() {
   $('#view').innerHTML = `<div class="wrap"><section class="sec">
     <div class="sec-head">
       <div><div class="eyebrow">Mon espace</div><h2>Bonjour, ${esc(U.name)}</h2></div>
-      <div style="display:flex;gap:10px"><a class="btn ghost" href="#/store">Bibliothèque</a><a class="btn brand" href="#/inscription">Nouvelle inscription</a></div>
+      <div style="display:flex;gap:10px"><a class="btn ghost" href="#/store">Bibliothèque</a><button class="btn brand" onclick="openQuickInscription()">Nouvelle inscription</button></div>
     </div>
     <div class="grid-2">
-      <div class="card">
-        <h3 style="margin-bottom:14px">Mes commandes bibliothèque</h3>
-        <div class="tbl"><table><tr><th>Date</th><th>Articles</th><th>Total</th><th>Statut</th></tr>
-        ${d.orders.map(o => `<tr><td>${o.date}</td><td>${o.items.map(i => esc(i.title) + ' ×' + i.qty).join('<br>')}</td><td><b>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</b></td><td>${badge(o.status)}</td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune commande</td></tr>'}</table></div>
-      </div>
-      <div class="card">
-        <h3 style="margin-bottom:14px">Mes demandes d'inscription</h3>
-        <div class="tbl"><table><tr><th>Date</th><th>Élève</th><th>Niveau</th><th>Statut</th></tr>
-        ${d.registrations.map(r => `<tr><td>${r.date}</td><td>${esc(r.prenom + ' ' + r.nom)}</td><td>${esc(r.niveau)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune inscription</td></tr>'}</table></div>
-      </div>
+      <div class="card"><h3 style="margin-bottom:14px">Mes commandes bibliothèque</h3><div class="tbl"><table>
+        <tr><th>Date</th><th>Articles</th><th>Total</th><th>Statut</th></tr>
+        ${d.orders.map(o => `<tr><td>${o.date}</td><td>${o.items.map(i => esc(i.title) + ' ×' + i.qty).join('<br>')}</td><td><b>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</b></td><td>${badge(o.status)}</td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune commande</td></tr>'}
+      </table></div></div>
+      <div class="card"><h3 style="margin-bottom:14px">Mes demandes d'inscription</h3><div class="tbl"><table>
+        <tr><th>Date</th><th>Élève</th><th>Niveau</th><th>Statut</th></tr>
+        ${d.registrations.map(r => `<tr><td>${r.date}</td><td>${esc(r.prenom + ' ' + r.nom)}</td><td>${esc(r.niveau)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune inscription</td></tr>'}
+      </table></div></div>
     </div>
     <div style="margin-top:22px">${pwCard()}</div>
   </section></div>`;
 }
-
 function pwCard() {
   return `<div class="card"><h3 style="margin-bottom:14px">Sécurité — Changer le mot de passe</h3>
     <form class="form-grid" onsubmit="chPw(event)">
@@ -769,22 +905,18 @@ async function profPage() {
   const s = await api(q);
   $('#view').innerHTML = `<div class="wrap"><section class="sec">${teacherView(s, false)}</section></div>`;
 }
-
 function teacherView(s, adm) {
   return `
     <div class="main-head">
-      <div>
-        <div class="eyebrow">Espace Professeur</div>
-        <h2>${esc(s.teacher.nom)}</h2>
-        <p style="color:var(--muted);margin:4px 0 0">${esc(s.teacher.matiere || 'Enseignant')} · Tarif : <b>${fmt(s.teacher.rate)}/h</b></p>
-      </div>
-      <div style="display:flex;gap:10px;align-items:center">
+      <div><div class="eyebrow">Espace Professeur</div><h2>${esc(s.teacher.nom)}</h2>
+      <p style="color:var(--muted);margin:4px 0 0">${esc(s.teacher.matiere || 'Enseignant')} · Tarif : <b>${fmt(s.teacher.rate)}/h</b></p></div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <input type="month" value="${s.month}" onchange="month=this.value;${adm ? 'renderAdmin()' : 'profPage()'}">
-        ${adm ? `<button class="btn ok" onclick="paySal('${s.teacher.id}')">Payer le reste (${fmt(Math.max(0, s.due - s.paid))})</button>` : ''}
+        ${adm ? `<button class="btn ok" onclick="paySal(${jse(s.teacher.id)})">Payer le reste (${fmt(Math.max(0, s.due - s.paid))})</button>` : ''}
       </div>
     </div>
     <div class="kpi-grid">
-      <div class="kpi"><span>Séances effectuées</span><b>${s.sessions.length}</b></div>
+      <div class="kpi"><span>Séances</span><b>${s.sessions.length}</b></div>
       <div class="kpi"><span>Heures enseignées</span><b>${s.hours} h</b></div>
       <div class="kpi"><span>Élèves différents</span><b>${s.students}</b></div>
       <div class="kpi ok"><span>Présences élèves</span><b>${s.present}</b></div>
@@ -793,18 +925,12 @@ function teacherView(s, adm) {
       <div class="kpi ok"><span>Déjà payé</span><b>${fmt(s.paid)}</b></div>
       <div class="kpi gold"><span>Reste à payer</span><b>${fmt(Math.max(0, s.due - s.paid))}</b></div>
     </div>
-    <div class="card">
-      <h3 style="margin-bottom:14px">Détail des séances (${s.month})</h3>
-      <div class="tbl"><table>
-        <tr><th>Date</th><th>Matière / Groupe</th><th>Heures</th><th>Professeur</th><th>Élèves présents</th><th>Absents</th></tr>
-        ${s.sessions.map(x => `<tr>
-          <td>${x.date}</td><td><b>${esc(x.subject || 'Cours')}</b></td><td>${x.hours} h</td>
-          <td><span class="chip ${x.tp ? 'ok' : 'bad'}">${x.tp ? 'Présent' : 'Absent'}</span></td>
-          <td>${x.present.map(esc).join(', ') || '—'}</td>
-          <td style="color:var(--bad)">${x.absent.map(esc).join(', ') || '—'}</td>
-        </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucune séance ce mois-ci.</td></tr>'}
-      </table></div>
-    </div>`;
+    <div class="card"><h3 style="margin-bottom:14px">Détail des séances (${s.month})</h3><div class="tbl"><table>
+      <tr><th>Date</th><th>Matière</th><th>Heures</th><th>Prof</th><th>Présents</th><th>Absents</th></tr>
+      ${s.sessions.map(x => `<tr><td>${x.date}</td><td><b>${esc(x.subject || 'Cours')}</b></td><td>${x.hours} h</td>
+      <td><span class="chip ${x.tp ? 'ok' : 'bad'}">${x.tp ? 'Présent' : 'Absent'}</span></td>
+      <td>${x.present.map(esc).join(', ') || '—'}</td><td style="color:var(--bad)">${x.absent.map(esc).join(', ') || '—'}</td></tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucune séance ce mois-ci.</td></tr>'}
+    </table></div></div>`;
 }
 
 /* ==================== ADMIN PANEL ==================== */
@@ -855,262 +981,222 @@ const AV = {
     const pOrd = A.orders.filter(o => o.status === 'attente').length;
     return `
       <div class="main-head"><div><div class="eyebrow">Vue d'ensemble</div><h2>Tableau de bord</h2></div>
-      <div style="display:flex;gap:8px"><a class="btn sm brand" href="#/admin/ses">+ Nouvelle séance</a><a class="btn sm gold" href="#/admin/fin">+ Facture</a></div></div>
+      <div style="display:flex;gap:8px"><a class="btn sm brand" href="#/admin/ses">+ Séance</a><a class="btn sm gold" href="#/admin/fin">+ Facture</a></div></div>
       <div class="kpi-grid">
-        <div class="kpi click" onclick="location.hash='#/admin/stu'"><span>Élèves inscrits</span><b>${A.students.length}</b></div>
+        <div class="kpi click" onclick="location.hash='#/admin/stu'"><span>Élèves</span><b>${A.students.length}</b></div>
         <div class="kpi click" onclick="location.hash='#/admin/tea'"><span>Professeurs</span><b>${A.teachers.length}</b></div>
-        <div class="kpi click gold" onclick="location.hash='#/admin/reg'"><span>Inscriptions en attente</span><b>${pReg}</b></div>
-        <div class="kpi click gold" onclick="location.hash='#/admin/lib'"><span>Commandes en attente</span><b>${pOrd}</b></div>
-        <div class="kpi click ok" onclick="location.hash='#/admin/fin'"><span>Total Recettes</span><b>${fmt(inc)}</b></div>
-        <div class="kpi click" onclick="location.hash='#/admin/fin'"><span>Total Dépenses</span><b>${fmt(exp)}</b></div>
+        <div class="kpi click gold" onclick="location.hash='#/admin/reg'"><span>Inscriptions attente</span><b>${pReg}</b></div>
+        <div class="kpi click gold" onclick="location.hash='#/admin/lib'"><span>Commandes attente</span><b>${pOrd}</b></div>
+        <div class="kpi click ok" onclick="location.hash='#/admin/fin'"><span>Recettes</span><b>${fmt(inc)}</b></div>
+        <div class="kpi click" onclick="location.hash='#/admin/fin'"><span>Dépenses</span><b>${fmt(exp)}</b></div>
         <div class="kpi click ${inc - exp >= 0 ? 'ok' : 'bad'}" onclick="location.hash='#/admin/fin'"><span>Solde Net</span><b>${fmt(inc - exp)}</b></div>
-        <div class="kpi click bad" onclick="location.hash='#/admin/fin'"><span>Factures Impayées</span><b>${fmt(imp)}</b></div>
+        <div class="kpi click bad" onclick="location.hash='#/admin/fin'"><span>Impayés</span><b>${fmt(imp)}</b></div>
       </div>
       <div class="grid-2">
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h3>Dernières inscriptions</h3><a href="#/admin/reg" style="font-size:13px;font-weight:700">Tout voir →</a></div>
+        <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h3>Dernières inscriptions</h3><a href="#/admin/reg" style="font-size:13px;font-weight:700">Tout voir →</a></div>
           <div class="tbl"><table><tr><th>Élève</th><th>Niveau</th><th>Statut</th></tr>
-          ${[...A.registrations].reverse().slice(0, 5).map(r => `<tr><td><b>${esc(r.prenom + ' ' + r.nom)}</b><br><small style="color:var(--muted)">${esc(r.tel)}</small></td><td>${esc(r.niveau)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3" style="color:var(--muted)">Aucune</td></tr>'}</table></div>
+          ${[...A.registrations].reverse().slice(0, 5).map(r => `<tr><td><b>${esc(r.prenom + ' ' + r.nom)}</b><br><small style="color:var(--muted)">${esc(r.tel)}</small></td><td>${esc(r.niveau)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3">Aucune</td></tr>'}</table></div>
         </div>
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h3>Dernières commandes</h3><a href="#/admin/lib" style="font-size:13px;font-weight:700">Tout voir →</a></div>
+        <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h3>Dernières commandes</h3><a href="#/admin/lib" style="font-size:13px;font-weight:700">Tout voir →</a></div>
           <div class="tbl"><table><tr><th>Client</th><th>Total</th><th>Statut</th></tr>
-          ${[...A.orders].reverse().slice(0, 5).map(o => `<tr><td><b>${esc(o.client)}</b><br><small style="color:var(--muted)">${o.date}</small></td><td>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</td><td>${badge(o.status)}</td></tr>`).join('') || '<tr><td colspan="3" style="color:var(--muted)">Aucune</td></tr>'}</table></div>
+          ${[...A.orders].reverse().slice(0, 5).map(o => `<tr><td><b>${esc(o.client)}</b><br><small style="color:var(--muted)">${o.date}</small></td><td>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</td><td>${badge(o.status)}</td></tr>`).join('') || '<tr><td colspan="3">Aucune</td></tr>'}</table></div>
         </div>
       </div>`;
   },
-
   reg() {
     return `<div class="main-head"><h2>Demandes d'inscription</h2></div>
       <div class="card"><div class="tbl"><table>
         <tr><th>Date</th><th>Élève</th><th>Niveau & Matières</th><th>Parent / Tél</th><th>Statut</th><th>Actions</th></tr>
         ${[...A.registrations].reverse().map(r => `<tr>
-          <td>${r.date}</td>
-          <td><b>${esc(r.prenom + ' ' + r.nom)}</b>${r.notes ? `<br><small style="color:var(--muted)">${esc(r.notes)}</small>` : ''}</td>
+          <td>${r.date}</td><td><b>${esc(r.prenom + ' ' + r.nom)}</b>${r.notes ? `<br><small style="color:var(--muted)">${esc(r.notes)}</small>` : ''}</td>
           <td>${esc(r.niveau)}<br><small style="color:var(--muted)">${esc(r.matieres || '')}</small></td>
           <td>${esc(r.parent)}<br><small style="color:var(--muted)">${esc(r.tel)}</small></td>
           <td>${badge(r.status)}</td>
-          <td>${r.status === 'attente' ? `<button class="btn sm ok" onclick="act('accept_reg','${r.id}')">Accepter</button> <button class="btn sm bad" onclick="act('reject_reg','${r.id}')">Refuser</button>` : '—'}</td>
-        </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucune demande</td></tr>'}
+          <td>${r.status === 'attente' ? `<button class="btn sm ok" onclick="act('accept_reg',${jse(r.id)})">Accepter</button> <button class="btn sm bad" onclick="act('reject_reg',${jse(r.id)})">Refuser</button>` : '—'}</td>
+        </tr>`).join('') || '<tr><td colspan="6">Aucune demande</td></tr>'}
       </table></div></div>`;
   },
-
   stu() {
-    return `<div class="main-head"><h2>Élèves</h2><button class="btn gold sm" onclick="monthly()">Générer les factures du mois</button></div>
+    return `<div class="main-head"><h2>Élèves</h2><button class="btn gold sm" onclick="monthly()">Générer factures du mois</button></div>
       <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un élève</h3>
         <form class="form-grid" onsubmit="addDoc(event,'students')">
           <div class="field"><label>Nom complet *</label><input name="nom" required></div>
-          <div class="field"><label>Niveau</label><input name="niveau" placeholder="Ex: Bac Maths"></div>
+          <div class="field"><label>Niveau</label><input name="niveau"></div>
           <div class="field"><label>Téléphone</label><input name="tel"></div>
           <div class="field"><label>Mensualité (DT)</label><input type="number" step="0.001" name="fee" value="0"></div>
           <div class="field" style="justify-content:end"><button class="btn brand">Ajouter</button></div>
         </form>
       </div>
       <div class="card"><div class="tbl"><table>
-        <tr><th>Élève</th><th>Niveau</th><th>Téléphone</th><th>Mensualité</th><th>Absences</th><th>Impayés</th><th>Actions</th></tr>
+        <tr><th>Élève</th><th>Niveau</th><th>Tél</th><th>Mensualité</th><th>Absences</th><th>Impayés</th><th>Actions</th></tr>
         ${A.students.map(s => {
           const ab = A.sessions.reduce((n, x) => n + (x.att && x.att[s.id] === false ? 1 : 0), 0);
           const imp = sum(A.invoices.filter(i => !i.paid && (i.student_id === s.id || i.client === s.nom)));
           return `<tr>
-            <td><a href="#" onclick="openStudent('${s.id}');return false" style="font-weight:700">${esc(s.nom)}</a></td>
+            <td><a href="#" onclick="openStudent(${jse(s.id)});return false" style="font-weight:700">${esc(s.nom)}</a></td>
             <td>${esc(s.niveau || '—')}</td><td>${esc(s.tel || '—')}</td><td>${fmt(s.fee)}</td>
             <td><span class="chip ${ab ? 'bad' : 'ok'}">${ab}</span></td>
             <td style="color:${imp ? 'var(--bad)' : 'var(--ok)'};font-weight:700">${fmt(imp)}</td>
-            <td><button class="btn sm soft" onclick="openStudent('${s.id}')">Dossier</button> <button class="btn sm bad" onclick="delDoc('students','${s.id}')">Suppr</button></td>
+            <td><button class="btn sm soft" onclick="openStudent(${jse(s.id)})">Dossier</button> <button class="btn sm bad" onclick="delDoc('students',${jse(s.id)})">Suppr</button></td>
           </tr>`;
-        }).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucun élève</td></tr>'}
+        }).join('')}
       </table></div></div>`;
   },
-
   tea() {
     return `<div class="main-head"><h2>Professeurs</h2></div>
       <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un professeur</h3>
         <form class="form-grid" onsubmit="addDoc(event,'teachers')">
           <div class="field"><label>Nom complet *</label><input name="nom" required></div>
-          <div class="field"><label>Matière</label><input name="matiere" placeholder="Mathématiques"></div>
+          <div class="field"><label>Matière</label><input name="matiere"></div>
           <div class="field"><label>Téléphone</label><input name="tel"></div>
-          <div class="field"><label>Tarif / heure (DT) *</label><input type="number" step="0.001" name="rate" required></div>
-          <div class="field"><label>Email de connexion (optionnel)</label><input type="email" name="email" placeholder="prof@excellence.tn"></div>
+          <div class="field"><label>Tarif/h (DT) *</label><input type="number" step="0.001" name="rate" required></div>
+          <div class="field"><label>Email connexion (optionnel)</label><input type="email" name="email"></div>
           <div class="field"><label>Mot de passe (6+)</label><input type="password" name="password" minlength="6"></div>
           <div class="field" style="justify-content:end"><button class="btn brand">Ajouter</button></div>
         </form>
       </div>
       <div class="card"><div class="tbl"><table>
         <tr><th>Nom</th><th>Matière</th><th>Tél</th><th>Tarif/h</th><th>Compte</th><th>Actions</th></tr>
-        ${A.teachers.map(t => `<tr>
-          <td><b>${esc(t.nom)}</b></td><td>${esc(t.matiere || '—')}</td><td>${esc(t.tel || '—')}</td><td>${fmt(t.rate)}</td>
-          <td>${t.email ? `<span class="chip ok">${esc(t.email)}</span>` : '<span class="chip gray">Sans compte</span>'}</td>
-          <td><button class="btn sm brand" onclick="tsel='${t.id}';location.hash='#/admin/tsp'">Espace Prof</button> <button class="btn sm bad" onclick="delDoc('teachers','${t.id}')">Suppr</button></td>
-        </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucun professeur</td></tr>'}
+        ${A.teachers.map(t => `<tr><td><b>${esc(t.nom)}</b></td><td>${esc(t.matiere || '—')}</td><td>${esc(t.tel || '—')}</td><td>${fmt(t.rate)}</td>
+        <td>${t.email ? `<span class="chip ok">${esc(t.email)}</span>` : '<span class="chip gray">—</span>'}</td>
+        <td><button class="btn sm brand" onclick="tsel=${jse(t.id)};location.hash='#/admin/tsp'">Espace Prof</button> <button class="btn sm bad" onclick="delDoc('teachers',${jse(t.id)})">Suppr</button></td></tr>`).join('')}
       </table></div></div>`;
   },
-
   ses() {
-    return `<div class="main-head"><h2>Séances & Suivi des absences</h2></div>
-      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Enregistrer une séance (Appel)</h3>
+    return `<div class="main-head"><h2>Séances & Absences</h2></div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Enregistrer une séance</h3>
         <form onsubmit="addSes(event)">
           <div class="form-grid" style="margin-bottom:16px">
             <div class="field"><label>Date *</label><input type="date" name="date" value="${today()}" required></div>
             <div class="field"><label>Professeur *</label><select name="teacher" required>${A.teachers.map(t => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select></div>
-            <div class="field"><label>Matière / Groupe</label><input name="subject" placeholder="Ex: Maths Bac Gr.1"></div>
-            <div class="field"><label>Durée (heures) *</label><input type="number" step="0.25" name="hours" value="1.5" required></div>
-            <div class="field" style="justify-content:end"><label style="flex-direction:row;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="tp" checked> Professeur présent</label></div>
+            <div class="field"><label>Matière / Groupe</label><input name="subject"></div>
+            <div class="field"><label>Durée (h) *</label><input type="number" step="0.25" name="hours" value="1.5" required></div>
+            <div class="field" style="justify-content:end"><label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="tp" checked> Professeur présent</label></div>
           </div>
           <div style="font-size:13px;font-weight:700;margin-bottom:10px">Élèves présents (décochez les absents) :</div>
-          <div class="grid-4" style="margin-bottom:18px">${A.students.map(s => `<label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:13.5px"><input type="checkbox" name="st_${s.id}" checked> ${esc(s.nom)}</label>`).join('') || '<span style="color:var(--muted)">Ajoutez d\'abord des élèves.</span>'}</div>
+          <div class="grid-4" style="margin-bottom:18px">${A.students.map(s => `<label style="display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font-size:13.5px"><input type="checkbox" name="st_${s.id}" checked> ${esc(s.nom)}</label>`).join('')}</div>
           <button class="btn brand">Enregistrer la séance</button>
         </form>
       </div>
-      <div class="card"><h3 style="margin-bottom:14px">Historique des séances</h3><div class="tbl"><table>
-        <tr><th>Date</th><th>Professeur</th><th>Matière</th><th>Heures</th><th>Prof</th><th>Présents</th><th>Absents</th><th></th></tr>
+      <div class="card"><h3 style="margin-bottom:14px">Historique</h3><div class="tbl"><table>
+        <tr><th>Date</th><th>Professeur</th><th>Matière</th><th>H</th><th>Prof</th><th>Présents</th><th>Absents</th><th></th></tr>
         ${[...A.sessions].reverse().map(x => {
           const ids = Object.keys(x.att || {});
-          return `<tr><td>${x.date}</td><td><a href="#" onclick="tsel='${x.teacher}';location.hash='#/admin/tsp';return false">${esc(nameOf(A.teachers, x.teacher))}</a></td>
+          return `<tr><td>${x.date}</td><td><a href="#" onclick="tsel=${jse(x.teacher)};location.hash='#/admin/tsp';return false">${esc(nameOf(A.teachers, x.teacher))}</a></td>
             <td>${esc(x.subject || '—')}</td><td>${x.hours} h</td>
             <td><span class="chip ${x.tp ? 'ok' : 'bad'}">${x.tp ? 'Présent' : 'Absent'}</span></td>
             <td><span class="chip ok">${ids.filter(i => x.att[i]).length}</span></td>
             <td style="color:var(--bad)">${ids.filter(i => !x.att[i]).map(i => esc(nameOf(A.students, i))).join(', ') || '—'}</td>
-            <td><button class="btn sm bad" onclick="delDoc('sessions','${x.id}')">${IC.x}</button></td></tr>`;
-        }).join('') || '<tr><td colspan="8" style="color:var(--muted)">Aucune séance</td></tr>'}
+            <td><button class="btn sm bad" onclick="delDoc('sessions',${jse(x.id)})">${IC.x}</button></td></tr>`;
+        }).join('')}
       </table></div></div>`;
   },
-
   async tsp() {
     if (!tsel || !A.teachers.find(t => t.id === tsel)) tsel = (A.teachers[0] || {}).id || '';
-    if (!tsel) return `<div class="main-head"><h2>Espace Professeur</h2></div><div class="card">Ajoutez d'abord un professeur dans l'onglet Professeurs.</div>`;
+    if (!tsel) return `<div class="main-head"><h2>Espace Professeur</h2></div><div class="card">Ajoutez un professeur.</div>`;
     const s = await api(`summary?teacher=${tsel}&month=${month}`);
     return `<div class="card" style="margin-bottom:20px;padding:14px 20px;display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-      <strong style="font-size:13.5px">Professeur :</strong>
+      <strong>Professeur :</strong>
       <select onchange="tsel=this.value;renderAdmin()">${A.teachers.map(t => `<option value="${t.id}" ${t.id === tsel ? 'selected' : ''}>${esc(t.nom)}</option>`).join('')}</select>
     </div>${teacherView(s, true)}`;
   },
-
   lib() {
     return `<div class="main-head"><h2>Bibliothèque & Commandes</h2></div>
-      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un produit (avec photo & description)</h3>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un produit</h3>
         <form class="form-grid" onsubmit="addProduct(event)">
-          <div class="field"><label>Titre *</label><input name="title" required placeholder="Ex: Manuel Maths Bac"></div>
-          <div class="field"><label>Catégorie</label><input name="category" placeholder="Mathématiques, Packs..."></div>
-          <div class="field"><label>Niveau</label><input name="level" placeholder="Ex: Baccalauréat"></div>
+          <div class="field"><label>Titre *</label><input name="title" required></div>
+          <div class="field"><label>Catégorie</label><input name="category"></div>
+          <div class="field"><label>Niveau</label><input name="level"></div>
           <div class="field"><label>Prix (DT) *</label><input type="number" step="0.001" name="price" required></div>
-          <div class="field"><label>Stock initial</label><input type="number" name="stock" value="10"></div>
-          <div class="field"><label>Photo du produit</label><input type="file" accept="image/*" onchange="uploadFile(event,'prod-img-prev')"></div>
-          <div class="field full"><label>Description détaillée</label><textarea name="description" placeholder="Contenu du manuel, nombre d'exercices, corrigés..."></textarea></div>
-          <div class="field full" style="flex-direction:row;align-items:center;gap:14px">
-            <button class="btn brand">Ajouter à la bibliothèque</button>
-            <img id="prod-img-prev" class="thumb" style="display:none">
-          </div>
+          <div class="field"><label>Stock</label><input type="number" name="stock" value="10"></div>
+          <div class="field"><label>Photo</label><input type="file" accept="image/*" onchange="uploadFile(event,'prod-img-prev')"></div>
+          <div class="field full"><label>Description</label><textarea name="description"></textarea></div>
+          <div class="field full" style="flex-direction:row;align-items:center;gap:14px"><button class="btn brand">Ajouter</button><img id="prod-img-prev" class="thumb" style="display:none"></div>
         </form>
       </div>
       <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Catalogue (${A.products.length})</h3><div class="tbl"><table>
-        <tr><th>Photo</th><th>Produit</th><th>Catégorie / Niveau</th><th>Prix</th><th>Stock</th><th>Actions</th></tr>
-        ${A.products.map(p => `<tr>
-          <td><img class="thumb" src="${esc(p.image || '/img/book-maths.jpg')}"></td>
-          <td><b>${esc(p.title)}</b><br><small style="color:var(--muted)">${esc((p.description || '').slice(0, 80))}</small></td>
-          <td><span class="chip">${esc(p.category || '—')}</span> <span class="chip gold">${esc(p.level || '—')}</span></td>
-          <td><b>${fmt(p.price)}</b></td>
+        <tr><th>Photo</th><th>Produit</th><th>Catégorie</th><th>Prix</th><th>Stock</th><th>Actions</th></tr>
+        ${A.products.map(p => `<tr><td><img class="thumb" src="${esc(p.image || '/img/book-maths.jpg')}"></td>
+          <td><b>${esc(p.title)}</b></td><td><span class="chip">${esc(p.category || '—')}</span></td><td><b>${fmt(p.price)}</b></td>
           <td><span class="chip ${p.stock <= 5 ? 'bad' : 'ok'}">${p.stock}</span></td>
-          <td><button class="btn sm soft" onclick="restock('${p.id}')">+ Stock</button> <button class="btn sm bad" onclick="delDoc('products','${p.id}')">${IC.x}</button></td>
-        </tr>`).join('')}
+          <td><button class="btn sm soft" onclick="restock(${jse(p.id)})">+ Stock</button> <button class="btn sm bad" onclick="delDoc('products',${jse(p.id)})">${IC.x}</button></td></tr>`).join('')}
       </table></div></div>
-      <div class="card"><h3 style="margin-bottom:14px">Commandes clients</h3><div class="tbl"><table>
+      <div class="card"><h3 style="margin-bottom:14px">Commandes</h3><div class="tbl"><table>
         <tr><th>Date</th><th>Client</th><th>Articles</th><th>Total</th><th>Statut</th><th>Actions</th></tr>
-        ${[...A.orders].reverse().map(o => `<tr>
-          <td>${o.date}</td><td><b>${esc(o.client)}</b><br><small style="color:var(--muted)">${esc(o.tel)}</small></td>
-          <td>${o.items.map(i => esc(i.title) + ' ×' + i.qty).join('<br>')}</td>
-          <td><b>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</b></td>
-          <td>${badge(o.status)}</td>
-          <td>
-            ${o.status === 'attente' ? `<button class="btn sm ok" onclick="act('pay_order','${o.id}')">Encaisser & Facturer</button> <button class="btn sm bad" onclick="act('cancel_order','${o.id}')">Annuler</button>` : ''}
-            ${o.invoice_id ? `<button class="btn sm ghost" onclick="printInv('${o.invoice_id}')">${IC.print} ${esc(o.invoice_no || 'Facture')}</button>` : ''}
-          </td>
-        </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucune commande</td></tr>'}
+        ${[...A.orders].reverse().map(o => `<tr><td>${o.date}</td><td><b>${esc(o.client)}</b><br><small style="color:var(--muted)">${esc(o.tel)}</small></td>
+          <td>${o.items.map(i => esc(i.title) + ' ×' + i.qty).join('<br>')}</td><td><b>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</b></td><td>${badge(o.status)}</td>
+          <td>${o.status === 'attente' ? `<button class="btn sm ok" onclick="act('pay_order',${jse(o.id)})">Encaisser</button> <button class="btn sm bad" onclick="act('cancel_order',${jse(o.id)})">Annuler</button>` : ''}
+          ${o.invoice_id ? `<button class="btn sm ghost" onclick="printInv(${jse(o.invoice_id)})">${IC.print} ${esc(o.invoice_no || 'Facture')}</button>` : ''}</td></tr>`).join('')}
       </table></div></div>`;
   },
-
   fin() {
     const inc = sum(A.payments), exp = sum(A.expenses), imp = sum(A.invoices.filter(i => !i.paid));
-    return `<div class="main-head"><h2>Financement & Comptabilité</h2><button class="btn gold sm" onclick="monthly()">Facturer les mensualités</button></div>
+    return `<div class="main-head"><h2>Financement</h2><button class="btn gold sm" onclick="monthly()">Facturer les mensualités</button></div>
       <div class="kpi-grid">
         <div class="kpi ok"><span>Recettes</span><b>${fmt(inc)}</b></div>
         <div class="kpi"><span>Dépenses</span><b>${fmt(exp)}</b></div>
         <div class="kpi ${inc - exp >= 0 ? 'ok' : 'bad'}"><span>Solde Net</span><b>${fmt(inc - exp)}</b></div>
         <div class="kpi bad"><span>Impayés</span><b>${fmt(imp)}</b></div>
       </div>
-      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Créer une facture</h3>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Nouvelle facture</h3>
         <form class="form-grid" onsubmit="newInv(event)">
           <div class="field"><label>Client / Élève *</label><input name="client" list="cl" required><datalist id="cl">${A.students.map(s => `<option value="${esc(s.nom)}">`).join('')}</datalist></div>
-          <div class="field"><label>Désignation *</label><input name="label" required placeholder="Ex: Mensualité Décembre"></div>
+          <div class="field"><label>Désignation *</label><input name="label" required></div>
           <div class="field"><label>Montant (DT) *</label><input type="number" step="0.001" name="amount" required></div>
-          <div class="field" style="justify-content:end"><button class="btn brand">Créer la facture</button></div>
+          <div class="field" style="justify-content:end"><button class="btn brand">Créer</button></div>
         </form>
       </div>
       <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Factures</h3><div class="tbl"><table>
         <tr><th>N°</th><th>Date</th><th>Client</th><th>Désignation</th><th>Montant</th><th>Statut</th><th>Actions</th></tr>
-        ${[...A.invoices].reverse().map(i => `<tr>
-          <td><b>${i.no}</b></td><td>${i.date}</td><td>${esc(i.client)}</td><td>${esc(i.label)}</td><td><b>${fmt(i.amount)}</b></td>
+        ${[...A.invoices].reverse().map(i => `<tr><td><b>${i.no}</b></td><td>${i.date}</td><td>${esc(i.client)}</td><td>${esc(i.label)}</td><td><b>${fmt(i.amount)}</b></td>
           <td><span class="chip ${i.paid ? 'ok' : 'bad'}">${i.paid ? 'Payée' : 'Impayée'}</span></td>
-          <td>${i.paid ? '' : `<button class="btn sm ok" onclick="act('pay_invoice','${i.id}')">Encaisser</button> `}<button class="btn sm ghost" onclick="printInv('${i.id}')">${IC.print} Imprimer</button></td>
-        </tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucune facture</td></tr>'}
+          <td>${i.paid ? '' : `<button class="btn sm ok" onclick="act('pay_invoice',${jse(i.id)})">Encaisser</button> `}<button class="btn sm ghost" onclick="printInv(${jse(i.id)})">${IC.print}</button></td></tr>`).join('')}
       </table></div></div>
       <div class="grid-2">
         <div class="card"><h3 style="margin-bottom:14px">Dépenses</h3>
           <form class="form-grid" style="margin-bottom:14px" onsubmit="addDoc(event,'expenses')">
-            <div class="field"><input name="label" required placeholder="Loyer, électricité..."></div>
+            <div class="field"><input name="label" required placeholder="Loyer, STEG..."></div>
             <div class="field"><input type="number" step="0.001" name="amount" required placeholder="Montant DT"></div>
             <button class="btn brand sm">Ajouter</button>
           </form>
           <div class="tbl"><table><tr><th>Date</th><th>Libellé</th><th>Montant</th></tr>
-          ${[...A.expenses].reverse().map(e => `<tr><td>${e.date || '—'}</td><td>${esc(e.label)}</td><td><b>${fmt(e.amount)}</b></td></tr>`).join('') || '<tr><td colspan="3" style="color:var(--muted)">Aucune</td></tr>'}</table></div>
+          ${[...A.expenses].reverse().map(e => `<tr><td>${e.date || '—'}</td><td>${esc(e.label)}</td><td><b>${fmt(e.amount)}</b></td></tr>`).join('')}</table></div>
         </div>
-        <div class="card"><h3 style="margin-bottom:14px">Paiements reçus</h3>
-          <div class="tbl"><table><tr><th>Date</th><th>Libellé</th><th>Montant</th></tr>
-          ${[...A.payments].reverse().map(p => `<tr><td>${p.date}</td><td>${esc(p.label)}</td><td style="color:var(--ok);font-weight:700">+${fmt(p.amount)}</td></tr>`).join('') || '<tr><td colspan="3" style="color:var(--muted)">Aucun</td></tr>'}</table></div>
+        <div class="card"><h3 style="margin-bottom:14px">Paiements reçus</h3><div class="tbl"><table><tr><th>Date</th><th>Libellé</th><th>Montant</th></tr>
+          ${[...A.payments].reverse().map(p => `<tr><td>${p.date}</td><td>${esc(p.label)}</td><td style="color:var(--ok);font-weight:700">+${fmt(p.amount)}</td></tr>`).join('')}</table></div>
         </div>
       </div>`;
   },
-
   set() {
-    return `<div class="main-head"><h2>Paramètres du centre</h2></div>
-      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Informations publiques & Localisation</h3>
+    return `<div class="main-head"><h2>Paramètres</h2></div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Informations publiques</h3>
         <form class="form-grid" onsubmit="saveSite(event)">
-          ${[['name', 'Nom du centre'], ['slogan', 'Slogan'], ['address', 'Adresse affichée'], ['map', 'Adresse Google Maps'], ['phone', 'Téléphone'], ['email', 'Email'], ['hours', 'Horaires d\'ouverture']].map(([k, l]) => `<div class="field"><label>${l}</label><input name="${k}" value="${esc(S[k])}"></div>`).join('')}
-          <div class="field"><label>Image de couverture (Hero)</label><input type="file" accept="image/*" onchange="uploadFile(event,'hero-prev')"></div>
-          <div class="field full"><label>Description (À propos)</label><textarea name="about">${esc(S.about)}</textarea></div>
-          <div class="field full" style="flex-direction:row;align-items:center;gap:14px"><button class="btn brand">Enregistrer les paramètres</button><img id="hero-prev" class="thumb" src="${esc(S.hero_image || '/img/hero.jpg')}"></div>
+          ${[['name', 'Nom'], ['slogan', 'Slogan'], ['address', 'Adresse'], ['map', 'Google Maps'], ['phone', 'Téléphone'], ['email', 'Email'], ['hours', 'Horaires']].map(([k, l]) => `<div class="field"><label>${l}</label><input name="${k}" value="${esc(S[k])}"></div>`).join('')}
+          <div class="field"><label>Photo Hero</label><input type="file" accept="image/*" onchange="uploadFile(event,'hero-prev')"></div>
+          <div class="field full"><label>À propos</label><textarea name="about">${esc(S.about)}</textarea></div>
+          <div class="field full" style="flex-direction:row;align-items:center;gap:14px"><button class="btn brand">Enregistrer</button><img id="hero-prev" class="thumb" src="${esc(S.hero_image || '/img/hero.jpg')}"></div>
         </form>
       </div>${pwCard()}`;
   }
 };
 
-/* Linked Student Dossier Modal */
 function openStudent(id) {
   const s = A.students.find(x => x.id === id);
   if (!s) return;
   const sess = A.sessions.filter(x => x.att && id in x.att);
   const invs = A.invoices.filter(i => i.student_id === id || i.client === s.nom);
-  $('#modal-root').innerHTML = `
-    <div class="modal-bg" onclick="if(event.target===this)closeModal()">
-      <div class="modal">
-        <div class="modal-head">
-          <div><h3>Dossier élève : ${esc(s.nom)}</h3><small style="color:var(--muted)">${esc(s.niveau || '')} · ${esc(s.tel || '')} · Mensualité ${fmt(s.fee)}</small></div>
-          <button class="icon-btn" onclick="closeModal()">${IC.x}</button>
-        </div>
-        <div class="modal-body">
-          <h4 style="margin-bottom:10px">Assiduité (${sess.length} séances)</h4>
-          <div class="tbl" style="margin-bottom:20px"><table><tr><th>Date</th><th>Matière</th><th>Professeur</th><th>Statut</th></tr>
-          ${sess.map(x => `<tr><td>${x.date}</td><td>${esc(x.subject || '—')}</td><td>${esc(nameOf(A.teachers, x.teacher))}</td><td><span class="chip ${x.att[id] ? 'ok' : 'bad'}">${x.att[id] ? 'Présent' : 'Absent'}</span></td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune séance</td></tr>'}</table></div>
-          <h4 style="margin-bottom:10px">Factures liées (${invs.length})</h4>
-          <div class="tbl"><table><tr><th>N°</th><th>Désignation</th><th>Montant</th><th>Statut</th><th></th></tr>
-          ${invs.map(i => `<tr><td><b>${i.no}</b></td><td>${esc(i.label)}</td><td>${fmt(i.amount)}</td><td><span class="chip ${i.paid ? 'ok' : 'bad'}">${i.paid ? 'Payée' : 'Impayée'}</span></td><td>${i.paid ? '' : `<button class="btn sm ok" onclick="act('pay_invoice','${i.id}');closeModal()">Encaisser</button> `}<button class="btn sm ghost" onclick="printInv('${i.id}')">Imprimer</button></td></tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">Aucune facture</td></tr>'}</table></div>
-        </div>
-      </div>
-    </div>`;
+  openFloatWindow(`Dossier élève : ${s.nom}`, `
+    <p style="color:var(--muted);margin:0 0 16px">${esc(s.niveau || '')} · ${esc(s.tel || '')} · Mensualité <b>${fmt(s.fee)}</b></p>
+    <h4 style="margin-bottom:10px">Assiduité (${sess.length} séances)</h4>
+    <div class="tbl" style="margin-bottom:20px"><table><tr><th>Date</th><th>Matière</th><th>Professeur</th><th>Statut</th></tr>
+    ${sess.map(x => `<tr><td>${x.date}</td><td>${esc(x.subject || '—')}</td><td>${esc(nameOf(A.teachers, x.teacher))}</td><td><span class="chip ${x.att[id] ? 'ok' : 'bad'}">${x.att[id] ? 'Présent' : 'Absent'}</span></td></tr>`).join('') || '<tr><td colspan="4">Aucune séance</td></tr>'}</table></div>
+    <h4 style="margin-bottom:10px">Factures liées (${invs.length})</h4>
+    <div class="tbl"><table><tr><th>N°</th><th>Désignation</th><th>Montant</th><th>Statut</th><th></th></tr>
+    ${invs.map(i => `<tr><td><b>${i.no}</b></td><td>${esc(i.label)}</td><td>${fmt(i.amount)}</td><td><span class="chip ${i.paid ? 'ok' : 'bad'}">${i.paid ? 'Payée' : 'Impayée'}</span></td><td>${i.paid ? '' : `<button class="btn sm ok" onclick="act('pay_invoice',${jse(i.id)});closeModal()">Encaisser</button> `}<button class="btn sm ghost" onclick="printInv(${jse(i.id)})">Imprimer</button></td></tr>`).join('') || '<tr><td colspan="5">Aucune facture</td></tr>'}</table></div>`);
 }
 
 async function uploadFile(e, prevId) {
-  const file = e.target.files[0];
-  if (!file) return;
+  const file = e.target.files[0]; if (!file) return;
   const reader = new FileReader();
   reader.onload = async () => {
     const res = await api('upload', 'POST', { data: reader.result });
@@ -1124,49 +1210,24 @@ async function uploadFile(e, prevId) {
 
 const act = (a, id) => mut(() => api('act/' + a, 'POST', { id }), 'Action effectuée');
 const addDoc = async (e, k) => { const o = fd(e); await mut(() => api('c/' + k, 'POST', o), 'Ajouté avec succès'); };
-async function addProduct(e) {
-  const o = fd(e);
-  if (uploadedImg) o.image = uploadedImg;
-  uploadedImg = '';
-  await mut(() => api('c/products', 'POST', o), 'Produit ajouté à la bibliothèque');
-}
+async function addProduct(e) { const o = fd(e); if (uploadedImg) o.image = uploadedImg; uploadedImg = ''; await mut(() => api('c/products', 'POST', o), 'Produit ajouté'); }
 const delDoc = (k, id) => confirm('Confirmer la suppression ?') && mut(() => api('c/' + k + '/' + id, 'DELETE'), 'Supprimé');
 const monthly = async () => { let n = 0; await mut(async () => { n = (await api('act/monthly', 'POST', {})).created; }); toast(n + ' facture(s) générée(s)'); };
 const newInv = e => { const o = fd(e); return mut(() => api('act/invoice', 'POST', o), 'Facture créée'); };
 const paySal = t => mut(() => api('act/pay_salary', 'POST', { teacher: t, month }), 'Salaire enregistré');
-const restock = async id => {
-  const n = +prompt('Quantité à ajouter au stock ?');
-  if (n) {
-    const p = A.products.find(x => x.id === id);
-    await mut(() => api('c/products/' + id, 'PUT', { stock: (+p.stock || 0) + n }), 'Stock mis à jour');
-  }
-};
-async function addSes(e) {
-  e.preventDefault();
-  const f = new FormData(e.target), att = {};
-  A.students.forEach(s => att[s.id] = f.has('st_' + s.id));
-  await mut(() => api('c/sessions', 'POST', { date: f.get('date'), teacher: f.get('teacher'), subject: f.get('subject'), hours: +f.get('hours'), tp: f.has('tp'), att }), 'Séance enregistrée');
-}
-async function saveSite(e) {
-  const o = fd(e);
-  if (uploadedImg) { o.hero_image = uploadedImg; uploadedImg = ''; }
-  S = await api('site', 'PUT', o);
-  document.title = S.name;
-  toast('Paramètres enregistrés');
-  renderNav('admin');
-}
+const restock = async id => { const n = +prompt('Quantité à ajouter ?'); if (n) { const p = A.products.find(x => x.id === id); await mut(() => api('c/products/' + id, 'PUT', { stock: (+p.stock || 0) + n }), 'Stock mis à jour'); } };
+async function addSes(e) { e.preventDefault(); const f = new FormData(e.target), att = {}; A.students.forEach(s => att[s.id] = f.has('st_' + s.id)); await mut(() => api('c/sessions', 'POST', { date: f.get('date'), teacher: f.get('teacher'), subject: f.get('subject'), hours: +f.get('hours'), tp: f.has('tp'), att }), 'Séance enregistrée'); }
+async function saveSite(e) { const o = fd(e); if (uploadedImg) { o.hero_image = uploadedImg; uploadedImg = ''; } S = await api('site', 'PUT', o); document.title = S.name; toast('Paramètres enregistrés'); renderNav('admin'); }
 
 function printInv(id) {
-  const i = A.invoices.find(x => x.id === id);
-  if (!i) return;
+  const i = A.invoices.find(x => x.id === id); if (!i) return;
   const w = window.open('');
   w.document.write(`<!DOCTYPE html><html><head><title>Facture ${i.no}</title><style>body{font-family:Segoe UI,sans-serif;max-width:720px;margin:40px auto;color:#0f172a}header{display:flex;justify-content:space-between;border-bottom:2px solid #0b162c;padding-bottom:16px;margin-bottom:24px}h1{margin:0;color:#0b162c}table{width:100%;border-collapse:collapse;margin:20px 0}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}th{background:#f1f5f9}.st{display:inline-block;padding:6px 14px;border-radius:99px;font-weight:700;background:${i.paid ? '#d1fae5;color:#065f46' : '#fee2e2;color:#991b1b'}}</style></head>
   <body><header><div><h1>${esc(S.name)}</h1><div>${esc(S.address)}<br>${esc(S.phone)} · ${esc(S.email)}</div></div><div style="text-align:right"><h2>Facture ${i.no}</h2><div>Date : ${i.date}</div></div></header>
   <p>Facturé à : <strong>${esc(i.client)}</strong></p>
   <table><tr><th>Désignation</th><th style="text-align:right">Montant</th></tr><tr><td>${esc(i.label)}</td><td style="text-align:right">${fmt(i.amount)}</td></tr><tr><th>Total</th><th style="text-align:right">${fmt(i.amount)}</th></tr></table>
   <p>Statut : <span class="st">${i.paid ? 'PAYÉE' : 'À PAYER'}</span></p></body></html>`);
-  w.document.close();
-  w.print();
+  w.document.close(); w.print();
 }
 
 boot();

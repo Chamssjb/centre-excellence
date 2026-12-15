@@ -1,5 +1,5 @@
 """Centre l'Excellence - Modern Web App Server (Python stdlib + SQLite, local & Vercel ready)."""
-import base64, hashlib, json, mimetypes, os, re, secrets, sqlite3, threading, time, uuid
+import base64, hashlib, hmac, json, mimetypes, os, re, secrets, sqlite3, threading, time, uuid
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -12,6 +12,7 @@ os.makedirs(UPLOADS, exist_ok=True)
 DB_PATH = '/tmp/data.db' if IS_VERCEL else os.path.join(BASE, 'data.db')
 PORT = int(os.environ.get('PORT', 8000))
 HOST = os.environ.get('HOST', '0.0.0.0')
+SECRET = os.environ.get('SESSION_SECRET', 'ce-excellence-2026-hmac-key-v2').encode()
 KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses']
 
 lock = threading.Lock()
@@ -106,6 +107,29 @@ def day_offset(days):
 
 def hash_pw(pw, salt):
     return hashlib.pbkdf2_hmac('sha256', pw.encode(), bytes.fromhex(salt), 200000).hex()
+
+
+def sign_token(payload):
+    raw = base64.urlsafe_b64encode(json.dumps(payload, separators=(',', ':')).encode()).decode().rstrip('=')
+    sig = hmac.new(SECRET, raw.encode(), hashlib.sha256).hexdigest()
+    return f'{raw}.{sig}'
+
+
+def verify_token(tok):
+    if not tok or '.' not in tok:
+        return None
+    raw, sig = tok.rsplit('.', 1)
+    expected = hmac.new(SECRET, raw.encode(), hashlib.sha256).hexdigest()
+    if not secrets.compare_digest(sig, expected):
+        return None
+    try:
+        pad = '=' * (-len(raw) % 4)
+        data = json.loads(base64.urlsafe_b64decode(raw + pad).decode())
+        if data.get('exp', 0) < time.time():
+            return None
+        return data
+    except Exception:
+        return None
 
 
 def add_user(email, name, role, teacher_id, pw):
@@ -380,6 +404,14 @@ class H(BaseHTTPRequestHandler):
         tok = next((p.split('=', 1)[1] for p in c.split('; ') if p.startswith('sid=')), None)
         if not tok:
             return None
+        # Stateless HMAC token (works reliably across Vercel serverless instances)
+        data = verify_token(tok)
+        if data:
+            r = db.execute('SELECT * FROM users WHERE email=?', (data.get('email', ''),)).fetchone()
+            if r:
+                return dict(r)
+            return data
+        # Fallback to DB session table
         r = db.execute('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.exp>?',
                        (tok, time.time())).fetchone()
         return dict(r) if r else None
@@ -470,11 +502,11 @@ class H(BaseHTTPRequestHandler):
                 self.fails[ip] = (n + 1, time.time())
                 return self.send(401, {'error': 'Email ou mot de passe incorrect'})
             self.fails.pop(ip, None)
-            tok = secrets.token_urlsafe(32)
-            db.execute('INSERT INTO sessions VALUES(?,?,?)', (tok, r['id'], time.time() + 7 * 86400))
-            db.commit()
-            return self.send(200, {'user': self.pub(dict(r))},
-                             {'Set-Cookie': 'sid=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800' % tok})
+            u_pub = self.pub(dict(r))
+            tok = sign_token({**u_pub, 'exp': time.time() + 7 * 86400})
+            sec = '; Secure' if IS_VERCEL else ''
+            return self.send(200, {'user': u_pub},
+                             {'Set-Cookie': f'sid={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{sec}'})
 
         if m == 'POST' and path == 'logout':
             c = self.headers.get('Cookie', '')
