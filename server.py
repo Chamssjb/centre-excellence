@@ -13,7 +13,7 @@ DB_PATH = '/tmp/data.db' if IS_VERCEL else os.path.join(BASE, 'data.db')
 PORT = int(os.environ.get('PORT', 8000))
 HOST = os.environ.get('HOST', '0.0.0.0')
 SECRET = os.environ.get('SESSION_SECRET', 'ce-excellence-2026-hmac-key-v2').encode()
-KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses']
+KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages']
 
 lock = threading.Lock()
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
@@ -24,7 +24,10 @@ DEFAULT_SITE = {
     'slogan': "L'accompagnement scolaire d'élite pour révéler le potentiel de chaque élève.",
     'address': 'Avenue Habib Bourguiba, Tunis',
     'phone': '+216 71 245 800',
+    'whatsapp': '21671245800',
     'email': 'contact@excellence.tn',
+    'facebook': 'https://facebook.com',
+    'instagram': 'https://instagram.com',
     'hours': 'Lun–Sam : 08h00 – 20h00',
     'map': 'Avenue Habib Bourguiba, Tunis',
     'about': "Centre l'Excellence réunit des professeurs agrégés et expérimentés, des groupes réduits (max 12 élèves), un suivi rigoureux des absences en temps réel et une bibliothèque complète de manuels et packs de révision conformes aux programmes officiels tunisiens.",
@@ -300,7 +303,22 @@ def seed_demo_data():
             ]
         })
 
+    # Demo client contact messages
+    put('messages', {
+        'id': 'msg-1', 'date': d4, 'status': 'nouveau', 'nom': 'Mme Leila Haddad',
+        'tel': '+216 98 332 104', 'email': 'leila.haddad@exemple.tn',
+        'sujet': 'Tarifs groupe Bac Maths',
+        'message': "Bonjour, est-ce qu'il reste encore des places dans le groupe de Maths Bac du samedi matin ? Merci de me rappeler."
+    })
+    put('messages', {
+        'id': 'msg-2', 'date': d5, 'status': 'nouveau', 'nom': 'Ahmed Chaabane',
+        'tel': '+216 54 710 920', 'email': '',
+        'sujet': 'Disponibilité Pack Bac',
+        'message': "Bonjour, je souhaite savoir si le Pack Révision Bac est disponible dès aujourd'hui à la bibliothèque du centre."
+    })
+
     # Demo notifications
+    notify("2 nouveaux messages clients", "Mme Leila Haddad et Ahmed Chaabane attendent une réponse.", '#/admin/msg', role='admin')
     notify("2 nouvelles inscriptions en attente", "Rania Sassi (3ème) et Oussama Ayari (Bac) attendent validation.", '#/admin/reg', role='admin')
     notify("Nouvelle commande bibliothèque", "Mehdi Gharbi — 2 articles (30.500 DT) à encaisser au centre.", '#/admin/lib', role='admin')
     notify("Factures impayées ce mois", "2 mensualités restent à encaisser (250.000 DT).", '#/admin/fin', role='admin')
@@ -567,6 +585,21 @@ class H(BaseHTTPRequestHandler):
             notify('Mot de passe réinitialisé', 'Votre mot de passe a été modifié avec succès.', '#/account', user_id=u_row['id'])
             return self.send(200, {'ok': 1})
 
+        if m == 'POST' and path == 'contact':
+            b = self.body()
+            nom = clean(b.get('nom'), 80)
+            tel = clean(b.get('tel'), 30)
+            msg = clean(b.get('message'), 1000)
+            if not nom or not tel or not msg:
+                return self.send(400, {'error': 'Nom, téléphone et message requis'})
+            rec = put('messages', {
+                'date': today(), 'status': 'nouveau', 'user': u['id'] if u else None,
+                'nom': nom, 'tel': tel, 'email': clean(b.get('email'), 120),
+                'sujet': clean(b.get('sujet'), 120) or 'Demande d’information', 'message': msg
+            })
+            notify("Nouveau message client", f"{nom} ({tel}) — {rec['sujet']}", '#/admin/msg', role='admin')
+            return self.send(200, {'ok': 1})
+
         if m == 'POST' and path == 'inscription':
             b = self.body()
             nom = clean(b.get('nom'), 80)
@@ -782,6 +815,12 @@ class H(BaseHTTPRequestHandler):
         if m == 'POST' and parts[0] == 'act' and len(parts) == 2:
             b = self.body()
             a = parts[1]
+            if a == 'mark_message':
+                msg = get('messages', b.get('id'))
+                if msg:
+                    msg['status'] = 'traité'
+                    put('messages', msg)
+                return self.send(200, {'ok': 1})
             if a == 'accept_reg':
                 r = get('registrations', b.get('id'))
                 if r and r['status'] == 'attente':

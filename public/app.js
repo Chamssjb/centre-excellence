@@ -33,6 +33,7 @@ const IC = {
   award: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="8" r="7"/><polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88"/></svg>',
   print: '<svg class="ic" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>',
   dl: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+  msg: '<svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
 };
 
 // App State
@@ -61,8 +62,9 @@ function setViewMode(m) {
 }
 applyViewMode();
 
-// ==================== MANDATORY PWA INSTALL GATE ====================
-let deferredPrompt = null;
+// ==================== BACKGROUND NOTIFICATIONS & PWA ====================
+let deferredPrompt = null, swReg = null;
+const notifiedIds = new Set(JSON.parse(localStorage.getItem('notified_ids') || '[]'));
 const isStandalone = () =>
   window.matchMedia('(display-mode: standalone)').matches ||
   window.navigator.standalone === true ||
@@ -70,7 +72,57 @@ const isStandalone = () =>
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker.register('/sw.js').then(reg => { swReg = reg; }).catch(() => {});
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (e.data && e.data.type === 'NAVIGATE' && e.data.link) {
+      location.hash = e.data.link;
+      route();
+    }
+  });
+}
+
+async function requestBgNotifs() {
+  if (!('Notification' in window)) {
+    toast('Notifications système non supportées sur ce navigateur', 'err');
+    return;
+  }
+  const perm = await Notification.requestPermission();
+  if (perm === 'granted') {
+    toast('Notifications en arrière-plan activées !');
+    showSystemNotification("Centre l'Excellence", "Les notifications en arrière-plan sont maintenant actives.", '#/');
+  } else {
+    toast('Permission refusée dans les paramètres du navigateur', 'err');
+  }
+  renderNav();
+}
+
+function showSystemNotification(title, body, link = '#/') {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const opts = { body, icon: '/img/icon-192.png', badge: '/img/icon-192.png', data: { link }, tag: title + body };
+  if (swReg && swReg.showNotification) {
+    swReg.showNotification(title, opts).catch(() => {});
+  } else {
+    try {
+      const n = new Notification(title, opts);
+      n.onclick = () => { window.focus(); if (link) { location.hash = link; route(); } n.close(); };
+    } catch {}
+  }
+}
+
+function dispatchNewBgNotifs(items) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  let changed = false;
+  for (const n of items) {
+    if (!n.read && !notifiedIds.has(n.id)) {
+      notifiedIds.add(n.id);
+      changed = true;
+      showSystemNotification(n.title, n.body, n.link || '#/');
+    }
+  }
+  if (changed) {
+    const arr = [...notifiedIds].slice(-80);
+    localStorage.setItem('notified_ids', JSON.stringify(arr));
+  }
 }
 window.addEventListener('beforeinstallprompt', e => {
   e.preventDefault();
@@ -190,6 +242,7 @@ async function refreshNotifs() {
   try {
     NOTIFS = await api('notifications');
     updateNotifBadge();
+    dispatchNewBgNotifs(NOTIFS.items || []);
   } catch {}
 }
 function updateNotifBadge() {
@@ -311,7 +364,7 @@ function renderNav(pg = currentPage().pg) {
   $('#nav').innerHTML = `
     <header class="nav">
       <div class="nav-in">
-        <a class="brand" href="#/"><span class="brand-mark">E</span><span>${esc(S.name || "Centre l'Excellence")}</span></a>
+        <a class="brand" href="#/"><img class="brand-logo" src="/img/logo.jpg" alt="Logo"><span>${esc(S.name || "Centre l'Excellence")}</span></a>
         <nav class="nav-links">
           ${link('', 'Accueil')}
           ${link('store', 'Bibliothèque')}
@@ -359,6 +412,12 @@ function renderDock() {
 
 function notifDropdown() {
   const hasRead = NOTIFS.items.some(n => n.read);
+  const bgPerm = ('Notification' in window) ? Notification.permission : 'unsupported';
+  const bgBar = bgPerm === 'granted'
+    ? `<div class="bg-notif-bar"><span style="color:var(--ok);font-weight:700">● Notifications arrière-plan actives</span></div>`
+    : bgPerm !== 'unsupported'
+      ? `<div class="bg-notif-bar"><span style="color:var(--muted)">Recevoir en arrière-plan</span><button class="btn sm brand" onclick="requestBgNotifs()">Autoriser</button></div>`
+      : '';
   const rows = NOTIFS.items.map(n => `
     <div class="notif-item ${n.read ? '' : 'unread'}" onclick="clickNotif(${jse(n.id)},${jse(n.link || '')})">
       ${n.read ? '' : '<span class="notif-dot"></span>'}
@@ -373,6 +432,7 @@ function notifDropdown() {
         ${hasRead ? `<button class="btn sm bad" onclick="deleteReadNotifs()">Effacer lues</button>` : ''}
       </div>
     </div>
+    ${bgBar}
     <div class="notif-list">${rows}</div>
   </div>`;
 }
@@ -410,7 +470,7 @@ function renderFooter(pg) {
       <div class="wrap">
         <div class="foot-grid">
           <div>
-            <div class="brand" style="color:#fff;margin-bottom:12px"><span class="brand-mark">E</span><span>${esc(S.name)}</span></div>
+            <div class="brand" style="color:#fff;margin-bottom:12px"><img class="brand-logo" src="/img/logo.jpg" alt="Logo"><span>${esc(S.name)}</span></div>
             <p style="font-size:14px;max-width:360px">${esc(S.about)}</p>
           </div>
           <div>
@@ -460,16 +520,45 @@ function openQuickInscription(matiere = '') {
     </form>`);
 }
 
+function contactChannelsHtml() {
+  const wa = (S.whatsapp || S.phone || '').replace(/[^0-9]/g, '');
+  return `<div class="contact-channels">
+    ${wa ? `<a class="btn sm wa" target="_blank" rel="noopener" href="https://wa.me/${wa}?text=${encodeURIComponent("Bonjour Centre l'Excellence, j'aimerais avoir des informations.")}">${IC.msg} WhatsApp</a>` : ''}
+    <a class="btn sm brand" href="tel:${esc(S.phone)}">${IC.call} Appeler</a>
+    <a class="btn sm ghost" href="mailto:${esc(S.email)}">${IC.mail} Email</a>
+    <a class="btn sm ghost" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(S.map || '')}">${IC.pin} Itinéraire</a>
+  </div>`;
+}
+
+function contactFormHtml(isModal = false) {
+  return `<form class="form-grid" onsubmit="sendContact(event, ${isModal ? 'true' : 'false'})">
+    <div class="field"><label>Votre nom *</label><input name="nom" required value="${esc(U?.name || '')}" placeholder="Nom complet"></div>
+    <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
+    <div class="field"><label>Email (optionnel)</label><input type="email" name="email" value="${esc(U?.email || '')}" placeholder="vous@exemple.com"></div>
+    <div class="field"><label>Sujet</label><input name="sujet" placeholder="Tarifs, horaires, bibliothèque..."></div>
+    <div class="field full"><label>Votre message *</label><textarea name="message" required placeholder="Écrivez votre question ici..."></textarea></div>
+    <div class="field full"><button class="btn brand lg" style="width:100%">Envoyer le message ${IC.arrow}</button></div>
+  </form>`;
+}
+
+async function sendContact(e, isModal = false) {
+  const f = e.target;
+  await api('contact', 'POST', fd(e));
+  f.reset();
+  if (isModal) closeModal();
+  await refreshNotifs();
+  toast('Message envoyé ! Notre équipe vous répondra très vite.');
+}
+
 function openQuickContact() {
-  openFloatWindow("Localisation & Coordonnées", `
-    <div class="info-list" style="margin-top:0">
+  openFloatWindow("Contacter Centre l'Excellence", `
+    ${contactChannelsHtml()}
+    <div class="info-list" style="margin:0 0 18px">
       <div class="info-item"><div class="info-ic">${IC.pin}</div><div><strong>Adresse</strong><br>${esc(S.address)}</div></div>
-      <div class="info-item"><div class="info-ic">${IC.call}</div><div><strong>Téléphone</strong><br><a href="tel:${esc(S.phone)}">${esc(S.phone)}</a></div></div>
-      <div class="info-item"><div class="info-ic">${IC.mail}</div><div><strong>Email</strong><br><a href="mailto:${esc(S.email)}">${esc(S.email)}</a></div></div>
       <div class="info-item"><div class="info-ic">${IC.clock}</div><div><strong>Horaires</strong><br>${esc(S.hours)}</div></div>
     </div>
-    <iframe class="map" style="min-height:240px;margin-bottom:14px" loading="lazy" src="https://www.google.com/maps?q=${encodeURIComponent(S.map || '')}&output=embed"></iframe>
-    <a class="btn brand" style="width:100%" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(S.map || '')}">${IC.pin} Itinéraire Google Maps</a>`, 'sm');
+    <h4 style="margin-bottom:10px;color:var(--navy)">Envoyer un message direct</h4>
+    ${contactFormHtml(true)}`, 'sm');
 }
 
 function openLoginFloat() {
@@ -817,23 +906,26 @@ async function sendReg(e, isModal = false) {
 function locationSection() {
   return `
     <div class="sec-head">
-      <div><div class="eyebrow">Nous trouver</div><h2>Localisation & Coordonnées</h2>
-      <p class="sec-sub">Notre accueil et notre bibliothèque sont ouverts à tous, sans rendez-vous.</p></div>
+      <div><div class="eyebrow">Contact & Localisation</div><h2>Contactez-nous ou visitez le centre</h2>
+      <p class="sec-sub">Une question sur les cours, les horaires ou la bibliothèque ? Écrivez-nous directement ou appelez-nous.</p></div>
     </div>
-    <div class="loc-grid">
+    <div class="loc-grid" style="margin-bottom:24px">
       <div class="card">
-        <h3 style="font-size:22px;color:var(--navy)">${esc(S.name)}</h3>
-        <p style="color:var(--muted);font-size:14px;margin-top:6px">${esc(S.about)}</p>
+        <h3 style="font-size:21px;color:var(--navy);margin-bottom:10px">${esc(S.name)}</h3>
+        ${contactChannelsHtml()}
         <div class="info-list">
           <div class="info-item"><div class="info-ic">${IC.pin}</div><div><strong>Adresse</strong><br>${esc(S.address)}</div></div>
           <div class="info-item"><div class="info-ic">${IC.call}</div><div><strong>Téléphone</strong><br><a href="tel:${esc(S.phone)}">${esc(S.phone)}</a></div></div>
           <div class="info-item"><div class="info-ic">${IC.mail}</div><div><strong>Email</strong><br><a href="mailto:${esc(S.email)}">${esc(S.email)}</a></div></div>
           <div class="info-item"><div class="info-ic">${IC.clock}</div><div><strong>Horaires</strong><br>${esc(S.hours)}</div></div>
         </div>
-        <a class="btn brand" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(S.map || '')}">${IC.pin} Ouvrir dans Google Maps</a>
       </div>
-      <iframe class="map" loading="lazy" src="https://www.google.com/maps?q=${encodeURIComponent(S.map || '')}&output=embed"></iframe>
-    </div>`;
+      <div class="card">
+        <h3 style="font-size:20px;color:var(--navy);margin-bottom:14px">Envoyer un message au centre</h3>
+        ${contactFormHtml(false)}
+      </div>
+    </div>
+    <iframe class="map" style="min-height:320px" loading="lazy" src="https://www.google.com/maps?q=${encodeURIComponent(S.map || '')}&output=embed"></iframe>`;
 }
 
 /* ==================== AUTH & RESET PASSWORD ==================== */
@@ -983,9 +1075,9 @@ const nameOf = (arr, id) => (arr.find(a => a.id === id) || {}).nom || '—';
 
 async function loadAll() {
   const d = await api('admin/all');
-  ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses'].forEach(k => { A[k] = d[k] || []; });
+  ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages'].forEach(k => { A[k] = d[k] || []; });
   P = A.products;
-  if (d.notifications) { NOTIFS = d.notifications; updateNotifBadge(); }
+  if (d.notifications) { NOTIFS = d.notifications; updateNotifBadge(); dispatchNewBgNotifs(NOTIFS.items || []); }
 }
 async function adminPage() { await loadAll(); await renderAdmin(); }
 async function mut(fn, msg) { await fn(); await loadAll(); await renderAdmin(); renderNav(); if (msg) toast(msg); }
@@ -993,8 +1085,10 @@ async function mut(fn, msg) { await fn(); await loadAll(); await renderAdmin(); 
 async function renderAdmin() {
   const pReg = A.registrations.filter(r => r.status === 'attente').length;
   const pOrd = A.orders.filter(o => o.status === 'attente').length;
+  const pMsg = A.messages.filter(m => m.status === 'nouveau').length;
   const items = [
     ['dash', IC.dash, 'Tableau de bord', 0],
+    ['msg', IC.msg, 'Messages clients', pMsg],
     ['reg', IC.file, 'Inscriptions', pReg],
     ['stu', IC.users, 'Élèves', 0],
     ['tea', IC.award, 'Professeurs', 0],
@@ -1043,6 +1137,27 @@ const AV = {
           ${[...A.orders].reverse().slice(0, 5).map(o => `<tr><td><b>${esc(o.client)}</b><br><small style="color:var(--muted)">${o.date}</small></td><td>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</td><td>${badge(o.status)}</td></tr>`).join('') || '<tr><td colspan="3">Aucune</td></tr>'}</table></div>
         </div>
       </div>`;
+  },
+  msg() {
+    return `<div class="main-head"><h2>Messages & Contacts clients</h2></div>
+      <div class="card"><div class="tbl"><table>
+        <tr><th>Date</th><th>Client</th><th>Sujet & Message</th><th>Statut</th><th>Actions</th></tr>
+        ${[...A.messages].reverse().map(m => {
+          const wa = (m.tel || '').replace(/[^0-9]/g, '');
+          return `<tr>
+            <td>${m.date}</td>
+            <td><b>${esc(m.nom)}</b><br><small style="color:var(--muted)">${esc(m.tel)}${m.email ? ' · ' + esc(m.email) : ''}</small></td>
+            <td><b>${esc(m.sujet || 'Message')}</b><br><span style="color:var(--muted)">${esc(m.message)}</span></td>
+            <td><span class="chip ${m.status === 'traité' ? 'ok' : 'gold'}">${esc(m.status)}</span></td>
+            <td style="white-space:nowrap">
+              ${wa ? `<a class="btn sm wa" target="_blank" rel="noopener" href="https://wa.me/${wa}">WhatsApp</a> ` : ''}
+              <a class="btn sm ghost" href="tel:${esc(m.tel)}">Appeler</a>
+              ${m.status !== 'traité' ? ` <button class="btn sm ok" onclick="act('mark_message',${jse(m.id)})">Traité</button>` : ''}
+              <button class="btn sm bad" onclick="delDoc('messages',${jse(m.id)})">${IC.x}</button>
+            </td>
+          </tr>`;
+        }).join('') || '<tr><td colspan="5" style="color:var(--muted)">Aucun message client</td></tr>'}
+      </table></div></div>`;
   },
   reg() {
     return `<div class="main-head"><h2>Demandes d'inscription</h2></div>
@@ -1212,7 +1327,7 @@ const AV = {
     return `<div class="main-head"><h2>Paramètres</h2></div>
       <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Informations publiques</h3>
         <form class="form-grid" onsubmit="saveSite(event)">
-          ${[['name', 'Nom'], ['slogan', 'Slogan'], ['address', 'Adresse'], ['map', 'Google Maps'], ['phone', 'Téléphone'], ['email', 'Email'], ['hours', 'Horaires']].map(([k, l]) => `<div class="field"><label>${l}</label><input name="${k}" value="${esc(S[k])}"></div>`).join('')}
+          ${[['name', 'Nom'], ['slogan', 'Slogan'], ['address', 'Adresse'], ['map', 'Google Maps'], ['phone', 'Téléphone'], ['whatsapp', 'WhatsApp (ex: 21671245800)'], ['email', 'Email'], ['hours', 'Horaires']].map(([k, l]) => `<div class="field"><label>${l}</label><input name="${k}" value="${esc(S[k] || '')}"></div>`).join('')}
           <div class="field"><label>Photo Hero</label><input type="file" accept="image/*" onchange="uploadFile(event,'hero-prev')"></div>
           <div class="field full"><label>À propos</label><textarea name="about">${esc(S.about)}</textarea></div>
           <div class="field full" style="flex-direction:row;align-items:center;gap:14px"><button class="btn brand">Enregistrer</button><img id="hero-prev" class="thumb" src="${esc(S.hero_image || '/img/hero.jpg')}"></div>
@@ -1295,7 +1410,7 @@ function printInv(id) {
   const i = A.invoices.find(x => x.id === id); if (!i) return;
   const w = window.open('');
   w.document.write(`<!DOCTYPE html><html><head><title>Facture ${i.no}</title><style>body{font-family:Segoe UI,sans-serif;max-width:720px;margin:40px auto;color:#0f172a}header{display:flex;justify-content:space-between;border-bottom:2px solid #0b162c;padding-bottom:16px;margin-bottom:24px}h1{margin:0;color:#0b162c}table{width:100%;border-collapse:collapse;margin:20px 0}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}th{background:#f1f5f9}.st{display:inline-block;padding:6px 14px;border-radius:99px;font-weight:700;background:${i.paid ? '#d1fae5;color:#065f46' : '#fee2e2;color:#991b1b'}}</style></head>
-  <body><header><div><h1>${esc(S.name)}</h1><div>${esc(S.address)}<br>${esc(S.phone)} · ${esc(S.email)}</div></div><div style="text-align:right"><h2>Facture ${i.no}</h2><div>Date : ${i.date}</div></div></header>
+  <body><header><div style="display:flex;align-items:center;gap:14px"><img src="/img/logo.jpg" style="width:54px;height:54px;border-radius:12px;object-fit:cover"><div><h1>${esc(S.name)}</h1><div>${esc(S.address)}<br>${esc(S.phone)} · ${esc(S.email)}</div></div></div><div style="text-align:right"><h2>Facture ${i.no}</h2><div>Date : ${i.date}</div></div></header>
   <p>Facturé à : <strong>${esc(i.client)}</strong></p>
   <table><tr><th>Désignation</th><th style="text-align:right">Montant</th></tr><tr><td>${esc(i.label)}</td><td style="text-align:right">${fmt(i.amount)}</td></tr><tr><th>Total</th><th style="text-align:right">${fmt(i.amount)}</th></tr></table>
   <p>Statut : <span class="st">${i.paid ? 'PAYÉE' : 'À PAYER'}</span></p></body></html>`);
