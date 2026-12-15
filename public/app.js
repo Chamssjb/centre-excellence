@@ -358,19 +358,50 @@ function renderDock() {
 }
 
 function notifDropdown() {
+  const hasRead = NOTIFS.items.some(n => n.read);
   const rows = NOTIFS.items.map(n => `
     <div class="notif-item ${n.read ? '' : 'unread'}" onclick="clickNotif(${jse(n.id)},${jse(n.link || '')})">
       ${n.read ? '' : '<span class="notif-dot"></span>'}
-      <div><h5>${esc(n.title)}</h5><p>${esc(n.body)}</p><time>${esc(n.created_at)}</time></div>
+      <div style="flex:1;min-width:0"><h5>${esc(n.title)}</h5><p>${esc(n.body)}</p><time>${esc(n.created_at)}</time></div>
+      <button class="icon-btn" style="width:26px;height:26px;border-radius:7px;flex-shrink:0" title="Supprimer" onclick="event.stopPropagation();deleteNotif(${jse(n.id)})">${IC.x}</button>
     </div>`).join('') || '<div style="padding:28px;text-align:center;color:var(--muted);font-size:13.5px">Aucune notification</div>';
-  return `<div class="notif-pop">
-    <div class="notif-head"><strong>Notifications</strong>${NOTIFS.unread ? `<button class="btn sm ghost" onclick="markAllRead()">Tout lire</button>` : ''}</div>
+  return `<div class="notif-pop" onclick="event.stopPropagation()">
+    <div class="notif-head">
+      <strong>Notifications</strong>
+      <div style="display:flex;gap:6px">
+        ${NOTIFS.unread ? `<button class="btn sm ghost" onclick="markAllRead()">Tout lire</button>` : ''}
+        ${hasRead ? `<button class="btn sm bad" onclick="deleteReadNotifs()">Effacer lues</button>` : ''}
+      </div>
+    </div>
     <div class="notif-list">${rows}</div>
   </div>`;
 }
 async function toggleNotifs(e) { e.stopPropagation(); notifOpen = !notifOpen; if (notifOpen) await refreshNotifs(); renderNav(); }
-async function clickNotif(id, link) { await api('notifications/read', 'POST', { id }); notifOpen = false; await refreshNotifs(); renderNav(); if (link) location.hash = link; }
-async function markAllRead() { await api('notifications/read', 'POST', { all: true }); await refreshNotifs(); renderNav(); }
+async function clickNotif(id, link) {
+  const d = await api('notifications/read', 'POST', { id });
+  if (d.items) NOTIFS = { items: d.items, unread: d.unread };
+  notifOpen = false;
+  renderNav();
+  if (link) { location.hash = link; route(); }
+}
+async function markAllRead() {
+  const d = await api('notifications/read', 'POST', { all: true });
+  if (d.items) NOTIFS = { items: d.items, unread: d.unread };
+  renderNav();
+  toast('Toutes les notifications marquées comme lues');
+}
+async function deleteNotif(id) {
+  const d = await api('notifications/delete', 'POST', { id });
+  if (d.items) NOTIFS = { items: d.items, unread: d.unread };
+  renderNav();
+  toast('Notification supprimée');
+}
+async function deleteReadNotifs() {
+  const d = await api('notifications/delete', 'POST', { read_only: true });
+  if (d.items) NOTIFS = { items: d.items, unread: d.unread };
+  renderNav();
+  toast('Notifications lues supprimées');
+}
 
 function renderFooter(pg) {
   if (pg === 'admin') { $('#foot').innerHTML = ''; return; }
@@ -806,35 +837,45 @@ function locationSection() {
 }
 
 /* ==================== AUTH & RESET PASSWORD ==================== */
+function switchAuthMode(m, inModal) {
+  authMode = m;
+  if (m === 'reset' || m === 'in') resetState = { step: 1, email: '', demoCode: '' };
+  if (inModal) {
+    const title = m === 'reset' ? 'Réinitialiser le mot de passe' : m === 'up' ? 'Créer un compte' : "Connexion — Centre l'Excellence";
+    openFloatWindow(title, loginInnerHtml(true), 'sm');
+  } else {
+    route();
+  }
+}
 function loginInnerHtml(inModal = false) {
-  const redraw = inModal ? 'openFloatWindow("Connexion — Centre l\'Excellence", loginInnerHtml(true), "sm")' : 'route()';
+  const mFlag = inModal ? 'true' : 'false';
   if (authMode === 'reset') {
     return `
       <h3 style="margin-bottom:6px">Réinitialiser le mot de passe</h3>
       <p style="color:var(--muted);font-size:13.5px;margin:0 0 18px">${resetState.step === 1 ? 'Entrez votre email pour recevoir un code à 6 chiffres.' : 'Entrez le code reçu et votre nouveau mot de passe.'}</p>
       ${resetState.step === 1 ? `
-        <form onsubmit="reqReset(event,${inModal})" class="form-grid" style="grid-template-columns:1fr">
+        <form onsubmit="reqReset(event,${mFlag})" class="form-grid" style="grid-template-columns:1fr">
           <div class="field"><label>Email du compte</label><input type="email" name="email" required value="${esc(resetState.email)}" placeholder="vous@exemple.com"></div>
           <button class="btn brand lg">Envoyer le code</button>
         </form>` : `
         <div class="demo-box">Code de vérification généré (15 min) :<br><b class="code">${esc(resetState.demoCode)}</b></div>
-        <form onsubmit="confirmReset(event,${inModal})" class="form-grid" style="grid-template-columns:1fr">
+        <form onsubmit="confirmReset(event,${mFlag})" class="form-grid" style="grid-template-columns:1fr">
           <div class="field"><label>Code à 6 chiffres</label><input name="code" required maxlength="6" placeholder="000000"></div>
           <div class="field"><label>Nouveau mot de passe (6+)</label><input type="password" name="password" required minlength="6"></div>
           <button class="btn ok lg">Confirmer</button>
         </form>`}
-      <div style="margin-top:16px;text-align:center"><a href="#" onclick="authMode='in';resetState={step:1,email:'',demoCode:''};${redraw};return false" style="font-size:13.5px;font-weight:600">← Retour à la connexion</a></div>`;
+      <div style="margin-top:16px;text-align:center"><a href="#" onclick="switchAuthMode('in',${mFlag});return false" style="font-size:13.5px;font-weight:600">← Retour à la connexion</a></div>`;
   }
   return `
     <div class="seg">
-      <button class="${authMode === 'in' ? 'on' : ''}" onclick="authMode='in';${redraw}">Connexion</button>
-      <button class="${authMode === 'up' ? 'on' : ''}" onclick="authMode='up';${redraw}">Créer un compte</button>
+      <button type="button" class="${authMode === 'in' ? 'on' : ''}" onclick="switchAuthMode('in',${mFlag})">Connexion</button>
+      <button type="button" class="${authMode === 'up' ? 'on' : ''}" onclick="switchAuthMode('up',${mFlag})">Créer un compte</button>
     </div>
     <form class="form-grid" style="grid-template-columns:1fr" onsubmit="${authMode === 'in' ? 'doLogin' : 'doSignup'}(event)">
       ${authMode === 'up' ? '<div class="field"><label>Nom complet</label><input name="name" required></div>' : ''}
       <div class="field"><label>Email</label><input type="email" name="email" required placeholder="email@excellence.tn"></div>
       <div class="field"><label>Mot de passe</label><input type="password" name="password" required minlength="6" placeholder="••••••••"></div>
-      ${authMode === 'in' ? `<div style="text-align:right;margin-top:-6px"><a href="#" onclick="authMode='reset';resetState={step:1,email:'',demoCode:''};${redraw};return false" style="font-size:13px;font-weight:600">Mot de passe oublié ?</a></div>` : ''}
+      ${authMode === 'in' ? `<div style="text-align:right;margin-top:-6px"><a href="#" onclick="switchAuthMode('reset',${mFlag});return false" style="font-size:13px;font-weight:600">Mot de passe oublié ?</a></div>` : ''}
       <button class="btn brand lg">${authMode === 'in' ? 'Se connecter' : 'Créer mon compte'}</button>
     </form>
     ${authMode === 'in' ? `
@@ -941,13 +982,13 @@ function badge(s) {
 const nameOf = (arr, id) => (arr.find(a => a.id === id) || {}).nom || '—';
 
 async function loadAll() {
-  const k = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses'];
-  const r = await Promise.all(k.map(x => api('c/' + x)));
-  k.forEach((x, i) => A[x] = r[i]);
+  const d = await api('admin/all');
+  ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses'].forEach(k => { A[k] = d[k] || []; });
   P = A.products;
+  if (d.notifications) { NOTIFS = d.notifications; updateNotifBadge(); }
 }
 async function adminPage() { await loadAll(); await renderAdmin(); }
-async function mut(fn, msg) { await fn(); await loadAll(); await refreshNotifs(); await renderAdmin(); if (msg) toast(msg); }
+async function mut(fn, msg) { await fn(); await loadAll(); await renderAdmin(); renderNav(); if (msg) toast(msg); }
 
 async function renderAdmin() {
   const pReg = A.registrations.filter(r => r.status === 'attente').length;
@@ -1211,11 +1252,42 @@ async function uploadFile(e, prevId) {
 const act = (a, id) => mut(() => api('act/' + a, 'POST', { id }), 'Action effectuée');
 const addDoc = async (e, k) => { const o = fd(e); await mut(() => api('c/' + k, 'POST', o), 'Ajouté avec succès'); };
 async function addProduct(e) { const o = fd(e); if (uploadedImg) o.image = uploadedImg; uploadedImg = ''; await mut(() => api('c/products', 'POST', o), 'Produit ajouté'); }
-const delDoc = (k, id) => confirm('Confirmer la suppression ?') && mut(() => api('c/' + k + '/' + id, 'DELETE'), 'Supprimé');
+function delDoc(k, id) {
+  openFloatWindow('Confirmer la suppression', `
+    <p style="margin:0 0 20px;color:var(--muted)">Voulez-vous vraiment supprimer cet élément ? Cette action est irréversible.</p>
+    <div style="display:flex;gap:10px;justify-content:flex-end">
+      <button class="btn ghost" onclick="closeModal()">Annuler</button>
+      <button class="btn bad" onclick="confirmDelete(${jse(k)},${jse(id)})">Supprimer</button>
+    </div>`, 'sm');
+}
+async function confirmDelete(k, id) {
+  closeModal();
+  await mut(() => api('c/' + k + '/' + id, 'DELETE'), 'Élément supprimé');
+}
 const monthly = async () => { let n = 0; await mut(async () => { n = (await api('act/monthly', 'POST', {})).created; }); toast(n + ' facture(s) générée(s)'); };
 const newInv = e => { const o = fd(e); return mut(() => api('act/invoice', 'POST', o), 'Facture créée'); };
 const paySal = t => mut(() => api('act/pay_salary', 'POST', { teacher: t, month }), 'Salaire enregistré');
-const restock = async id => { const n = +prompt('Quantité à ajouter ?'); if (n) { const p = A.products.find(x => x.id === id); await mut(() => api('c/products/' + id, 'PUT', { stock: (+p.stock || 0) + n }), 'Stock mis à jour'); } };
+function restock(id) {
+  const p = A.products.find(x => x.id === id);
+  if (!p) return;
+  openFloatWindow('Ajouter du stock', `
+    <p style="margin:0 0 14px"><strong>${esc(p.title)}</strong><br><small style="color:var(--muted)">Stock actuel : ${p.stock}</small></p>
+    <form onsubmit="submitRestock(event,${jse(id)})" class="form-grid" style="grid-template-columns:1fr">
+      <div class="field"><label>Quantité à ajouter</label><input type="number" name="qty" min="1" value="10" required></div>
+      <div style="display:flex;gap:10px;justify-content:flex-end">
+        <button type="button" class="btn ghost" onclick="closeModal()">Annuler</button>
+        <button class="btn brand">Mettre à jour</button>
+      </div>
+    </form>`, 'sm');
+}
+async function submitRestock(e, id) {
+  const o = fd(e);
+  const p = A.products.find(x => x.id === id);
+  closeModal();
+  if (p && +o.qty > 0) {
+    await mut(() => api('c/products/' + id, 'PUT', { stock: (+p.stock || 0) + (+o.qty) }), 'Stock mis à jour');
+  }
+}
 async function addSes(e) { e.preventDefault(); const f = new FormData(e.target), att = {}; A.students.forEach(s => att[s.id] = f.has('st_' + s.id)); await mut(() => api('c/sessions', 'POST', { date: f.get('date'), teacher: f.get('teacher'), subject: f.get('subject'), hours: +f.get('hours'), tp: f.has('tp'), att }), 'Séance enregistrée'); }
 async function saveSite(e) { const o = fd(e); if (uploadedImg) { o.hero_image = uploadedImg; uploadedImg = ''; } S = await api('site', 'PUT', o); document.title = S.name; toast('Paramètres enregistrés'); renderNav('admin'); }
 

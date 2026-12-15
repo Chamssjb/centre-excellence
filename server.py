@@ -213,15 +213,15 @@ def seed_demo_data():
     else:
         client_uid = db.execute("SELECT id FROM users WHERE email='parent@excellence.tn'").fetchone()['id']
 
-    # Demo teachers + accounts
+    # Demo teachers + accounts (deterministic IDs so Vercel instances stay consistent)
     t_defs = [
-        ('Prof. Karim Belhaj', 'Mathématiques', '+216 98 412 300', 45.0, 'karim@excellence.tn'),
-        ('Prof. Amira Jaziri', 'Physique-Chimie', '+216 55 219 840', 42.0, 'amira@excellence.tn'),
-        ('Prof. Sami Dridi', 'Français & Anglais', '+216 22 604 115', 38.0, 'sami@excellence.tn'),
+        ('tea-1', 'Prof. Karim Belhaj', 'Mathématiques', '+216 98 412 300', 45.0, 'karim@excellence.tn'),
+        ('tea-2', 'Prof. Amira Jaziri', 'Physique-Chimie', '+216 55 219 840', 42.0, 'amira@excellence.tn'),
+        ('tea-3', 'Prof. Sami Dridi', 'Français & Anglais', '+216 22 604 115', 38.0, 'sami@excellence.tn'),
     ]
     teachers = []
-    for nom, mat, tel, rate, email in t_defs:
-        t = put('teachers', {'nom': nom, 'matiere': mat, 'tel': tel, 'rate': rate, 'email': email})
+    for tid, nom, mat, tel, rate, email in t_defs:
+        t = put('teachers', {'id': tid, 'nom': nom, 'matiere': mat, 'tel': tel, 'rate': rate, 'email': email})
         teachers.append(t)
         if not db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
             tuid = add_user(email, nom, 'prof', t['id'], 'prof123')
@@ -229,18 +229,18 @@ def seed_demo_data():
                    "Retrouvez ici vos séances, le suivi des présences et votre relevé mensuel.",
                    '#/prof', user_id=tuid)
 
-    # Demo students
+    # Demo students (deterministic IDs)
     s_defs = [
-        ('Youssef Ben Ali', 'Bac Maths', '+216 98 111 201', 140.0),
-        ('Nour Trabelsi', '3ème Sciences', '+216 55 320 412', 120.0),
-        ('Mehdi Gharbi', 'Bac Sciences', '+216 22 874 510', 140.0),
-        ('Sarra Mansouri', '9ème Année', '+216 97 540 219', 100.0),
-        ('Aziz Khelifi', '2ème Sciences', '+216 50 612 330', 110.0),
-        ('Ines Bouazizi', 'Bac Maths', '+216 29 445 780', 140.0),
+        ('stu-1', 'Youssef Ben Ali', 'Bac Maths', '+216 98 111 201', 140.0),
+        ('stu-2', 'Nour Trabelsi', '3ème Sciences', '+216 55 320 412', 120.0),
+        ('stu-3', 'Mehdi Gharbi', 'Bac Sciences', '+216 22 874 510', 140.0),
+        ('stu-4', 'Sarra Mansouri', '9ème Année', '+216 97 540 219', 100.0),
+        ('stu-5', 'Aziz Khelifi', '2ème Sciences', '+216 50 612 330', 110.0),
+        ('stu-6', 'Ines Bouazizi', 'Bac Maths', '+216 29 445 780', 140.0),
     ]
-    students = [put('students', {'nom': n, 'niveau': lv, 'tel': tel, 'fee': fee}) for n, lv, tel, fee in s_defs]
+    students = [put('students', {'id': sid, 'nom': n, 'niveau': lv, 'tel': tel, 'fee': fee}) for sid, n, lv, tel, fee in s_defs]
 
-    # Demo sessions in current month (keep dates inside current month)
+    # Demo sessions in current month
     d1 = mth + '-02'
     d2 = mth + '-05'
     d3 = mth + '-07'
@@ -249,11 +249,11 @@ def seed_demo_data():
     s0, s1, s2, s3, s4, s5 = [s['id'] for s in students]
     t0, t1, t2 = [t['id'] for t in teachers]
 
-    put('sessions', {'date': d1, 'teacher': t0, 'subject': 'Maths Bac — Analyse', 'hours': 2.0, 'tp': True, 'att': {s0: True, s2: True, s5: True}})
-    put('sessions', {'date': d2, 'teacher': t1, 'subject': 'Physique — Électricité', 'hours': 2.0, 'tp': True, 'att': {s0: True, s1: False, s2: True, s4: True}})
-    put('sessions', {'date': d3, 'teacher': t0, 'subject': 'Maths Bac — Probabilités', 'hours': 2.0, 'tp': True, 'att': {s0: True, s2: False, s5: True}})
-    put('sessions', {'date': d4, 'teacher': t2, 'subject': 'Français — Méthodologie Essai', 'hours': 1.5, 'tp': True, 'att': {s1: True, s3: True, s4: True}})
-    put('sessions', {'date': d5, 'teacher': t1, 'subject': 'Chimie — Cinétique', 'hours': 1.5, 'tp': True, 'att': {s0: True, s1: True, s2: True, s5: False}})
+    put('sessions', {'id': 'ses-1', 'date': d1, 'teacher': t0, 'subject': 'Maths Bac — Analyse', 'hours': 2.0, 'tp': True, 'att': {s0: True, s2: True, s5: True}})
+    put('sessions', {'id': 'ses-2', 'date': d2, 'teacher': t1, 'subject': 'Physique — Électricité', 'hours': 2.0, 'tp': True, 'att': {s0: True, s1: False, s2: True, s4: True}})
+    put('sessions', {'id': 'ses-3', 'date': d3, 'teacher': t0, 'subject': 'Maths Bac — Probabilités', 'hours': 2.0, 'tp': True, 'att': {s0: True, s2: False, s5: True}})
+    put('sessions', {'id': 'ses-4', 'date': d4, 'teacher': t2, 'subject': 'Français — Méthodologie Essai', 'hours': 1.5, 'tp': True, 'att': {s1: True, s3: True, s4: True}})
+    put('sessions', {'id': 'ses-5', 'date': d5, 'teacher': t1, 'subject': 'Chimie — Cinétique', 'hours': 1.5, 'tp': True, 'att': {s0: True, s1: True, s2: True, s5: False}})
 
     # Demo invoices & payments
     make_invoice(students[0]['nom'], f'Mensualité {mth}', 140.0, True, student_id=s0, inv_date=d1)
@@ -264,35 +264,35 @@ def seed_demo_data():
     make_invoice(students[5]['nom'], f'Mensualité {mth}', 140.0, True, student_id=s5, inv_date=d4)
 
     # Demo expenses (including partial salary for Prof. Karim)
-    put('expenses', {'date': d1, 'label': f'Loyer du centre ({mth})', 'amount': 450.0})
-    put('expenses', {'date': d3, 'label': 'Facture STEG & Fibre Optique', 'amount': 95.5})
-    put('expenses', {'date': d4, 'label': f'Avance salaire Prof. Karim Belhaj {mth}', 'amount': 90.0, 'teacher': t0, 'month': mth})
+    put('expenses', {'id': 'exp-1', 'date': d1, 'label': f'Loyer du centre ({mth})', 'amount': 450.0})
+    put('expenses', {'id': 'exp-2', 'date': d3, 'label': 'Facture STEG & Fibre Optique', 'amount': 95.5})
+    put('expenses', {'id': 'exp-3', 'date': d4, 'label': f'Avance salaire Prof. Karim Belhaj {mth}', 'amount': 90.0, 'teacher': t0, 'month': mth})
 
-    # Demo pending registrations
+    # Demo pending registrations (deterministic IDs)
     put('registrations', {
-        'date': d4, 'status': 'attente', 'user': client_uid,
+        'id': 'reg-1', 'date': d4, 'status': 'attente', 'user': client_uid,
         'nom': 'Sassi', 'prenom': 'Rania', 'naissance': '2009-04-18', 'niveau': '3ème',
         'matieres': 'Mathématiques, Physique-Chimie', 'parent': 'Sonia Ben Ali', 'tel': '+216 98 111 201',
         'email': 'parent@excellence.tn', 'notes': 'Disponible mercredi après-midi et samedi matin.'
     })
     put('registrations', {
-        'date': d5, 'status': 'attente', 'user': None,
+        'id': 'reg-2', 'date': d5, 'status': 'attente', 'user': None,
         'nom': 'Ayari', 'prenom': 'Oussama', 'naissance': '2008-11-05', 'niveau': 'Bac',
         'matieres': 'Pack Bac (Maths, Physique)', 'parent': 'M. Ridha Ayari', 'tel': '+216 52 908 114',
         'email': '', 'notes': 'Souhaite intégrer le groupe Bac Maths.'
     })
 
-    # Demo library orders (1 paid with linked invoice, 1 pending)
+    # Demo library orders
     prods = lst('products')
     if len(prods) >= 3:
         inv_ord = make_invoice('Sonia Ben Ali', f"Bibliothèque : {prods[2]['title']} x1", prods[2]['price'], True, inv_date=d3)
         put('orders', {
-            'date': d3, 'status': 'payée', 'client': 'Sonia Ben Ali', 'tel': '+216 98 111 201',
+            'id': 'ord-1', 'date': d3, 'status': 'payée', 'client': 'Sonia Ben Ali', 'tel': '+216 98 111 201',
             'user': client_uid, 'total': prods[2]['price'], 'invoice_id': inv_ord['id'], 'invoice_no': inv_ord['no'],
             'items': [{'pid': prods[2]['id'], 'title': prods[2]['title'], 'qty': 1, 'price': prods[2]['price'], 'image': prods[2].get('image', '')}]
         })
         put('orders', {
-            'date': d5, 'status': 'attente', 'client': 'Mehdi Gharbi', 'tel': '+216 22 874 510',
+            'id': 'ord-2', 'date': d5, 'status': 'attente', 'client': 'Mehdi Gharbi', 'tel': '+216 22 874 510',
             'user': None, 'total': prods[0]['price'] + prods[1]['price'],
             'items': [
                 {'pid': prods[0]['id'], 'title': prods[0]['title'], 'qty': 1, 'price': prods[0]['price'], 'image': prods[0].get('image', '')},
@@ -626,7 +626,28 @@ class H(BaseHTTPRequestHandler):
             elif b.get('id'):
                 db.execute('UPDATE notifications SET read=1 WHERE id=? AND (user_id=? OR role=?)', (b['id'], u['id'], u['role']))
             db.commit()
-            return self.send(200, {'ok': 1})
+            rows = db.execute(
+                'SELECT * FROM notifications WHERE user_id=? OR role=? ORDER BY created_at DESC, rowid DESC LIMIT 40',
+                (u['id'], u['role'])
+            ).fetchall()
+            items = [dict(r) for r in rows]
+            return self.send(200, {'ok': 1, 'items': items, 'unread': sum(1 for x in items if not x['read'])})
+
+        if m == 'POST' and path == 'notifications/delete':
+            b = self.body()
+            if b.get('all'):
+                db.execute('DELETE FROM notifications WHERE user_id=? OR role=?', (u['id'], u['role']))
+            elif b.get('read_only'):
+                db.execute('DELETE FROM notifications WHERE read=1 AND (user_id=? OR role=?)', (u['id'], u['role']))
+            elif b.get('id'):
+                db.execute('DELETE FROM notifications WHERE id=? AND (user_id=? OR role=?)', (b['id'], u['id'], u['role']))
+            db.commit()
+            rows = db.execute(
+                'SELECT * FROM notifications WHERE user_id=? OR role=? ORDER BY created_at DESC, rowid DESC LIMIT 40',
+                (u['id'], u['role'])
+            ).fetchall()
+            items = [dict(r) for r in rows]
+            return self.send(200, {'ok': 1, 'items': items, 'unread': sum(1 for x in items if not x['read'])})
 
         if m == 'GET' and path == 'my':
             return self.send(200, {
@@ -654,6 +675,17 @@ class H(BaseHTTPRequestHandler):
         # ----- ADMIN ONLY -----
         if u['role'] != 'admin':
             return self.send(403, {'error': 'Accès refusé'})
+
+        # Single batched endpoint so Admin never spawns 9 concurrent serverless containers
+        if m == 'GET' and path == 'admin/all':
+            out = {k: lst(k) for k in KINDS}
+            rows = db.execute(
+                'SELECT * FROM notifications WHERE user_id=? OR role=? ORDER BY created_at DESC, rowid DESC LIMIT 40',
+                (u['id'], u['role'])
+            ).fetchall()
+            nitems = [dict(r) for r in rows]
+            out['notifications'] = {'items': nitems, 'unread': sum(1 for x in nitems if not x['read'])}
+            return self.send(200, out)
 
         if m == 'POST' and path == 'upload':
             b = self.body()
