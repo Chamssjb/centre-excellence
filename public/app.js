@@ -48,6 +48,8 @@ let NOTIFS = { items: [], unread: 0 }, notifOpen = false, cartOpen = false;
 let cart = JSON.parse(localStorage.getItem('cart') || '{}');
 let A = {}, atab = 'dash', tsel = '', month = today().slice(0, 7);
 let PORTAL = null, stab = 'emp', chatTimer = null, adminChatThread = '';
+let sesTab = 'live', sesFilter = 'month', absEleveFilter = 'all', absEleveQ = '';
+let finFilter = 'all', finQ = '';
 let guestId = localStorage.getItem('ce_guest') || ('g-' + Math.random().toString(36).slice(2, 8));
 localStorage.setItem('ce_guest', guestId);
 
@@ -1503,8 +1505,94 @@ async function chPw(e) { const f = e.target; await api('password', 'POST', fd(e)
 function normAtt(v) { return (v === true || v === 'present') ? 'present' : v === 'retard' ? 'retard' : 'absent'; }
 function tStatusTag(s) {
   const st = s.t_status || (s.tp ? 'present' : 'absent');
+  if (st === 'pending') return '<span class="chip gray">En attente</span>';
   if (st === 'retard') return `<span class="chip gold">Retard${s.t_late ? ' +' + s.t_late + 'm' : ''}</span>`;
-  return st === 'present' ? '<span class="chip ok">Présent</span>' : '<span class="chip bad">Absent</span>';
+  return st === 'present' ? '<span class="chip ok">Présent</span>' : `<span class="chip bad">${s.auto_absent ? 'Absent (Auto 15m)' : 'Absent'}</span>`;
+}
+function getRooms() {
+  return (S.rooms && S.rooms.length) ? S.rooms : ['Salle 1', 'Salle 2', 'Salle 3', 'Labo Physique', 'Grande Salle'];
+}
+function calcEndTimeClient(startTime, hours) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(startTime || '17:00'));
+  const hh = m ? +m[1] : 17, mm = m ? +m[2] : 0;
+  const tot = (hh * 60 + mm + Math.round((+hours || 1.5) * 60)) % 1440;
+  return String(Math.floor(tot / 60)).padStart(2, '0') + ':' + String(tot % 60).padStart(2, '0');
+}
+function nowTunisDate() {
+  // Always align client-side calculations with UTC+1 (Tunisia)
+  const utcMs = Date.now() + new Date().getTimezoneOffset() * 60000;
+  return new Date(utcMs + 3600000);
+}
+function getSessionLiveInfo(s) {
+  const stTime = s.start_time || '17:00';
+  const hrs = +s.hours || 1.5;
+  const enTime = s.end_time || calcEndTimeClient(stTime, hrs);
+  const dp = String(s.date || today()).split('-').map(Number);
+  const tp = stTime.split(':').map(Number);
+  const startMs = new Date(dp[0], (dp[1] || 1) - 1, dp[2] || 1, tp[0] || 17, tp[1] || 0, 0).getTime();
+  const endMs = startMs + Math.round(hrs * 3600000);
+  const now = nowTunisDate().getTime();
+  const elapsedMin = (now - startMs) / 60000;
+  const remMin = Math.max(0, Math.ceil((endMs - now) / 60000));
+  const durMin = Math.max(1, Math.round(hrs * 60));
+  let state = 'upcoming';
+  if (now >= startMs && now <= endMs) state = 'live';
+  else if (now > endMs) state = 'ended';
+  const pct = state === 'live' ? Math.min(100, Math.max(0, Math.round(((now - startMs) / (endMs - startMs)) * 100))) : (state === 'ended' ? 100 : 0);
+  const callOpen = !s.attendance_done && elapsedMin >= 0 && elapsedMin <= 15;
+  const callMinsLeft = callOpen ? Math.max(0, Math.ceil(15 - elapsedMin)) : 0;
+  return { state, startTime: stTime, endTime: enTime, elapsedMin, remMin, durMin, pct, callOpen, callMinsLeft };
+}
+function fmtRem(min) {
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60), m = min % 60;
+  return m ? `${h}h ${m}min` : `${h}h`;
+}
+function liveSessionsHtml() {
+  const rooms = getRooms();
+  const liveList = (A.sessions || []).map(s => ({ s, info: getSessionLiveInfo(s) })).filter(x => x.info.state === 'live');
+  const busyMap = {};
+  liveList.forEach(x => { if (x.s.room) busyMap[x.s.room.toLowerCase()] = x; });
+  return `
+    <div class="card" style="margin-bottom:20px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+        <h3 style="display:flex;align-items:center;gap:10px">Séances en cours & Salles <span class="live-pulse">${liveList.length} en direct</span></h3>
+        <small style="color:var(--muted)">${rooms.length} salle(s) · ${liveList.length} occupée(s) · ${Math.max(0, rooms.length - Object.keys(busyMap).length)} libre(s)</small>
+      </div>
+      ${liveList.length ? `
+        <div class="grid-2" style="margin-bottom:16px">
+          ${liveList.map(({ s, info }) => `
+            <div class="live-ses-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="live-pulse">EN COURS</span>
+                <span class="chip">${esc(s.room || 'Salle 1')}</span>
+              </div>
+              <strong style="font-size:15.5px;color:var(--navy)">${esc(s.subject || 'Cours')}</strong>
+              <div style="font-size:13px;color:var(--muted)">${esc(nameOf(A.teachers, s.teacher))} · <b>${info.startTime} – ${info.endTime}</b> · Reste <b style="color:var(--ok)">${fmtRem(info.remMin)}</b></div>
+              <div class="prog-bar" style="margin:2px 0"><div class="prog-fill ok" style="width:${info.pct}%"></div></div>
+            </div>`).join('')}
+        </div>` : '<p style="color:var(--muted);font-size:13.5px;margin:0 0 14px">Aucune séance en cours à cet instant.</p>'}
+      <div class="room-grid">
+        ${rooms.map(r => {
+          const hit = busyMap[r.toLowerCase()];
+          return `<div class="room-card ${hit ? 'busy' : 'free'}">
+            <span class="room-status">${hit ? '● Occupée' : '● Libre'}</span>
+            <strong>${esc(r)}</strong>
+            <small style="color:var(--muted)">${hit ? `${esc(hit.s.subject)} · reste ${fmtRem(hit.info.remMin)}` : 'Disponible'}</small>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+}
+function isInCurrentWeek(dateStr) {
+  const now = nowTunisDate();
+  const day = (now.getDay() + 6) % 7; // Monday = 0
+  const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day);
+  const sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6, 23, 59, 59);
+  const p = String(dateStr || '').split('-').map(Number);
+  if (p.length !== 3) return false;
+  const d = new Date(p[0], p[1] - 1, p[2], 12, 0, 0);
+  return d >= mon && d <= sun;
 }
 
 function parentAlertsModal(alerts) {
@@ -1530,34 +1618,61 @@ function parentAlertsModal(alerts) {
 }
 
 function attendanceFormHtml(students, isProf, defaultSubj = '') {
+  const rooms = getRooms();
+  const nowT = nowTunisDate();
+  const defTime = String(nowT.getHours()).padStart(2, '0') + ':' + String(nowT.getMinutes()).padStart(2, '0');
+  if (isProf) {
+    // Teacher submits ONLY student attendance; teacher's own status is marked automatically!
+    return `
+      <div class="demo-box" style="margin-bottom:14px">Votre présence / retard est marqué(e) <b>automatiquement</b> selon l'heure d'enregistrement (≤ 5 min = Présent, 5–15 min = Retard, &gt; 15 min = Absent auto).</div>
+      <div style="font-size:13px;font-weight:700;margin-bottom:10px">Appel des élèves (Présent / Retard / Absent) :</div>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:18px">
+        ${students.map(s => `
+          <div class="att-row">
+            <div><b>${esc(s.nom)}</b> <small style="color:var(--muted)">${esc(s.niveau || '')}</small></div>
+            <div class="att-pills">
+              <label><input type="radio" name="st_${s.id}" value="present" checked><span>Présent</span></label>
+              <label><input type="radio" name="st_${s.id}" value="retard"><span>Retard</span></label>
+              <label><input type="radio" name="st_${s.id}" value="absent"><span>Absent</span></label>
+            </div>
+          </div>`).join('') || '<span style="color:var(--muted)">Aucun élève inscrit.</span>'}
+      </div>
+      <button class="btn brand lg" style="width:100%">Valider l'appel & Envoyer les alertes</button>`;
+  }
   return `
     <div class="form-grid" style="margin-bottom:16px">
       <div class="field"><label>Date *</label><input type="date" name="date" value="${today()}" required></div>
-      ${isProf ? '' : `<div class="field"><label>Professeur *</label><select name="teacher" required>${A.teachers.map(t => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select></div>`}
+      <div class="field"><label>Heure début *</label><input type="time" name="start_time" value="${defTime}" required></div>
+      <div class="field"><label>Durée (h) *</label><input type="number" step="0.25" min="0.5" name="hours" value="1.5" required></div>
+      <div class="field"><label>Salle *</label><select name="room" required>${rooms.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select></div>
+      <div class="field"><label>Professeur *</label><select name="teacher" required>${A.teachers.map(t => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select></div>
       <div class="field"><label>Matière / Groupe</label><input name="subject" id="ses-subj" value="${esc(defaultSubj)}" placeholder="Ex: Maths Bac Gr.1"></div>
-      <div class="field"><label>Durée (h) *</label><input type="number" step="0.25" name="hours" value="1.5" required></div>
       <div class="field"><label>Statut Professeur</label>
         <select name="t_status" onchange="this.form.t_late.style.display=this.value==='retard'?'block':'none'">
+          <option value="pending">En attente (appel prof 15 min)</option>
           <option value="present">Présent (à l'heure)</option>
           <option value="retard">En retard</option>
           <option value="absent">Absent</option>
         </select>
       </div>
-      <div class="field"><label>Retard Prof (min)</label><input type="number" name="t_late" min="0" value="0" placeholder="Ex: 10"></div>
+      <div class="field"><label>Retard Prof (min)</label><input type="number" name="t_late" min="0" value="0" style="display:none"></div>
     </div>
-    <div style="font-size:13px;font-weight:700;margin-bottom:10px">Appel des élèves (Présent / Retard / Absent) :</div>
-    <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:18px">
-      ${students.map(s => `
-        <div class="att-row">
-          <div><b>${esc(s.nom)}</b> <small style="color:var(--muted)">${esc(s.niveau || '')}</small></div>
-          <div class="att-pills">
-            <label><input type="radio" name="st_${s.id}" value="present" checked><span>Présent</span></label>
-            <label><input type="radio" name="st_${s.id}" value="retard"><span>Retard</span></label>
-            <label><input type="radio" name="st_${s.id}" value="absent"><span>Absent</span></label>
-          </div>
-        </div>`).join('') || '<span style="color:var(--muted)">Aucun élève inscrit.</span>'}
-    </div>
-    <button class="btn brand lg">Enregistrer l'appel & Envoyer les alertes</button>`;
+    <details style="margin-bottom:16px;border:1px solid var(--line);border-radius:12px;padding:10px 14px">
+      <summary style="cursor:pointer;font-weight:700;font-size:13.5px;color:var(--navy)">Faire l'appel des élèves maintenant (optionnel)</summary>
+      <div style="margin-top:12px;display:flex;flex-direction:column;gap:8px">
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700"><input type="checkbox" name="do_att"> Enregistrer aussi les présences/absences ci-dessous</label>
+        ${students.map(s => `
+          <div class="att-row">
+            <div><b>${esc(s.nom)}</b> <small style="color:var(--muted)">${esc(s.niveau || '')}</small></div>
+            <div class="att-pills">
+              <label><input type="radio" name="st_${s.id}" value="present" checked><span>Présent</span></label>
+              <label><input type="radio" name="st_${s.id}" value="retard"><span>Retard</span></label>
+              <label><input type="radio" name="st_${s.id}" value="absent"><span>Absent</span></label>
+            </div>
+          </div>`).join('') || '<span style="color:var(--muted)">Aucun élève inscrit.</span>'}
+      </div>
+    </details>
+    <button class="btn brand lg">Planifier / Enregistrer la séance</button>`;
 }
 
 let PROF_DATA = null;
@@ -1565,42 +1680,91 @@ async function profPage() {
   const q = `prof/dashboard?month=${month}` + (U.role === 'admin' && tsel ? '&teacher=' + tsel : '');
   PROF_DATA = await api(q);
   const s = PROF_DATA.summary;
-  const sched = PROF_DATA.schedule || [];
-  const studs = PROF_DATA.students || [];
+  const mySes = PROF_DATA.my_sessions || [];
+  const myReqs = PROF_DATA.my_requests || [];
+  const rooms = PROF_DATA.rooms || getRooms();
   $('#view').innerHTML = `<div class="wrap"><section class="sec">
     ${teacherView(s, false)}
+
     <div class="card" style="margin-top:22px;margin-bottom:22px">
-      <h3 style="margin-bottom:12px">Mes séances programmées</h3>
-      <div class="grid-3">
-        ${sched.map(sc => `<div class="card tt-card" style="padding:14px">
-          <div class="tt-day">${esc(sc.day)} · ${esc(sc.room)}</div>
-          <b>${esc(sc.subject)}</b>
-          <div class="tt-time">${esc(sc.time)} · ${esc(sc.level)}</div>
-          <button class="btn sm soft" style="margin-top:8px" onclick="prefillProfSes(${jse(sc.subject + ' — ' + sc.level)})">Faire l'appel</button>
-        </div>`).join('') || '<p style="color:var(--muted)">Aucune séance programmée.</p>'}
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+        <div>
+          <h3>Mes séances (Appel dans les 15 min)</h3>
+          <small style="color:var(--muted)">L'appel ouvre à l'heure de début pendant 15 min. Passé ce délai, votre absence est enregistrée automatiquement.</small>
+        </div>
       </div>
+      <div class="tbl"><table>
+        <tr><th>Date & Heure</th><th>Salle</th><th>Matière</th><th>Durée</th><th>Appel & Statut</th></tr>
+        ${mySes.map(ses => {
+          let actBtn = '';
+          if (ses.window_state === 'open') actBtn = `<button class="btn sm ok" onclick="openProfCallModal(${jse(ses.id)})">● Faire l'appel (${ses.minutes_left} min)</button>`;
+          else if (ses.window_state === 'upcoming') actBtn = `<span class="chip">Ouvre à ${esc(ses.start_time)}</span>`;
+          else if (ses.window_state === 'closed') actBtn = `<span class="chip bad">Délai 15m dépassé</span>`;
+          else actBtn = `<span class="chip ok">Appel fait ✓</span> ${tStatusTag(ses)}`;
+          return `<tr>
+            <td><b>${ses.date}</b><br><small style="color:var(--muted)">${esc(ses.start_time)} – ${esc(ses.end_time)}</small></td>
+            <td><span class="chip">${esc(ses.room)}</span></td>
+            <td><b>${esc(ses.subject)}</b></td>
+            <td>${ses.hours} h</td>
+            <td>${actBtn}</td>
+          </tr>`;
+        }).join('') || '<tr><td colspan="5" style="color:var(--muted)">Aucune séance assignée par l\'administration.</td></tr>'}
+      </table></div>
     </div>
-    <div class="card" id="prof-appel-card">
-      <h3 style="margin-bottom:14px">Faire l'appel (enregistré directement chez l'Admin + alerte Parent)</h3>
-      <form onsubmit="submitProfSession(event)">${attendanceFormHtml(studs, true, s.teacher.matiere || '')}</form>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="margin-bottom:6px">Demander une nouvelle séance</h3>
+        <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Seul l'administrateur peut créer une séance. Envoyez votre demande pour validation.</p>
+        <form class="form-grid" onsubmit="submitProfRequest(event)">
+          <div class="field"><label>Date *</label><input type="date" name="date" value="${today()}" required></div>
+          <div class="field"><label>Heure début *</label><input type="time" name="start_time" value="17:00" required></div>
+          <div class="field"><label>Durée (h) *</label><input type="number" step="0.25" min="0.5" name="hours" value="1.5" required></div>
+          <div class="field"><label>Salle souhaitée</label><select name="room">${rooms.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select></div>
+          <div class="field full"><label>Matière / Groupe *</label><input name="subject" required value="${esc(s.teacher.matiere || '')}"></div>
+          <div class="field full"><label>Remarques</label><textarea name="notes" placeholder="Motif ou niveau du groupe..."></textarea></div>
+          <div class="field full"><button class="btn brand lg" style="width:100%">Envoyer la demande à l'Admin</button></div>
+        </form>
+      </div>
+      <div class="card">
+        <h3 style="margin-bottom:14px">Mes demandes envoyées (${myReqs.length})</h3>
+        <div class="tbl"><table>
+          <tr><th>Date & Heure</th><th>Matière</th><th>Salle</th><th>Statut</th></tr>
+          ${myReqs.map(r => `<tr>
+            <td><b>${r.date}</b><br><small style="color:var(--muted)">${esc(r.start_time)} (${r.hours}h)</small></td>
+            <td>${esc(r.subject)}</td>
+            <td>${esc(r.room || '—')}</td>
+            <td>${badge(r.status)}</td>
+          </tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune demande envoyée.</td></tr>'}
+        </table></div>
+      </div>
     </div>
   </section></div>`;
 }
-function prefillProfSes(txt) {
-  const inp = $('#ses-subj');
-  if (inp) { inp.value = txt; $('#prof-appel-card')?.scrollIntoView({ behavior: 'smooth' }); }
+function openProfCallModal(sesId) {
+  const ses = (PROF_DATA?.my_sessions || []).find(x => x.id === sesId);
+  if (!ses) return;
+  openFloatWindow(`Appel : ${ses.subject} (${ses.start_time})`, `
+    <form onsubmit="submitProfAttendance(event,${jse(sesId)})">
+      ${attendanceFormHtml(PROF_DATA?.students || [], true, ses.subject)}
+    </form>`);
 }
-async function submitProfSession(e) {
+async function submitProfAttendance(e, sesId) {
   e.preventDefault();
   const f = new FormData(e.target), att = {};
   (PROF_DATA?.students || []).forEach(s => att[s.id] = f.get('st_' + s.id) || 'present');
-  const res = await api('prof/session', 'POST', {
-    date: f.get('date'), subject: f.get('subject'), hours: +f.get('hours'),
-    t_status: f.get('t_status'), t_late: +(f.get('t_late') || 0), att
-  });
-  toast('Appel enregistré chez l\'Admin !');
+  const res = await api('prof/attendance', 'POST', { session_id: sesId, att });
+  closeModal();
+  toast('Appel enregistré ! Votre présence a été marquée automatiquement.');
   await profPage();
   if (res.alerts && res.alerts.length) parentAlertsModal(res.alerts);
+}
+async function submitProfRequest(e) {
+  const o = fd(e);
+  await api('prof/request_session', 'POST', o);
+  e.target.reset();
+  toast('Demande envoyée à l\'administration pour validation !');
+  await profPage();
 }
 function teacherView(s, adm) {
   return `
@@ -1641,7 +1805,9 @@ const nameOf = (arr, id) => (arr.find(a => a.id === id) || {}).nom || '—';
 
 async function loadAll() {
   const d = await api('admin/all');
-  ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats'].forEach(k => { A[k] = d[k] || []; });
+  ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests'].forEach(k => { A[k] = d[k] || []; });
+  A.chat_contacts = d.chat_contacts || [];
+  if (d.site) S = d.site;
   P = A.products;
   if (d.notifications) { NOTIFS = d.notifications; updateNotifBadge(); dispatchNewBgNotifs(NOTIFS.items || []); }
 }
@@ -1743,6 +1909,7 @@ const AV = {
         <h3 style="margin-bottom:14px">Aperçu financier visuel</h3>
         ${financeChartHtml(inc, exp, imp)}
       </div>
+      ${liveSessionsHtml()}
       <div class="grid-2">
         <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h3>Dernières inscriptions</h3><a href="#/admin/reg" style="font-size:13px;font-weight:700">Tout voir →</a></div>
           <div class="tbl"><table><tr><th>Élève</th><th>Niveau</th><th>Statut</th></tr>
@@ -1758,29 +1925,38 @@ const AV = {
     const threads = {};
     A.chats.forEach(c => {
       const t = c.thread || 'guest';
-      if (!threads[t]) threads[t] = { id: t, name: c.sender_role === 'client' ? c.sender_name : 'Client ' + t, msgs: [] };
+      if (!threads[t]) threads[t] = { id: t, name: c.sender_role === 'client' ? c.sender_name : ((A.chat_contacts || []).find(u => u.id === t)?.name || ('Client ' + t)), msgs: [], unread: 0 };
       if (c.sender_role === 'client' && c.sender_name) threads[t].name = c.sender_name;
+      if (c.sender_role === 'client' && !c.read_admin) threads[t].unread++;
       threads[t].msgs.push(c);
     });
     const list = Object.values(threads);
     if (!adminChatThread || !threads[adminChatThread]) adminChatThread = list[0]?.id || '';
     const active = threads[adminChatThread];
-    return `<div class="main-head"><h2>Chat en direct avec les clients</h2></div>
+    // Automatically mark active thread read once opened!
+    if (active && active.unread > 0) {
+      setTimeout(() => markChatThreadRead(active.id), 150);
+    }
+    return `<div class="main-head"><h2>Chat en direct avec les clients</h2><button class="btn sm brand" onclick="openNewAdminChat()">+ Nouvelle conversation</button></div>
       <div class="card"><div class="chat-split">
         <div>
           <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:10px">CONVERSATIONS (${list.length})</div>
-          ${list.map(t => `<div class="thread-item ${t.id === adminChatThread ? 'on' : ''}" onclick="adminChatThread=${jse(t.id)};renderAdmin()">
-            <b>${esc(t.name)}</b><br><small style="color:var(--muted)">${esc((t.msgs[t.msgs.length - 1]?.text || '').slice(0, 42))}</small>
+          ${list.map(t => `<div class="thread-item ${t.id === adminChatThread ? 'on' : ''}" onclick="selectAdminChat(${jse(t.id)})">
+            <div style="min-width:0"><b>${esc(t.name)}</b><br><small style="color:var(--muted)">${esc((t.msgs[t.msgs.length - 1]?.text || '').slice(0, 38))}</small></div>
+            ${t.unread ? `<span class="thread-badge">${t.unread}</span>` : ''}
           </div>`).join('') || '<p style="color:var(--muted)">Aucune conversation.</p>'}
         </div>
         <div class="chat-box" style="height:460px">
           ${active ? `
-            <div style="padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:10px"><b>${esc(active.name)}</b> <small style="color:var(--muted)">(${active.msgs.length} messages)</small></div>
+            <div style="padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center">
+              <div><b>${esc(active.name)}</b> <small style="color:var(--muted)">(${active.msgs.length} messages)</small></div>
+              ${active.unread ? `<button class="btn sm ghost" onclick="markChatThreadRead(${jse(active.id)})">Marquer lu</button>` : '<span class="chip ok">Lu</span>'}
+            </div>
             <div class="chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.sender_role === 'admin' ? 'me' : 'them'}">${esc(m.text)}<small>${esc(m.sender_name)} · ${esc(m.at || '')}</small></div>`).join('')}</div>
             <form class="chat-form" onsubmit="sendAdminChat(event,${jse(active.id)})">
               <input name="text" required placeholder="Répondre à ${esc(active.name)}...">
               <button class="btn brand sm">${IC.send} Envoyer</button>
-            </form>` : '<p style="color:var(--muted)">Sélectionnez une conversation.</p>'}
+            </form>` : '<p style="color:var(--muted)">Sélectionnez ou démarrez une conversation.</p>'}
         </div>
       </div></div>`;
   },
@@ -1794,25 +1970,29 @@ const AV = {
             <button class="btn brand" onclick="exportSheet('students')">${IC.dl} Exporter Sheet Élèves (${A.students.length})</button>
             <button class="btn ok" onclick="exportSheet('invoices')">${IC.dl} Exporter Sheet Factures & Finance (${A.invoices.length})</button>
             <button class="btn gold" onclick="exportSheet('cashflow')">${IC.dl} Exporter Bilan Paiements & Dépenses</button>
+            <button class="btn soft" onclick="exportSheet('timetable')">${IC.dl} Exporter Emploi du temps (${A.timetable.length})</button>
+            <button class="btn soft" onclick="exportSheet('sessions')">${IC.dl} Exporter Sheet Séances (${A.sessions.length})</button>
             <button class="btn ghost" onclick="exportSheet('teachers')">${IC.dl} Exporter Sheet Professeurs (${A.teachers.length})</button>
           </div>
         </div>
         <div class="card">
           <h3 style="margin-bottom:8px">Importer un Sheet CSV</h3>
-          <p style="color:var(--muted);font-size:13.5px;margin:0 0 14px">Importez en masse vos élèves ou factures depuis Excel (enregistré en <b>.csv</b>).</p>
-          <div style="margin-bottom:16px;padding:14px;border:1px dashed var(--line);border-radius:12px">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-              <strong>1. Importer Élèves</strong>
-              <button class="btn sm ghost" onclick="downloadTemplate('students')">Modèle CSV</button>
-            </div>
+          <p style="color:var(--muted);font-size:13.5px;margin:0 0 14px">Importez en masse depuis Excel (enregistré en <b>.csv</b>).</p>
+          <div style="margin-bottom:12px;padding:12px;border:1px dashed var(--line);border-radius:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>1. Importer Élèves</strong><button class="btn sm ghost" onclick="downloadTemplate('students')">Modèle CSV</button></div>
             <input type="file" accept=".csv,text/csv" onchange="importCsvFile(event,'students')">
           </div>
-          <div style="padding:14px;border:1px dashed var(--line);border-radius:12px">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-              <strong>2. Importer Factures / Finance</strong>
-              <button class="btn sm ghost" onclick="downloadTemplate('invoices')">Modèle CSV</button>
-            </div>
+          <div style="margin-bottom:12px;padding:12px;border:1px dashed var(--line);border-radius:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>2. Importer Factures / Finance</strong><button class="btn sm ghost" onclick="downloadTemplate('invoices')">Modèle CSV</button></div>
             <input type="file" accept=".csv,text/csv" onchange="importCsvFile(event,'invoices')">
+          </div>
+          <div style="margin-bottom:12px;padding:12px;border:1px dashed var(--line);border-radius:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>3. Importer Emploi du temps</strong><button class="btn sm ghost" onclick="downloadTemplate('timetable')">Modèle CSV</button></div>
+            <input type="file" accept=".csv,text/csv" onchange="importCsvFile(event,'timetable')">
+          </div>
+          <div style="padding:12px;border:1px dashed var(--line);border-radius:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><strong>4. Importer Séances</strong><button class="btn sm ghost" onclick="downloadTemplate('sessions')">Modèle CSV</button></div>
+            <input type="file" accept=".csv,text/csv" onchange="importCsvFile(event,'sessions')">
           </div>
         </div>
       </div>`;
@@ -1853,14 +2033,15 @@ const AV = {
   },
   stu() {
     return `<div class="main-head"><h2>Élèves</h2><button class="btn gold sm" onclick="monthly()">Générer factures du mois</button></div>
-      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un élève</h3>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Inscrire un élève directement (sans autorisation requise)</h3>
         <form class="form-grid" onsubmit="addDoc(event,'students')">
           <div class="field"><label>Nom complet *</label><input name="nom" required></div>
           <div class="field"><label>Niveau</label><input name="niveau"></div>
           <div class="field"><label>Téléphone</label><input name="tel"></div>
-          <div class="field"><label>Email parent (Gmail)</label><input type="email" name="parent_email" placeholder="parent@gmail.com"></div>
+          <div class="field"><label>Email parent / compte</label><input type="email" name="parent_email" placeholder="parent@gmail.com"></div>
+          <div class="field"><label>Mot de passe compte (optionnel, 6+)</label><input type="password" name="account_password" minlength="6" placeholder="Active le compte direct"></div>
           <div class="field"><label>Mensualité (DT)</label><input type="number" step="0.001" name="fee" value="0"></div>
-          <div class="field" style="justify-content:end"><button class="btn brand">Ajouter</button></div>
+          <div class="field" style="justify-content:end"><button class="btn brand">Ajouter & Activer</button></div>
         </form>
       </div>
       <div class="card"><div class="tbl"><table>
@@ -1870,7 +2051,7 @@ const AV = {
           const rt = A.sessions.reduce((n, x) => n + (x.att && s.id in x.att && normAtt(x.att[s.id]) === 'retard' ? 1 : 0), 0);
           const imp = sum(A.invoices.filter(i => !i.paid && (i.student_id === s.id || i.client === s.nom)));
           return `<tr>
-            <td><a href="#" onclick="openStudent(${jse(s.id)});return false" style="font-weight:700">${esc(s.nom)}</a></td>
+            <td><a href="#" onclick="openStudent(${jse(s.id)});return false" style="font-weight:700">${esc(s.nom)}</a>${s.user_id ? ' <span class="chip ok">Compte actif</span>' : ''}</td>
             <td>${esc(s.niveau || '—')}</td><td>${esc(s.tel || '—')}</td><td>${fmt(s.fee)}</td>
             <td><span class="chip ${ab ? 'bad' : 'ok'}">${ab} abs</span> <span class="chip ${rt ? 'gold' : 'gray'}">${rt} ret</span></td>
             <td style="color:${imp ? 'var(--bad)' : 'var(--ok)'};font-weight:700">${fmt(imp)}</td>
@@ -1900,26 +2081,136 @@ const AV = {
       </table></div></div>`;
   },
   ses() {
-    return `<div class="main-head"><h2>Séances, Absences & Retards</h2></div>
-      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Enregistrer une séance (Appel Admin)</h3>
+    const pReqs = (A.session_requests || []).filter(r => r.status === 'attente').length;
+    const subtabs = `
+      <div class="ses-subtabs">
+        <button class="${sesTab === 'live' ? 'on' : ''}" onclick="sesTab='live';renderAdmin()">Planning & Direct</button>
+        <button class="${sesTab === 'eleves' ? 'on' : ''}" onclick="sesTab='eleves';renderAdmin()">Absences Élèves</button>
+        <button class="${sesTab === 'profs' ? 'on' : ''}" onclick="sesTab='profs';renderAdmin()">Absences & Retards Profs</button>
+        <button class="${sesTab === 'demandes' ? 'on' : ''}" onclick="sesTab='demandes';renderAdmin()">Demandes Profs ${pReqs ? `<span class="cnt">${pReqs}</span>` : ''}</button>
+      </div>`;
+
+    if (sesTab === 'eleves') {
+      const q = absEleveQ.toLowerCase();
+      const rows = [];
+      [...A.sessions].reverse().forEach(x => {
+        Object.entries(x.att || {}).forEach(([sid, val]) => {
+          const st = normAtt(val);
+          if (st === 'present') return;
+          if (absEleveFilter !== 'all' && absEleveFilter !== st) return;
+          const sObj = A.students.find(a => a.id === sid);
+          const sName = sObj ? sObj.nom : sid;
+          if (q && !sName.toLowerCase().includes(q)) return;
+          const tel = sObj?.tel || '', email = sObj?.parent_email || '';
+          const msgTxt = `Alerte ${st === 'absent' ? 'Absence' : 'Retard'} — ${sName} (${x.subject}, ${x.date} ${x.start_time || ''}).`;
+          const wa = tel.replace(/[^0-9]/g, '');
+          const mail = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(email)}&su=${encodeURIComponent("Centre l'Excellence — " + sName)}&body=${encodeURIComponent(msgTxt)}`;
+          rows.push(`<tr>
+            <td><b>${x.date}</b><br><small style="color:var(--muted)">${esc(x.start_time || '17:00')}</small></td>
+            <td><a href="#" onclick="openStudent(${jse(sid)});return false"><b>${esc(sName)}</b></a><br><small style="color:var(--muted)">${esc(tel)}</small></td>
+            <td>${esc(x.subject || '—')}<br><small style="color:var(--muted)">${esc(x.room || '—')}</small></td>
+            <td>${esc(nameOf(A.teachers, x.teacher))}</td>
+            <td><span class="chip ${st === 'absent' ? 'bad' : 'gold'}">${st === 'absent' ? 'Absent' : 'Retard'}</span></td>
+            <td style="white-space:nowrap">${wa ? `<a class="btn sm wa" target="_blank" rel="noopener" href="https://wa.me/${wa}?text=${encodeURIComponent(msgTxt)}">WA</a> ` : ''}<a class="btn sm brand" target="_blank" rel="noopener" href="${mail}">Gmail</a></td>
+          </tr>`);
+        });
+      });
+      return `<div class="main-head"><h2>Absences & Retards — Élèves</h2></div>${subtabs}
+        <div class="card">
+          <div class="filter-bar">
+            <div class="search-box">${IC.search}<input placeholder="Rechercher un élève..." value="${esc(absEleveQ)}" oninput="absEleveQ=this.value;renderAdmin()"></div>
+            <div class="pills">
+              <button class="${absEleveFilter === 'all' ? 'on' : ''}" onclick="absEleveFilter='all';renderAdmin()">Tous (${rows.length})</button>
+              <button class="${absEleveFilter === 'absent' ? 'on' : ''}" onclick="absEleveFilter='absent';renderAdmin()">Absents</button>
+              <button class="${absEleveFilter === 'retard' ? 'on' : ''}" onclick="absEleveFilter='retard';renderAdmin()">Retards</button>
+            </div>
+          </div>
+          <div class="tbl"><table>
+            <tr><th>Date & Heure</th><th>Élève</th><th>Matière & Salle</th><th>Professeur</th><th>Statut</th><th>Alerte Parent</th></tr>
+            ${rows.join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucune absence ou retard élève.</td></tr>'}
+          </table></div>
+        </div>`;
+    }
+
+    if (sesTab === 'profs') {
+      return `<div class="main-head"><h2>Absences & Retards — Professeurs</h2></div>${subtabs}
+        <div class="card"><div class="tbl"><table>
+          <tr><th>Date & Heure</th><th>Professeur</th><th>Matière & Salle</th><th>Statut Prof</th><th>Mode</th><th>Heures comptées</th><th>Action</th></tr>
+          ${[...A.sessions].reverse().map(x => {
+            const st = x.t_status || (x.tp ? 'present' : 'absent');
+            const mode = x.att_mode === 'auto_15min' ? 'Auto (15 min dépassé)' : x.att_mode === 'auto_appel' ? 'Auto (appel prof)' : 'Admin';
+            const counted = (x.tp && st !== 'absent') ? x.hours + ' h' : '0 h';
+            return `<tr>
+              <td><b>${x.date}</b><br><small style="color:var(--muted)">${esc(x.start_time || '17:00')} – ${esc(x.end_time || calcEndTimeClient(x.start_time, x.hours))}</small></td>
+              <td><a href="#" onclick="tsel=${jse(x.teacher)};location.hash='#/admin/tsp';return false"><b>${esc(nameOf(A.teachers, x.teacher))}</b></a></td>
+              <td>${esc(x.subject || '—')}<br><small style="color:var(--muted)">${esc(x.room || 'Salle 1')}</small></td>
+              <td>${tStatusTag(x)}</td>
+              <td><span class="chip gray">${mode}</span></td>
+              <td><b>${counted}</b></td>
+              <td><button class="btn sm ghost" onclick="openOverrideProfStatus(${jse(x.id)})">Modifier</button></td>
+            </tr>`;
+          }).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucune séance enregistrée.</td></tr>'}
+        </table></div></div>`;
+    }
+
+    if (sesTab === 'demandes') {
+      return `<div class="main-head"><h2>Demandes de séances (Professeurs)</h2></div>${subtabs}
+        <div class="card"><div class="tbl"><table>
+          <tr><th>Date & Heure</th><th>Professeur</th><th>Matière</th><th>Salle</th><th>Durée</th><th>Statut</th><th>Actions</th></tr>
+          ${[...(A.session_requests || [])].reverse().map(r => `<tr>
+            <td><b>${r.date}</b><br><small style="color:var(--muted)">${esc(r.start_time || '17:00')}</small></td>
+            <td><b>${esc(r.teacher_name || nameOf(A.teachers, r.teacher))}</b></td>
+            <td>${esc(r.subject)}${r.notes ? `<br><small style="color:var(--muted)">${esc(r.notes)}</small>` : ''}</td>
+            <td><span class="chip">${esc(r.room || '—')}</span></td>
+            <td>${r.hours} h</td>
+            <td>${badge(r.status)}</td>
+            <td style="white-space:nowrap">${r.status === 'attente' ? `<button class="btn sm ok" onclick="act('accept_session_req',${jse(r.id)})">Accepter</button> <button class="btn sm bad" onclick="act('reject_session_req',${jse(r.id)})">Refuser</button>` : '—'}</td>
+          </tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucune demande en attente.</td></tr>'}
+        </table></div></div>`;
+    }
+
+    // Default: 'live' tab (Ongoing sessions + Room occupancy + Create session + Weekly/Monthly planning table)
+    const filtered = [...A.sessions].filter(x => {
+      if (sesFilter === 'week') return isInCurrentWeek(x.date);
+      if (sesFilter === 'month') return (x.date || '').startsWith(month);
+      return true;
+    }).sort((a, b) => ((b.date || '') + (b.start_time || '')).localeCompare((a.date || '') + (a.start_time || '')));
+
+    return `<div class="main-head"><h2>Séances, Salles & Planning</h2></div>${subtabs}
+      ${liveSessionsHtml()}
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Planifier une séance (Admin)</h3>
         <form onsubmit="addSes(event)">${attendanceFormHtml(A.students, false)}</form>
       </div>
-      <div class="card"><h3 style="margin-bottom:14px">Tableau des séances (Admin + Professeurs)</h3><div class="tbl"><table>
-        <tr><th>Date</th><th>Professeur</th><th>Matière</th><th>H</th><th>Statut Prof</th><th>Prés.</th><th>Retards</th><th>Absents</th><th>Actions</th></tr>
-        ${[...A.sessions].reverse().map(x => {
-          const ids = Object.keys(x.att || {});
-          const pres = ids.filter(i => normAtt(x.att[i]) === 'present').length;
-          const rets = ids.filter(i => normAtt(x.att[i]) === 'retard').map(i => esc(nameOf(A.students, i)));
-          const abss = ids.filter(i => normAtt(x.att[i]) === 'absent').map(i => esc(nameOf(A.students, i)));
-          return `<tr><td>${x.date}</td><td><a href="#" onclick="tsel=${jse(x.teacher)};location.hash='#/admin/tsp';return false">${esc(nameOf(A.teachers, x.teacher))}</a>${x.by === 'prof' ? ' <span class="chip">Prof</span>' : ''}</td>
-            <td>${esc(x.subject || '—')}</td><td>${x.hours} h</td>
-            <td>${tStatusTag(x)}</td>
-            <td><span class="chip ok">${pres}</span></td>
-            <td style="color:var(--gold);font-weight:600">${rets.join(', ') || '—'}</td>
-            <td style="color:var(--bad);font-weight:600">${abss.join(', ') || '—'}</td>
-            <td style="white-space:nowrap">${(x.alerts && x.alerts.length) ? `<button class="btn sm soft" onclick="showSesAlerts(${jse(x.id)})">Alertes (${x.alerts.length})</button> ` : ''}<button class="btn sm bad" onclick="delDoc('sessions',${jse(x.id)})">${IC.x}</button></td></tr>`;
-        }).join('')}
-      </table></div></div>`;
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+          <h3>Planning des séances (${filtered.length})</h3>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <div class="pills">
+              <button class="${sesFilter === 'week' ? 'on' : ''}" onclick="sesFilter='week';renderAdmin()">Cette semaine</button>
+              <button class="${sesFilter === 'month' ? 'on' : ''}" onclick="sesFilter='month';renderAdmin()">Ce mois</button>
+              <button class="${sesFilter === 'all' ? 'on' : ''}" onclick="sesFilter='all';renderAdmin()">Toutes</button>
+            </div>
+            ${sesFilter === 'month' ? `<input type="month" value="${month}" onchange="month=this.value;renderAdmin()" style="padding:6px 10px">` : ''}
+          </div>
+        </div>
+        <div class="tbl"><table>
+          <tr><th>Date & Heure</th><th>Salle</th><th>Professeur</th><th>Matière</th><th>État</th><th>Appel</th><th>Actions</th></tr>
+          ${filtered.map(x => {
+            const info = getSessionLiveInfo(x);
+            const stateChip = info.state === 'live' ? '<span class="live-pulse">En cours</span>' : info.state === 'upcoming' ? '<span class="chip">À venir</span>' : '<span class="chip gray">Terminée</span>';
+            const callChip = x.attendance_done ? '<span class="chip ok">Fait</span>' : '<span class="chip gold">En attente</span>';
+            return `<tr>
+              <td><b>${x.date}</b><br><small style="color:var(--muted)">${info.startTime} – ${info.endTime} (${x.hours}h)</small></td>
+              <td><span class="chip">${esc(x.room || 'Salle 1')}</span></td>
+              <td><a href="#" onclick="tsel=${jse(x.teacher)};location.hash='#/admin/tsp';return false">${esc(nameOf(A.teachers, x.teacher))}</a></td>
+              <td><b>${esc(x.subject || '—')}</b></td>
+              <td>${stateChip}</td>
+              <td>${callChip} ${tStatusTag(x)}</td>
+              <td style="white-space:nowrap">${(x.alerts && x.alerts.length) ? `<button class="btn sm soft" onclick="showSesAlerts(${jse(x.id)})">Alertes (${x.alerts.length})</button> ` : ''}<button class="btn sm bad" onclick="delDoc('sessions',${jse(x.id)})">${IC.x}</button></td>
+            </tr>`;
+          }).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucune séance sur cette période.</td></tr>'}
+        </table></div>
+      </div>`;
   },
   async tsp() {
     if (!tsel || !A.teachers.find(t => t.id === tsel)) tsel = (A.teachers[0] || {}).id || '';
@@ -1961,12 +2252,55 @@ const AV = {
   },
   fin() {
     const inc = sum(A.payments), exp = sum(A.expenses), imp = sum(A.invoices.filter(i => !i.paid));
-    return `<div class="main-head"><h2>Financement</h2><button class="btn gold sm" onclick="monthly()">Facturer les mensualités</button></div>
+    const billed = inc + imp;
+    const recRate = billed > 0 ? Math.round((inc / billed) * 100) : 100;
+    const margin = inc > 0 ? Math.round(((inc - exp) / inc) * 100) : 0;
+
+    // Expense breakdown by category
+    const cats = { 'Salaires Profs': 0, 'Loyer': 0, 'STEG / Internet / Charges': 0, 'Autres': 0 };
+    A.expenses.forEach(e => {
+      const lb = (e.label || '').toLowerCase();
+      if (e.teacher || lb.includes('salaire')) cats['Salaires Profs'] += +e.amount || 0;
+      else if (lb.includes('loyer')) cats['Loyer'] += +e.amount || 0;
+      else if (lb.includes('steg') || lb.includes('fibre') || lb.includes('internet') || lb.includes('facture') || lb.includes('eau')) cats['STEG / Internet / Charges'] += +e.amount || 0;
+      else cats['Autres'] += +e.amount || 0;
+    });
+
+    const filteredInvs = [...A.invoices].reverse().filter(i => {
+      if (finFilter === 'paid' && !i.paid) return false;
+      if (finFilter === 'unpaid' && i.paid) return false;
+      if (finFilter === 'late' && (i.paid || (daysDiff(i.deadline) === null || daysDiff(i.deadline) >= 0))) return false;
+      const q = finQ.toLowerCase();
+      return !q || (i.no + ' ' + i.client + ' ' + i.label).toLowerCase().includes(q);
+    });
+
+    return `<div class="main-head"><h2>Financement & Analytique</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn ghost sm" onclick="printFinanceReport()">${IC.print} Bilan Financier</button>
+          <button class="btn gold sm" onclick="monthly()">Facturer les mensualités</button>
+        </div>
+      </div>
       <div class="kpi-grid">
-        <div class="kpi ok"><span>Recettes</span><b>${fmt(inc)}</b></div>
-        <div class="kpi"><span>Dépenses</span><b>${fmt(exp)}</b></div>
+        <div class="kpi ok"><span>Recettes encaissées</span><b>${fmt(inc)}</b></div>
+        <div class="kpi"><span>Dépenses totales</span><b>${fmt(exp)}</b></div>
         <div class="kpi ${inc - exp >= 0 ? 'ok' : 'bad'}"><span>Solde Net</span><b>${fmt(inc - exp)}</b></div>
-        <div class="kpi bad"><span>Impayés</span><b>${fmt(imp)}</b></div>
+        <div class="kpi bad"><span>Impayés / Crédits</span><b>${fmt(imp)}</b></div>
+        <div class="kpi"><span>Taux recouvrement</span><b>${recRate}%</b></div>
+        <div class="kpi ${margin >= 0 ? 'ok' : 'bad'}"><span>Marge nette</span><b>${margin}%</b></div>
+      </div>
+      <div class="fin-charts-grid">
+        <div class="card"><h3 style="margin-bottom:14px">Répartition Financière</h3>${financeDonutHtml(inc, exp, imp)}</div>
+        <div class="card"><h3 style="margin-bottom:14px">Recettes vs Dépenses par mois</h3>${financeMonthlyBarsHtml()}</div>
+      </div>
+      <div class="card" style="margin-bottom:20px">
+        <h3 style="margin-bottom:12px">Dépenses par catégorie</h3>
+        <div class="chart-bars">
+          ${Object.entries(cats).map(([k, v]) => `<div class="chart-row">
+            <strong style="color:var(--muted)">${esc(k)}</strong>
+            <div class="chart-track"><div class="chart-fill" style="width:${exp > 0 ? Math.round((v / exp) * 100) : 0}%;background:var(--brand)"></div></div>
+            <strong style="text-align:right">${fmt(v)}</strong>
+          </div>`).join('')}
+        </div>
       </div>
       <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Nouvelle facture</h3>
         <form class="form-grid" onsubmit="newInv(event)">
@@ -1977,12 +2311,28 @@ const AV = {
           <div class="field" style="justify-content:end"><button class="btn brand">Créer</button></div>
         </form>
       </div>
-      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Factures</h3><div class="tbl"><table>
-        <tr><th>N°</th><th>Date</th><th>Client</th><th>Désignation</th><th>Montant</th><th>Statut</th><th>Actions</th></tr>
-        ${[...A.invoices].reverse().map(i => `<tr><td><b>${i.no}</b></td><td>${i.date}</td><td>${esc(i.client)}</td><td>${esc(i.label)}</td><td><b>${fmt(i.amount)}</b></td>
-          <td><span class="chip ${i.paid ? 'ok' : 'bad'}">${i.paid ? 'Payée' : 'Impayée'}</span></td>
-          <td>${i.paid ? '' : `<button class="btn sm ok" onclick="act('pay_invoice',${jse(i.id)})">Encaisser</button> `}<button class="btn sm ghost" onclick="printInv(${jse(i.id)})">${IC.print}</button></td></tr>`).join('')}
-      </table></div></div>
+      <div class="card" style="margin-bottom:20px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+          <h3>Factures (${filteredInvs.length})</h3>
+          <div class="pills">
+            <button class="${finFilter === 'all' ? 'on' : ''}" onclick="finFilter='all';renderAdmin()">Toutes</button>
+            <button class="${finFilter === 'paid' ? 'on' : ''}" onclick="finFilter='paid';renderAdmin()">Payées</button>
+            <button class="${finFilter === 'unpaid' ? 'on' : ''}" onclick="finFilter='unpaid';renderAdmin()">Impayées</button>
+            <button class="${finFilter === 'late' ? 'on' : ''}" onclick="finFilter='late';renderAdmin()">En retard</button>
+          </div>
+        </div>
+        <div class="search-box" style="margin-bottom:14px">${IC.search}<input placeholder="Rechercher par N°, client, désignation..." value="${esc(finQ)}" oninput="finQ=this.value;renderAdmin()"></div>
+        <div class="tbl"><table>
+          <tr><th>N°</th><th>Date / Éch.</th><th>Client</th><th>Désignation</th><th>Montant</th><th>Statut</th><th>Actions</th></tr>
+          ${filteredInvs.map(i => `<tr>
+            <td><b>${i.no}</b></td>
+            <td>${i.date}${!i.paid && i.deadline ? `<br><small style="color:var(--bad)">Éch: ${esc(i.deadline)}</small>` : ''}</td>
+            <td>${esc(i.client)}</td><td>${esc(i.label)}</td><td><b>${fmt(i.amount)}</b></td>
+            <td><span class="chip ${i.paid ? 'ok' : 'bad'}">${i.paid ? 'Payée' : 'Impayée'}</span></td>
+            <td style="white-space:nowrap">${i.paid ? '' : `<button class="btn sm ok" onclick="act('pay_invoice',${jse(i.id)})">Encaisser</button> <button class="btn sm gold" onclick="remindInvoice(${jse(i.id)})">Relancer</button> `}<button class="btn sm ghost" onclick="printInv(${jse(i.id)})">${IC.print}</button></td>
+          </tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucune facture trouvée.</td></tr>'}
+        </table></div>
+      </div>
       <div class="grid-2">
         <div class="card"><h3 style="margin-bottom:14px">Dépenses</h3>
           <form class="form-grid" style="margin-bottom:14px" onsubmit="addDoc(event,'expenses')">
@@ -1999,7 +2349,18 @@ const AV = {
       </div>`;
   },
   set() {
+    const rooms = getRooms();
     return `<div class="main-head"><h2>Paramètres</h2></div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Salles d'enseignement (${rooms.length})</h3>
+        <form class="form-grid" onsubmit="saveRooms(event)">
+          <div class="field"><label>Nombre de salles</label><input type="number" name="rooms_count" min="1" max="50" value="${S.rooms_count || rooms.length}" required></div>
+          <div class="field full"><label>Noms des salles (séparés par des virgules)</label><input name="rooms" value="${esc(rooms.join(', '))}"></div>
+          <div class="field full" style="flex-direction:row;align-items:center;gap:8px;flex-wrap:wrap">
+            ${rooms.map(r => `<span class="chip">${esc(r)}</span>`).join('')}
+          </div>
+          <div class="field full"><button class="btn brand">Enregistrer les salles</button></div>
+        </form>
+      </div>
       <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Informations publiques</h3>
         <form class="form-grid" onsubmit="saveSite(event)">
           ${[['name', 'Nom'], ['slogan', 'Slogan'], ['address', 'Adresse'], ['map', 'Google Maps'], ['phone', 'Téléphone'], ['whatsapp', 'WhatsApp (ex: 21671245800)'], ['email', 'Email'], ['hours', 'Horaires']].map(([k, l]) => `<div class="field"><label>${l}</label><input name="${k}" value="${esc(S[k] || '')}"></div>`).join('')}
@@ -2084,16 +2445,47 @@ function showSesAlerts(id) {
 }
 async function addSes(e) {
   e.preventDefault();
-  const f = new FormData(e.target), att = {};
-  A.students.forEach(s => att[s.id] = f.get('st_' + s.id) || 'present');
+  const f = new FormData(e.target);
+  const doAtt = f.has('do_att');
+  const att = {};
+  if (doAtt) A.students.forEach(s => att[s.id] = f.get('st_' + s.id) || 'present');
   let res;
   await mut(async () => {
     res = await api('prof/session', 'POST', {
-      date: f.get('date'), teacher: f.get('teacher'), subject: f.get('subject'),
-      hours: +f.get('hours'), t_status: f.get('t_status'), t_late: +(f.get('t_late') || 0), att
+      date: f.get('date'), start_time: f.get('start_time'), room: f.get('room'),
+      teacher: f.get('teacher'), subject: f.get('subject'), hours: +f.get('hours'),
+      t_status: f.get('t_status'), t_late: +(f.get('t_late') || 0),
+      attendance_done: doAtt, att
     });
-  }, 'Séance enregistrée & alertes envoyées');
+  }, doAtt ? 'Séance enregistrée & alertes envoyées' : 'Séance planifiée');
   if (res && res.alerts && res.alerts.length) parentAlertsModal(res.alerts);
+}
+function openOverrideProfStatus(sesId) {
+  const s = A.sessions.find(x => x.id === sesId);
+  if (!s) return;
+  openFloatWindow('Modifier statut professeur', `
+    <p style="margin:0 0 12px"><b>${esc(nameOf(A.teachers, s.teacher))}</b> · ${esc(s.subject)} (${s.date})</p>
+    <form class="form-grid" style="grid-template-columns:1fr" onsubmit="submitOverrideProfStatus(event,${jse(sesId)})">
+      <div class="field"><label>Statut</label><select name="t_status"><option value="present" ${s.t_status === 'present' ? 'selected' : ''}>Présent</option><option value="retard" ${s.t_status === 'retard' ? 'selected' : ''}>En retard</option><option value="absent" ${s.t_status === 'absent' ? 'selected' : ''}>Absent</option></select></div>
+      <div class="field"><label>Minutes de retard</label><input type="number" name="t_late" min="0" value="${s.t_late || 0}"></div>
+      <button class="btn brand">Enregistrer</button>
+    </form>`, 'sm');
+}
+async function submitOverrideProfStatus(e, sesId) {
+  const o = fd(e);
+  closeModal();
+  await mut(() => api('c/sessions/' + sesId, 'PUT', { t_status: o.t_status, t_late: +o.t_late || 0, tp: o.t_status !== 'absent', att_mode: 'admin' }), 'Statut professeur mis à jour');
+}
+async function saveRooms(e) {
+  const o = fd(e);
+  S = await api('site', 'PUT', { rooms_count: +o.rooms_count, rooms: o.rooms });
+  toast('Salles enregistrées !');
+  renderAdmin();
+}
+async function remindInvoice(id) {
+  let res;
+  await mut(async () => { res = await api('act/remind_invoice', 'POST', { id }); }, 'Rappel envoyé (Notif + Chat)');
+  if (res && res.alert) parentAlertsModal([res.alert]);
 }
 async function saveSite(e) { const o = fd(e); if (uploadedImg) { o.hero_image = uploadedImg; uploadedImg = ''; } S = await api('site', 'PUT', o); document.title = S.name; toast('Paramètres enregistrés'); renderNav('admin'); }
 
@@ -2119,6 +2511,94 @@ function financeChartHtml(inc, exp, imp) {
   return `<div class="chart-bars">${row('Recettes', inc, '#059669')}${row('Dépenses', exp, '#d97706')}${row('Impayés', imp, '#dc2626')}</div>`;
 }
 
+function financeDonutHtml(inc, exp, imp) {
+  const total = Math.max(inc + exp + imp, 1);
+  const r = 58, C = 2 * Math.PI * r;
+  const seg = (val, off, color) => {
+    const len = (val / total) * C;
+    return `<circle cx="76" cy="76" r="${r}" fill="none" stroke="${color}" stroke-width="20" stroke-dasharray="${len.toFixed(1)} ${C.toFixed(1)}" stroke-dashoffset="${(-off).toFixed(1)}" transform="rotate(-90 76 76)"/>`;
+  };
+  const l1 = (inc / total) * C, l2 = (exp / total) * C;
+  return `<div class="donut-wrap">
+    <svg width="152" height="152" viewBox="0 0 152 152">
+      <circle cx="76" cy="76" r="${r}" fill="none" stroke="var(--line)" stroke-width="20"/>
+      ${seg(inc, 0, '#059669')}${seg(exp, l1, '#d97706')}${seg(imp, l1 + l2, '#dc2626')}
+      <text x="76" y="72" text-anchor="middle" font-size="11" fill="var(--muted)" font-weight="700">SOLDE</text>
+      <text x="76" y="90" text-anchor="middle" font-size="13" fill="var(--ink)" font-weight="800">${Math.round(inc - exp)} DT</text>
+    </svg>
+    <div class="donut-legend">
+      <div class="donut-leg-item"><span class="donut-dot" style="background:#059669"></span><span>Recettes : <b>${fmt(inc)}</b></span></div>
+      <div class="donut-leg-item"><span class="donut-dot" style="background:#d97706"></span><span>Dépenses : <b>${fmt(exp)}</b></span></div>
+      <div class="donut-leg-item"><span class="donut-dot" style="background:#dc2626"></span><span>Impayés : <b>${fmt(imp)}</b></span></div>
+    </div>
+  </div>`;
+}
+
+function financeMonthlyBarsHtml() {
+  const byM = {};
+  (A.payments || []).forEach(p => { const m = (p.date || '').slice(0, 7); if (m) { byM[m] = byM[m] || { inc: 0, exp: 0 }; byM[m].inc += +p.amount || 0; } });
+  (A.expenses || []).forEach(e => { const m = (e.date || '').slice(0, 7); if (m) { byM[m] = byM[m] || { inc: 0, exp: 0 }; byM[m].exp += +e.amount || 0; } });
+  const months = Object.keys(byM).sort().slice(-6);
+  if (!months.length) return '<p style="color:var(--muted)">Aucune donnée mensuelle.</p>';
+  const max = Math.max(...months.flatMap(m => [byM[m].inc, byM[m].exp]), 1);
+  return `<div class="vbar-chart">
+    ${months.map(m => `
+      <div class="vbar-group">
+        <div class="vbar-pair">
+          <div class="vbar" style="height:${Math.round((byM[m].inc / max) * 125)}px;background:#059669" title="Recettes ${fmt(byM[m].inc)}"></div>
+          <div class="vbar" style="height:${Math.round((byM[m].exp / max) * 125)}px;background:#d97706" title="Dépenses ${fmt(byM[m].exp)}"></div>
+        </div>
+        <span class="vbar-lbl">${m}</span>
+      </div>`).join('')}
+  </div>
+  <div style="display:flex;gap:14px;font-size:12px;margin-top:8px;justify-content:center;color:var(--muted)">
+    <span><b style="color:#059669">■</b> Recettes</span><span><b style="color:#d97706">■</b> Dépenses</span>
+  </div>`;
+}
+
+function printFinanceReport() {
+  const inc = sum(A.payments), exp = sum(A.expenses), imp = sum(A.invoices.filter(i => !i.paid));
+  const w = window.open('');
+  w.document.write(`<!DOCTYPE html><html><head><title>Bilan Financier</title><style>body{font-family:Segoe UI,sans-serif;max-width:780px;margin:30px auto;color:#0f172a}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left;font-size:13px}th{background:#f1f5f9}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0}.box{border:1px solid #cbd5e1;padding:12px;border-radius:8px}</style></head>
+  <body><div style="display:flex;align-items:center;gap:12px;border-bottom:2px solid #0b162c;padding-bottom:12px"><img src="/img/logo.jpg" style="width:48px;height:48px;border-radius:10px"><div><h1 style="margin:0">${esc(S.name)} — Bilan Financier</h1><small>${today()} · ${esc(S.address)}</small></div></div>
+  <div class="grid"><div class="box">Recettes<br><b>${fmt(inc)}</b></div><div class="box">Dépenses<br><b>${fmt(exp)}</b></div><div class="box">Solde Net<br><b>${fmt(inc - exp)}</b></div><div class="box">Impayés<br><b>${fmt(imp)}</b></div></div>
+  <h3>Factures (${A.invoices.length})</h3><table><tr><th>N°</th><th>Date</th><th>Client</th><th>Désignation</th><th>Montant</th><th>Statut</th></tr>${A.invoices.map(i => `<tr><td>${i.no}</td><td>${i.date}</td><td>${esc(i.client)}</td><td>${esc(i.label)}</td><td>${fmt(i.amount)}</td><td>${i.paid ? 'Payée' : 'Impayée'}</td></tr>`).join('')}</table>
+  <h3>Dépenses (${A.expenses.length})</h3><table><tr><th>Date</th><th>Libellé</th><th>Montant</th></tr>${A.expenses.map(e => `<tr><td>${e.date || '—'}</td><td>${esc(e.label)}</td><td>${fmt(e.amount)}</td></tr>`).join('')}</table></body></html>`);
+  w.document.close(); w.print();
+}
+
+async function selectAdminChat(threadId) {
+  adminChatThread = threadId;
+  await markChatThreadRead(threadId);
+}
+async function markChatThreadRead(threadId) {
+  const hasUnread = A.chats.some(c => c.thread === threadId && c.sender_role === 'client' && !c.read_admin);
+  if (!hasUnread) { renderAdmin(); return; }
+  await api('chat/read', 'POST', { thread: threadId });
+  A.chats.forEach(c => { if (c.thread === threadId) c.read_admin = true; });
+  renderAdmin();
+}
+function openNewAdminChat() {
+  const contacts = A.chat_contacts || [];
+  openFloatWindow('Nouvelle conversation', `
+    <form class="form-grid" style="grid-template-columns:1fr" onsubmit="submitNewAdminChat(event)">
+      <div class="field"><label>Destinataire (Parent / Professeur)</label>
+        <select name="thread" required>
+          ${contacts.map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.role === 'prof' ? 'Prof' : 'Parent/Client')} · ${esc(c.email)})</option>`).join('') || '<option value="">Aucun contact</option>'}
+        </select>
+      </div>
+      <div class="field"><label>Message *</label><textarea name="text" required placeholder="Écrivez votre message..."></textarea></div>
+      <button class="btn brand lg">${IC.send} Envoyer & Ouvrir le chat</button>
+    </form>`, 'sm');
+}
+async function submitNewAdminChat(e) {
+  const o = fd(e);
+  if (!o.thread) return;
+  adminChatThread = o.thread;
+  closeModal();
+  await mut(() => api('chat', 'POST', { thread: o.thread, text: o.text }), 'Conversation démarrée !');
+}
+
 async function sendAdminChat(e, threadId) {
   const o = fd(e);
   await mut(() => api('chat', 'POST', { thread: threadId, text: o.text }), 'Réponse envoyée');
@@ -2140,10 +2620,11 @@ function exportSheet(kind) {
   const dt = today();
   if (kind === 'students') {
     downloadCsv(`eleves-excellence-${dt}.csv`,
-      ['Nom', 'Niveau', 'Téléphone', 'Mensualité (DT)', 'Absences', 'Impayés (DT)'],
+      ['Nom', 'Niveau', 'Téléphone', 'Email Parent', 'Mensualité (DT)', 'Absences', 'Retards', 'Impayés (DT)'],
       A.students.map(s => [
-        s.nom, s.niveau || '', s.tel || '', s.fee || 0,
-        A.sessions.reduce((n, x) => n + (x.att && x.att[s.id] === false ? 1 : 0), 0),
+        s.nom, s.niveau || '', s.tel || '', s.parent_email || '', s.fee || 0,
+        A.sessions.reduce((n, x) => n + (x.att && s.id in x.att && normAtt(x.att[s.id]) === 'absent' ? 1 : 0), 0),
+        A.sessions.reduce((n, x) => n + (x.att && s.id in x.att && normAtt(x.att[s.id]) === 'retard' ? 1 : 0), 0),
         sum(A.invoices.filter(i => !i.paid && (i.student_id === s.id || i.client === s.nom)))
       ]));
   } else if (kind === 'invoices') {
@@ -2156,6 +2637,14 @@ function exportSheet(kind) {
       ...A.expenses.map(e => [e.date || '', 'Dépense', e.label, -Math.abs(+e.amount || 0)]),
     ];
     downloadCsv(`bilan-financier-${dt}.csv`, ['Date', 'Type', 'Libellé', 'Montant (DT)'], rows);
+  } else if (kind === 'timetable') {
+    downloadCsv(`emploi-du-temps-${dt}.csv`,
+      ['Jour', 'Horaire', 'Matière', 'Professeur', 'Niveau', 'Salle'],
+      A.timetable.map(t => [t.day, t.time, t.subject, t.teacher, t.level, t.room]));
+  } else if (kind === 'sessions') {
+    downloadCsv(`seances-${dt}.csv`,
+      ['Date', 'Début', 'Fin', 'Durée (h)', 'Salle', 'Professeur', 'Matière', 'Statut Prof', 'Retard Prof (min)'],
+      A.sessions.map(s => [s.date, s.start_time || '', s.end_time || '', s.hours, s.room || '', nameOf(A.teachers, s.teacher), s.subject, s.t_status || '', s.t_late || 0]));
   } else if (kind === 'teachers') {
     downloadCsv(`professeurs-${dt}.csv`,
       ['Nom', 'Matière', 'Téléphone', 'Tarif/h (DT)', 'Email'],
@@ -2167,6 +2656,12 @@ function downloadTemplate(kind) {
   if (kind === 'students') {
     downloadCsv('modele-eleves.csv', ['nom', 'niveau', 'tel', 'mensualite'],
       [['Amine Tounsi', 'Bac Maths', '+216 98 000 111', '140'], ['Salma Kefi', '3ème Sciences', '+216 55 000 222', '120']]);
+  } else if (kind === 'timetable') {
+    downloadCsv('modele-emploi.csv', ['jour', 'heure', 'matiere', 'prof', 'niveau', 'salle'],
+      [['Lundi', '17h00 – 18h30', 'Mathématiques', 'Prof. Karim Belhaj', 'Bac Maths', 'Salle 1'], ['Mardi', '16h00 – 17h30', 'Physique', 'Prof. Amira Jaziri', '3ème Sciences', 'Labo Physique']]);
+  } else if (kind === 'sessions') {
+    downloadCsv('modele-seances.csv', ['date', 'heure', 'prof', 'matiere', 'duree', 'salle'],
+      [[today(), '17:00', 'Prof. Karim Belhaj', 'Maths Bac — Révision', '1.5', 'Salle 1'], [today(), '18:30', 'Prof. Amira Jaziri', 'Chimie — Exercices', '2', 'Labo Physique']]);
   } else {
     downloadCsv('modele-factures.csv', ['client', 'designation', 'montant', 'statut', 'deadline'],
       [['Youssef Ben Ali', 'Mensualité Janvier', '140', 'impayée', today()], ['Nour Trabelsi', 'Pack Révision', '35', 'payée', today()]]);

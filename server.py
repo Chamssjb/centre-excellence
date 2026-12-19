@@ -1,6 +1,6 @@
 """Centre l'Excellence - Modern Web App Server (Python stdlib + SQLite, local & Vercel ready)."""
 import base64, hashlib, hmac, json, mimetypes, os, re, secrets, sqlite3, threading, time, uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -13,7 +13,7 @@ DB_PATH = '/tmp/data.db' if IS_VERCEL else os.path.join(BASE, 'data.db')
 PORT = int(os.environ.get('PORT', 8000))
 HOST = os.environ.get('HOST', '0.0.0.0')
 SECRET = os.environ.get('SESSION_SECRET', 'ce-excellence-2026-hmac-key-v2').encode()
-KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats']
+KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests']
 
 lock = threading.Lock()
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
@@ -32,6 +32,8 @@ DEFAULT_SITE = {
     'map': 'Avenue Habib Bourguiba, Tunis',
     'about': "Centre l'Excellence réunit des professeurs agrégés et expérimentés, des groupes réduits (max 12 élèves), un suivi rigoureux des absences en temps réel et une bibliothèque complète de manuels et packs de révision conformes aux programmes officiels tunisiens.",
     'hero_image': '/img/hero.jpg',
+    'rooms_count': 5,
+    'rooms': ['Salle 1', 'Salle 2', 'Salle 3', 'Labo Physique', 'Grande Salle'],
 }
 
 DEFAULT_PRODUCTS = [
@@ -119,16 +121,68 @@ DEFAULT_GIFTS = [
 ]
 
 
+TUNIS_TZ = timezone(timedelta(hours=1))
+
+
+def now_tunis():
+    return datetime.now(TUNIS_TZ)
+
+
 def now_iso():
-    return datetime.now().strftime('%Y-%m-%d %H:%M')
+    return now_tunis().strftime('%Y-%m-%d %H:%M')
 
 
 def today():
-    return date.today().isoformat()
+    return now_tunis().date().isoformat()
 
 
 def day_offset(days):
-    return (date.today() - timedelta(days=days)).isoformat()
+    return (now_tunis().date() - timedelta(days=days)).isoformat()
+
+
+def calc_end_time(start_time, hours):
+    st = str(start_time or '17:00').strip()
+    m = re.match(r'^(\d{1,2}):(\d{2})$', st)
+    hh, mm = (int(m.group(1)), int(m.group(2))) if m else (17, 0)
+    total_min = (hh * 60 + mm + int(round(num(hours, 1.5) * 60))) % (24 * 60)
+    return '%02d:%02d' % (total_min // 60, total_min % 60)
+
+
+def parse_session_window(date_str, start_time, hours):
+    try:
+        d = datetime.strptime(clean(date_str, 10), '%Y-%m-%d').date()
+    except Exception:
+        d = now_tunis().date()
+    st = str(start_time or '17:00').strip()
+    m = re.match(r'^(\d{1,2}):(\d{2})$', st)
+    hh, mm = (int(m.group(1)), int(m.group(2))) if m else (17, 0)
+    hh = max(0, min(23, hh))
+    mm = max(0, min(59, mm))
+    start_dt = datetime(d.year, d.month, d.day, hh, mm, tzinfo=TUNIS_TZ)
+    end_dt = start_dt + timedelta(minutes=int(round(num(hours, 1.5) * 60)))
+    return start_dt, end_dt
+
+
+def normalize_rooms(count, rooms_raw):
+    try:
+        c = int(num(count, 5))
+    except Exception:
+        c = 5
+    c = max(1, min(50, c))
+    if isinstance(rooms_raw, str):
+        items = [clean(x, 60) for x in rooms_raw.split(',') if clean(x, 60)]
+    elif isinstance(rooms_raw, list):
+        items = [clean(x, 60) for x in rooms_raw if clean(x, 60)]
+    else:
+        items = []
+    while len(items) < c:
+        idx = len(items) + 1
+        candidate = f'Salle {idx}'
+        while candidate in items:
+            idx += 1
+            candidate = f'Salle {idx}'
+        items.append(candidate)
+    return c, items[:c]
 
 
 def hash_pw(pw, salt):
@@ -192,6 +246,9 @@ def site():
     s = json.loads(db.execute("SELECT v FROM settings WHERE k='site'").fetchone()['v'])
     for k, v in DEFAULT_SITE.items():
         s.setdefault(k, v)
+    rc, rl = normalize_rooms(s.get('rooms_count', len(s.get('rooms') or []) or 5), s.get('rooms'))
+    s['rooms_count'] = rc
+    s['rooms'] = rl
     return s
 
 
@@ -272,7 +329,7 @@ def seed_demo_data():
     ]
     students = [put('students', {'id': sid, 'nom': n, 'niveau': lv, 'tel': tel, 'fee': fee, 'parent_email': pe, 'user_id': puid}) for sid, n, lv, tel, fee, pe, puid in s_defs]
 
-    # Demo sessions in current month (supports 'present', 'retard', 'absent')
+    # Demo sessions in current month (supports 'present', 'retard', 'absent', start_time, end_time, room)
     d1 = mth + '-02'
     d2 = mth + '-05'
     d3 = mth + '-07'
@@ -281,11 +338,30 @@ def seed_demo_data():
     s0, s1, s2, s3, s4, s5 = [s['id'] for s in students]
     t0, t1, t2 = [t['id'] for t in teachers]
 
-    put('sessions', {'id': 'ses-1', 'date': d1, 'teacher': t0, 'subject': 'Maths Bac — Analyse', 'hours': 2.0, 'tp': True, 't_status': 'present', 't_late': 0, 'att': {s0: 'present', s2: 'present', s5: 'present'}})
-    put('sessions', {'id': 'ses-2', 'date': d2, 'teacher': t1, 'subject': 'Physique — Électricité', 'hours': 2.0, 'tp': True, 't_status': 'retard', 't_late': 10, 'att': {s0: 'present', s1: 'absent', s2: 'retard', s4: 'present'}})
-    put('sessions', {'id': 'ses-3', 'date': d3, 'teacher': t0, 'subject': 'Maths Bac — Probabilités', 'hours': 2.0, 'tp': True, 't_status': 'present', 't_late': 0, 'att': {s0: 'present', s2: 'absent', s5: 'present'}})
-    put('sessions', {'id': 'ses-4', 'date': d4, 'teacher': t2, 'subject': 'Français — Méthodologie Essai', 'hours': 1.5, 'tp': True, 't_status': 'present', 't_late': 0, 'att': {s1: 'present', s3: 'retard', s4: 'present'}})
-    put('sessions', {'id': 'ses-5', 'date': d5, 'teacher': t1, 'subject': 'Chimie — Cinétique', 'hours': 1.5, 'tp': True, 't_status': 'present', 't_late': 0, 'att': {s0: 'present', s1: 'present', s2: 'present', s5: 'absent'}})
+    put('sessions', {'id': 'ses-1', 'date': d1, 'start_time': '17:00', 'end_time': calc_end_time('17:00', 2.0), 'room': 'Salle 1', 'teacher': t0, 'subject': 'Maths Bac — Analyse', 'hours': 2.0, 'tp': True, 't_status': 'present', 't_late': 0, 'attendance_done': True, 'att': {s0: 'present', s2: 'present', s5: 'present'}})
+    put('sessions', {'id': 'ses-2', 'date': d2, 'start_time': '17:30', 'end_time': calc_end_time('17:30', 2.0), 'room': 'Labo Physique', 'teacher': t1, 'subject': 'Physique — Électricité', 'hours': 2.0, 'tp': True, 't_status': 'retard', 't_late': 10, 'attendance_done': True, 'att': {s0: 'present', s1: 'absent', s2: 'retard', s4: 'present'}})
+    put('sessions', {'id': 'ses-3', 'date': d3, 'start_time': '17:00', 'end_time': calc_end_time('17:00', 2.0), 'room': 'Salle 1', 'teacher': t0, 'subject': 'Maths Bac — Probabilités', 'hours': 2.0, 'tp': True, 't_status': 'present', 't_late': 0, 'attendance_done': True, 'att': {s0: 'present', s2: 'absent', s5: 'present'}})
+    put('sessions', {'id': 'ses-4', 'date': d4, 'start_time': '15:00', 'end_time': calc_end_time('15:00', 1.5), 'room': 'Salle 2', 'teacher': t2, 'subject': 'Français — Méthodologie Essai', 'hours': 1.5, 'tp': True, 't_status': 'present', 't_late': 0, 'attendance_done': True, 'att': {s1: 'present', s3: 'retard', s4: 'present'}})
+    put('sessions', {'id': 'ses-5', 'date': d5, 'start_time': '09:00', 'end_time': calc_end_time('09:00', 1.5), 'room': 'Labo Physique', 'teacher': t1, 'subject': 'Chimie — Cinétique', 'hours': 1.5, 'tp': True, 't_status': 'present', 't_late': 0, 'attendance_done': True, 'att': {s0: 'present', s1: 'present', s2: 'present', s5: 'absent'}})
+
+    # Live ongoing session for Prof. Karim (inside the 15-min attendance window!)
+    live_start = (now_tunis() - timedelta(minutes=3)).strftime('%H:%M')
+    put('sessions', {
+        'id': 'ses-live', 'date': today(), 'start_time': live_start,
+        'end_time': calc_end_time(live_start, 1.5), 'room': 'Salle 1',
+        'teacher': t0, 'subject': 'Maths Bac — Séance en direct', 'hours': 1.5,
+        'tp': True, 't_status': 'pending', 't_late': 0, 'att': {},
+        'attendance_done': False, 'by': 'admin'
+    })
+
+    # Demo pending session request from Prof. Amira
+    put('session_requests', {
+        'id': 'sreq-1', 'date': (now_tunis().date() + timedelta(days=2)).isoformat(),
+        'start_time': '16:00', 'hours': 1.5, 'room': 'Labo Physique',
+        'teacher': t1, 'teacher_name': 'Prof. Amira Jaziri',
+        'subject': 'Physique — Révision Dipôle RC', 'notes': 'Séance supplémentaire avant le devoir de synthèse.',
+        'status': 'attente', 'created_at': now_iso()
+    })
 
     # Demo invoices & payments (link parent account Sonia Ben Ali to Youssef & Mehdi for payment tracking demo)
     dl_soon = (date.today() + timedelta(days=4)).isoformat()
@@ -401,6 +477,9 @@ def init():
                 p['description'] = img_map[idx % len(img_map)][3]; changed = True
             if changed:
                 put('products', p)
+    if not lst('timetable'):
+        for idx, item in enumerate(DEFAULT_TIMETABLE, 1):
+            put('timetable', {'id': f'tt-{idx}', **item})
     if not lst('students') and not lst('teachers'):
         seed_demo_data()
     db.commit()
@@ -414,75 +493,142 @@ def norm_att(v):
     return 'absent'
 
 
-def save_session_and_alert(b, actor_role='admin'):
-    """Save a session (with present/retard/absent for teacher & students) and dispatch Admin + Parent alerts (Notif + Chat + Tel/Gmail info)."""
-    tid = clean(b.get('teacher'), 40)
+def sync_auto_teacher_absences():
+    """Auto-mark teacher ABSENT if they did not submit attendance within 15 minutes of session start."""
+    now = now_tunis()
+    teas = {t['id']: t['nom'] for t in lst('teachers')}
+    for s in lst('sessions'):
+        if s.get('attendance_done'):
+            continue
+        if s.get('t_status') != 'pending':
+            continue
+        start_dt, _ = parse_session_window(s.get('date'), s.get('start_time', '17:00'), s.get('hours', 1.5))
+        elapsed_min = (now - start_dt).total_seconds() / 60.0
+        if elapsed_min > 15:
+            s['t_status'] = 'absent'
+            s['tp'] = False
+            s['auto_absent'] = True
+            s['attendance_done'] = True
+            s['att_mode'] = 'auto_15min'
+            put('sessions', s)
+            t_name = teas.get(s.get('teacher'), 'Professeur')
+            notify(
+                "Absence Prof automatique (15 min)",
+                f"{t_name} n'a pas fait l'appel dans les 15 min ({s.get('subject', '')} · {s.get('date')} {s.get('start_time', '')})",
+                '#/admin/ses', role='admin'
+            )
+
+
+def find_room_conflict(date_str, start_time, hours, room, exclude_id=None):
+    if not room:
+        return None
+    new_s, new_e = parse_session_window(date_str, start_time, hours)
+    for x in lst('sessions'):
+        if exclude_id and x.get('id') == exclude_id:
+            continue
+        if x.get('date') == date_str and (x.get('room') or '').lower() == room.lower():
+            ex_s, ex_e = parse_session_window(x.get('date'), x.get('start_time', '17:00'), x.get('hours', 1.5))
+            if new_s < ex_e and ex_s < new_e:
+                return x
+    return None
+
+
+def save_session_and_alert(b, actor_role='admin', existing_session=None, att_mode=None):
+    """Save or update a session (with present/retard/absent for teacher & students) and dispatch Admin + Parent alerts."""
+    if existing_session:
+        tid = existing_session.get('teacher')
+        subj = existing_session.get('subject') or 'Cours'
+        s_date = existing_session.get('date') or today()
+        start_time = existing_session.get('start_time') or '17:00'
+        hours = num(existing_session.get('hours'), 1.5)
+        room = existing_session.get('room') or 'Salle 1'
+    else:
+        tid = clean(b.get('teacher'), 40)
+        subj = clean(b.get('subject'), 120) or ''
+        s_date = clean(b.get('date'), 10) or today()
+        start_time = clean(b.get('start_time'), 5) or '17:00'
+        hours = num(b.get('hours'), 1.5)
+        room = clean(b.get('room'), 60) or (site()['rooms'][0] if site().get('rooms') else 'Salle 1')
+
     t = get('teachers', tid)
     t_name = t['nom'] if t else 'Professeur'
-    t_status = clean(b.get('t_status'), 20)
-    if t_status not in ('present', 'retard', 'absent'):
-        t_status = 'present' if b.get('tp', True) else 'absent'
-    tp = t_status != 'absent'
-    t_late = int(num(b.get('t_late'), 0)) if t_status == 'retard' else 0
+    if not subj:
+        subj = t.get('matiere') if t else 'Cours'
+
+    end_time = calc_end_time(start_time, hours)
     raw_att = b.get('att') or {}
     att = {k: norm_att(v) for k, v in raw_att.items()}
-    subj = clean(b.get('subject'), 120) or (t.get('matiere') if t else 'Cours')
-    s_date = clean(b.get('date'), 10) or today()
-    hours = num(b.get('hours'), 1.5)
+    attendance_done = bool(b.get('attendance_done', True if att else False))
+
+    t_status = clean(b.get('t_status'), 20)
+    if t_status not in ('present', 'retard', 'absent', 'pending'):
+        t_status = ('pending' if not attendance_done else ('present' if b.get('tp', True) else 'absent'))
+    tp = t_status != 'absent'
+    t_late = int(num(b.get('t_late'), 0)) if t_status == 'retard' else 0
 
     studs = {s['id']: s for s in lst('students')}
     alerts = []
     abs_names, ret_names = [], []
-    for sid, st_val in att.items():
-        if st_val in ('absent', 'retard'):
-            st = studs.get(sid)
-            if not st:
-                continue
-            if st_val == 'absent':
-                abs_names.append(st['nom'])
-                msg_txt = f"Alerte Absence — {st['nom']} a été marqué(e) ABSENT(E) à la séance « {subj} » du {s_date} ({t_name})."
-                title = f"Absence : {st['nom']}"
-            else:
-                ret_names.append(st['nom'])
-                msg_txt = f"Alerte Retard — {st['nom']} est arrivé(e) EN RETARD à la séance « {subj} » du {s_date} ({t_name})."
-                title = f"Retard : {st['nom']}"
-            # 1. Notify parent in-app + background if linked user exists
-            puid = st.get('user_id')
-            if not puid and st.get('parent_email'):
-                ur = db.execute('SELECT id FROM users WHERE email=?', (st['parent_email'].lower(),)).fetchone()
-                if ur:
-                    puid = ur['id']
-            if puid:
-                notify(title, msg_txt, '#/account', user_id=puid)
-                # 2. Send automatic message into parent's Live Chat
-                put('chats', {
-                    'thread': puid, 'sender_name': f"Centre l'Excellence ({t_name})",
-                    'sender_role': 'admin', 'text': msg_txt, 'at': now_iso(), 'read_admin': True
+    if attendance_done:
+        for sid, st_val in att.items():
+            if st_val in ('absent', 'retard'):
+                st = studs.get(sid)
+                if not st:
+                    continue
+                if st_val == 'absent':
+                    abs_names.append(st['nom'])
+                    msg_txt = f"Alerte Absence — {st['nom']} a été marqué(e) ABSENT(E) à la séance « {subj} » du {s_date} à {start_time} ({room}, {t_name})."
+                    title = f"Absence : {st['nom']}"
+                else:
+                    ret_names.append(st['nom'])
+                    msg_txt = f"Alerte Retard — {st['nom']} est arrivé(e) EN RETARD à la séance « {subj} » du {s_date} à {start_time} ({room}, {t_name})."
+                    title = f"Retard : {st['nom']}"
+                puid = st.get('user_id')
+                if not puid and st.get('parent_email'):
+                    ur = db.execute('SELECT id FROM users WHERE email=?', (st['parent_email'].lower(),)).fetchone()
+                    if ur:
+                        puid = ur['id']
+                if puid:
+                    notify(title, msg_txt, '#/account', user_id=puid)
+                    put('chats', {
+                        'thread': puid, 'sender_name': f"Centre l'Excellence ({t_name})",
+                        'sender_role': 'admin', 'text': msg_txt, 'at': now_iso(), 'read_admin': True
+                    })
+                alerts.append({
+                    'student': st['nom'], 'status': st_val, 'tel': st.get('tel', ''),
+                    'email': st.get('parent_email', ''), 'message': msg_txt
                 })
-            alerts.append({
-                'student': st['nom'], 'status': st_val, 'tel': st.get('tel', ''),
-                'email': st.get('parent_email', ''), 'message': msg_txt
-            })
 
-    doc = put('sessions', {
-        'date': s_date, 'teacher': tid, 'subject': subj, 'hours': hours,
+    doc_data = {
+        'date': s_date, 'start_time': start_time, 'end_time': end_time, 'room': room,
+        'teacher': tid, 'subject': subj, 'hours': hours,
         'tp': tp, 't_status': t_status, 't_late': t_late, 'att': att,
-        'by': actor_role, 'alerts': alerts
-    })
+        'attendance_done': attendance_done, 'by': actor_role, 'alerts': alerts,
+        'att_mode': att_mode or ('auto_appel' if actor_role == 'prof' else 'admin'),
+        'auto_absent': False,
+    }
+    if existing_session:
+        doc_data['id'] = existing_session['id']
+        doc_data['submitted_at'] = now_iso()
+    doc = put('sessions', doc_data)
 
-    # Notify Admin immediately with full summary (especially when logged by Prof!)
-    parts = [f"{t_name} ({'Présent' if t_status == 'present' else f'Retard {t_late}min' if t_status == 'retard' else 'ABSENT'}) · {subj}"]
-    if abs_names:
-        parts.append('Absents: ' + ', '.join(abs_names))
-    if ret_names:
-        parts.append('Retards: ' + ', '.join(ret_names))
-    notify("Appel enregistré — " + s_date, ' | '.join(parts), '#/admin/ses', role='admin')
-
-    # Also notify Teacher if logged by Admin
-    if actor_role == 'admin':
+    if attendance_done:
+        t_lbl = 'Présent' if t_status == 'present' else (f'Retard {t_late}min' if t_status == 'retard' else 'ABSENT')
+        parts = [f"{t_name} ({t_lbl}) · {subj} ({room}, {start_time})"]
+        if abs_names:
+            parts.append('Absents: ' + ', '.join(abs_names))
+        if ret_names:
+            parts.append('Retards: ' + ', '.join(ret_names))
+        notify("Appel enregistré — " + s_date, ' | '.join(parts), '#/admin/ses', role='admin')
+    else:
         tu = db.execute('SELECT id FROM users WHERE teacher_id=?', (tid,)).fetchone()
         if tu:
-            notify("Nouvelle séance enregistrée", f"{s_date} · {subj} ({hours}h)", '#/prof', user_id=tu['id'])
+            notify("Nouvelle séance planifiée", f"{s_date} à {start_time} · {subj} ({room}, {hours}h)", '#/prof', user_id=tu['id'])
+
+    if actor_role == 'admin' and attendance_done:
+        tu = db.execute('SELECT id FROM users WHERE teacher_id=?', (tid,)).fetchone()
+        if tu:
+            notify("Séance enregistrée", f"{s_date} à {start_time} · {subj} ({hours}h)", '#/prof', user_id=tu['id'])
 
     return doc, alerts
 
@@ -493,9 +639,9 @@ def summary(tid, mth):
         return None
     studs = {s['id']: s['nom'] for s in lst('students')}
     ss = [s for s in lst('sessions') if s['teacher'] == tid and s['date'].startswith(mth)]
-    hours = sum(num(s['hours']) for s in ss if s.get('tp'))
+    hours = sum(num(s['hours']) for s in ss if s.get('tp') and s.get('t_status') != 'absent')
     t_retards = sum(1 for s in ss if s.get('t_status') == 'retard')
-    t_absences = sum(1 for s in ss if not s.get('tp') or s.get('t_status') == 'absent')
+    t_absences = sum(1 for s in ss if s.get('t_status') == 'absent')
     seen, pres, ret, absn = set(), 0, 0, 0
     for s in ss:
         for i, v in s.get('att', {}).items():
@@ -510,9 +656,14 @@ def summary(tid, mth):
     due = hours * num(t['rate'])
     paid = sum(num(e['amount']) for e in lst('expenses') if e.get('teacher') == tid and e.get('month') == mth)
     out = [{
-        'id': s['id'], 'date': s['date'], 'subject': s.get('subject', ''), 'hours': s['hours'],
+        'id': s['id'], 'date': s['date'], 'start_time': s.get('start_time', '17:00'),
+        'end_time': s.get('end_time') or calc_end_time(s.get('start_time', '17:00'), s.get('hours', 1.5)),
+        'room': s.get('room', 'Salle 1'),
+        'subject': s.get('subject', ''), 'hours': s['hours'],
         'tp': s.get('tp'), 't_status': s.get('t_status') or ('present' if s.get('tp') else 'absent'),
         't_late': s.get('t_late', 0), 'alerts': s.get('alerts', []),
+        'attendance_done': s.get('attendance_done', bool(s.get('att'))),
+        'auto_absent': s.get('auto_absent', False),
         'present': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'present'],
         'retard': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'retard'],
         'absent': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'absent']
@@ -736,7 +887,15 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {'error': 'Message vide'})
             is_adm = bool(u and u['role'] == 'admin')
             thread = clean(b.get('thread'), 60) if is_adm else (u['id'] if u else clean(b.get('guest'), 40) or 'guest')
+            if is_adm and not thread:
+                return self.send(400, {'error': 'Destinataire requis'})
             sname = "Centre l'Excellence" if is_adm else (u['name'] if u else clean(b.get('name'), 60) or 'Visiteur')
+            # When admin replies, mark all existing messages in this thread as read!
+            if is_adm:
+                for c_msg in lst('chats'):
+                    if c_msg.get('thread') == thread and not c_msg.get('read_admin'):
+                        c_msg['read_admin'] = True
+                        put('chats', c_msg)
             msg = put('chats', {
                 'thread': thread, 'sender_name': sname, 'sender_role': 'admin' if is_adm else 'client',
                 'text': text, 'at': now_iso(), 'read_admin': is_adm
@@ -747,12 +906,22 @@ class H(BaseHTTPRequestHandler):
                 notify("Message Chat en direct", f"{sname} : {text[:80]}", '#/admin/chat', role='admin')
             return self.send(200, {'ok': 1, 'message': msg})
 
+        if m == 'POST' and path == 'chat/read':
+            if not u or u['role'] != 'admin':
+                return self.send(403, {'error': 'Accès refusé'})
+            thread = clean(self.body().get('thread'), 60)
+            for c_msg in lst('chats'):
+                if c_msg.get('thread') == thread and not c_msg.get('read_admin'):
+                    c_msg['read_admin'] = True
+                    put('chats', c_msg)
+            return self.send(200, {'ok': 1})
+
         if m == 'GET' and path == 'student/portal':
             claims = lst('claims')
             if u:
                 claims = [c for c in claims if c.get('user') == u['id']]
             return self.send(200, {
-                'timetable': DEFAULT_TIMETABLE,
+                'timetable': lst('timetable'),
                 'exams': DEFAULT_EXAMS,
                 'gifts': DEFAULT_GIFTS,
                 'claims': claims
@@ -797,11 +966,27 @@ class H(BaseHTTPRequestHandler):
             tel = clean(b.get('tel'), 30)
             if not nom or not tel:
                 return self.send(400, {'error': 'Nom et téléphone requis'})
+            is_admin = bool(u and u['role'] == 'admin')
             rec = put('registrations', {
-                'date': today(), 'status': 'attente', 'user': u['id'] if u else None,
+                'date': today(), 'status': 'acceptée' if is_admin else 'attente', 'user': u['id'] if u else None,
                 **{k: clean(b.get(k)) for k in ['nom', 'prenom', 'naissance', 'niveau', 'matieres', 'parent', 'tel', 'email', 'notes']}
             })
             full = (rec.get('prenom', '') + ' ' + rec['nom']).strip()
+            if is_admin:
+                puid = None
+                em = clean(b.get('email'), 120).lower()
+                pw = str(b.get('password', ''))
+                if em and '@' in em:
+                    existing = db.execute('SELECT id FROM users WHERE email=?', (em,)).fetchone()
+                    if existing:
+                        puid = existing['id']
+                    elif len(pw) >= 6:
+                        puid = add_user(em, full, 'client', None, pw)
+                put('students', {
+                    'nom': full, 'niveau': rec.get('niveau', ''), 'tel': tel, 'fee': num(b.get('fee')),
+                    'matieres': rec.get('matieres', ''), 'parent_email': em, 'user_id': puid
+                })
+                return self.send(200, {'ok': 1, 'direct': True})
             notify("Nouvelle inscription", f"{full} ({rec.get('niveau', '')}) — Tél: {tel}", '#/admin/reg', role='admin')
             if u:
                 notify("Inscription envoyée", f"Votre demande pour {full} est en cours d'examen.", '#/account', user_id=u['id'])
@@ -907,16 +1092,18 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': 1})
 
         if m == 'GET' and path == 'summary':
+            sync_auto_teacher_absences()
             tid = q.get('teacher') if u['role'] == 'admin' else u['teacher_id']
             if u['role'] not in ('admin', 'prof') or not tid:
                 return self.send(403, {'error': 'Accès refusé'})
             s = summary(tid, q.get('month') or today()[:7])
             return self.send(200, s) if s else self.send(404, {'error': 'Introuvable'})
 
-        # ----- TEACHER PORTAL: View own schedule, students & submit attendance directly -----
+        # ----- TEACHER PORTAL: View own sessions, request sessions, submit attendance within 15 min -----
         if m == 'GET' and path == 'prof/dashboard':
             if u['role'] not in ('prof', 'admin'):
                 return self.send(403, {'error': 'Accès refusé'})
+            sync_auto_teacher_absences()
             tid = q.get('teacher') if u['role'] == 'admin' else u['teacher_id']
             if not tid:
                 return self.send(400, {'error': 'Professeur introuvable'})
@@ -924,20 +1111,107 @@ class H(BaseHTTPRequestHandler):
             if not s:
                 return self.send(404, {'error': 'Introuvable'})
             t_nom = s['teacher']['nom']
-            sched = [x for x in DEFAULT_TIMETABLE if t_nom.lower() in x['teacher'].lower() or x['teacher'] == 'Équipe Excellence']
+            sched = [x for x in lst('timetable') if t_nom.lower() in (x.get('teacher') or '').lower() or x.get('teacher') == 'Équipe Excellence']
+            now = now_tunis()
+            my_sessions = []
+            for ses in lst('sessions'):
+                if ses.get('teacher') != tid:
+                    continue
+                st_dt, en_dt = parse_session_window(ses.get('date'), ses.get('start_time', '17:00'), ses.get('hours', 1.5))
+                elapsed = (now - st_dt).total_seconds() / 60.0
+                if ses.get('attendance_done'):
+                    w_state = 'done'
+                elif elapsed < 0:
+                    w_state = 'upcoming'
+                elif elapsed <= 15:
+                    w_state = 'open'
+                else:
+                    w_state = 'closed'
+                my_sessions.append({
+                    **ses,
+                    'start_time': ses.get('start_time', '17:00'),
+                    'end_time': ses.get('end_time') or calc_end_time(ses.get('start_time', '17:00'), ses.get('hours', 1.5)),
+                    'room': ses.get('room', 'Salle 1'),
+                    'window_state': w_state,
+                    'minutes_left': max(0, int(round(15 - elapsed))) if w_state == 'open' else 0,
+                    'minutes_until': max(0, int(round(-elapsed))) if w_state == 'upcoming' else 0,
+                })
+            my_sessions.sort(key=lambda x: (x.get('date', ''), x.get('start_time', '')), reverse=True)
+            my_requests = [r for r in lst('session_requests') if r.get('teacher') == tid]
+            my_requests.sort(key=lambda x: x.get('created_at', ''), reverse=True)
             return self.send(200, {
                 'summary': s,
                 'schedule': sched,
+                'my_sessions': my_sessions,
+                'my_requests': my_requests,
+                'rooms': site()['rooms'],
                 'students': [{'id': x['id'], 'nom': x['nom'], 'niveau': x.get('niveau', ''), 'tel': x.get('tel', ''), 'parent_email': x.get('parent_email', '')} for x in lst('students')]
             })
 
-        if m == 'POST' and path == 'prof/session':
+        if m == 'POST' and path == 'prof/request_session':
+            if u['role'] != 'prof':
+                return self.send(403, {'error': 'Réservé aux professeurs'})
+            b = self.body()
+            s_date = clean(b.get('date'), 10) or today()
+            start_time = clean(b.get('start_time'), 5) or '17:00'
+            subj = clean(b.get('subject'), 120) or 'Séance supplémentaire'
+            hours = num(b.get('hours'), 1.5)
+            room = clean(b.get('room'), 60) or (site()['rooms'][0] if site().get('rooms') else 'Salle 1')
+            req = put('session_requests', {
+                'date': s_date, 'start_time': start_time, 'hours': hours, 'room': room,
+                'teacher': u['teacher_id'], 'teacher_name': u['name'], 'subject': subj,
+                'notes': clean(b.get('notes'), 300), 'status': 'attente', 'created_at': now_iso()
+            })
+            notify("Demande de séance (Prof)", f"{u['name']} demande : {subj} le {s_date} à {start_time} ({room})", '#/admin/ses', role='admin')
+            return self.send(200, {'ok': 1, 'request': req})
+
+        if m == 'POST' and path == 'prof/attendance':
             if u['role'] not in ('prof', 'admin'):
                 return self.send(403, {'error': 'Accès refusé'})
+            sync_auto_teacher_absences()
             b = self.body()
+            sid = clean(b.get('session_id'), 40)
+            s = get('sessions', sid)
+            if not s:
+                return self.send(404, {'error': 'Séance introuvable'})
             if u['role'] == 'prof':
-                b['teacher'] = u['teacher_id']
-            doc, alerts = save_session_and_alert(b, actor_role=u['role'])
+                if s.get('teacher') != u['teacher_id']:
+                    return self.send(403, {'error': 'Cette séance ne vous appartient pas'})
+                if s.get('attendance_done'):
+                    return self.send(400, {'error': "L'appel a déjà été enregistré pour cette séance."})
+                st_dt, _ = parse_session_window(s.get('date'), s.get('start_time', '17:00'), s.get('hours', 1.5))
+                elapsed = (now_tunis() - st_dt).total_seconds() / 60.0
+                if elapsed < 0:
+                    return self.send(403, {'error': f"L'appel ouvre à {s.get('start_time', '17:00')} (pendant 15 minutes)."})
+                if elapsed > 15:
+                    return self.send(403, {'error': "Délai de 15 minutes dépassé pour faire l'appel. Contactez l'administration."})
+                # Auto-mark teacher presence or retard based on elapsed time!
+                if elapsed <= 5:
+                    t_status, t_late = 'present', 0
+                else:
+                    t_status, t_late = 'retard', int(round(elapsed))
+                att_mode = 'auto_appel'
+            else:
+                t_status = clean(b.get('t_status'), 20) or s.get('t_status') or 'present'
+                t_late = int(num(b.get('t_late'), s.get('t_late', 0)))
+                att_mode = 'admin'
+            payload = {'att': b.get('att') or {}, 't_status': t_status, 't_late': t_late, 'attendance_done': True}
+            doc, alerts = save_session_and_alert(payload, actor_role=u['role'], existing_session=s, att_mode=att_mode)
+            return self.send(200, {'ok': 1, 'session': doc, 'alerts': alerts})
+
+        if m == 'POST' and path == 'prof/session':
+            if u['role'] != 'admin':
+                return self.send(403, {'error': "Seul l'administrateur peut créer une séance. Envoyez une demande de séance."})
+            b = self.body()
+            s_date = clean(b.get('date'), 10) or today()
+            start_time = clean(b.get('start_time'), 5) or '17:00'
+            hours = num(b.get('hours'), 1.5)
+            room = clean(b.get('room'), 60) or (site()['rooms'][0] if site().get('rooms') else 'Salle 1')
+            if not b.get('force'):
+                conflict = find_room_conflict(s_date, start_time, hours, room)
+                if conflict:
+                    return self.send(400, {'error': f"Salle « {room} » déjà occupée le {s_date} ({conflict.get('start_time')}–{conflict.get('end_time')} : {conflict.get('subject')})."})
+            doc, alerts = save_session_and_alert(b, actor_role='admin')
             return self.send(200, {'ok': 1, 'session': doc, 'alerts': alerts})
 
         # ----- ADMIN ONLY -----
@@ -946,7 +1220,10 @@ class H(BaseHTTPRequestHandler):
 
         # Single batched endpoint so Admin never spawns 9 concurrent serverless containers
         if m == 'GET' and path == 'admin/all':
+            sync_auto_teacher_absences()
             out = {k: lst(k) for k in KINDS}
+            out['site'] = site()
+            out['chat_contacts'] = [dict(r) for r in db.execute("SELECT id, name, email, role FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
             rows = db.execute(
                 'SELECT * FROM notifications WHERE user_id=? OR role=? ORDER BY created_at DESC, rowid DESC LIMIT 40',
                 (u['id'], u['role'])
@@ -984,6 +1261,49 @@ class H(BaseHTTPRequestHandler):
                 make_invoice(client, label or 'Facture importée', amt, is_paid,
                              inv_date=clean(r.get('date'), 10) or today(),
                              deadline=clean(r.get('deadline') or r.get('echeance'), 10) or None)
+                added += 1
+            return self.send(200, {'ok': 1, 'imported': added})
+
+        if m == 'POST' and path == 'import/timetable':
+            rows = self.body().get('rows') or []
+            added = 0
+            for r in rows[:500]:
+                day = clean(r.get('day') or r.get('jour'), 30)
+                subj = clean(r.get('subject') or r.get('matiere'), 120)
+                if not day or not subj:
+                    continue
+                put('timetable', {
+                    'day': day,
+                    'time': clean(r.get('time') or r.get('heure') or r.get('horaire'), 40) or '17h00 – 18h30',
+                    'subject': subj,
+                    'teacher': clean(r.get('teacher') or r.get('prof') or r.get('professeur'), 80) or 'Équipe Excellence',
+                    'level': clean(r.get('level') or r.get('niveau'), 60) or 'Tous niveaux',
+                    'room': clean(r.get('room') or r.get('salle'), 60) or (site()['rooms'][0] if site().get('rooms') else 'Salle 1')
+                })
+                added += 1
+            return self.send(200, {'ok': 1, 'imported': added})
+
+        if m == 'POST' and path == 'import/sessions':
+            rows = self.body().get('rows') or []
+            teas = lst('teachers')
+            default_room = site()['rooms'][0] if site().get('rooms') else 'Salle 1'
+            added = 0
+            for r in rows[:500]:
+                s_date = clean(r.get('date'), 10) or today()
+                st_time = clean(r.get('start_time') or r.get('heure') or r.get('debut'), 5) or '17:00'
+                t_raw = clean(r.get('teacher') or r.get('prof') or r.get('professeur'), 80)
+                matched = next((t for t in teas if t['id'] == t_raw or t['nom'].lower() == t_raw.lower() or (t_raw and t_raw.lower() in t['nom'].lower())), teas[0] if teas else None)
+                if not matched:
+                    continue
+                hours = num(r.get('hours') or r.get('duree'), 1.5)
+                subj = clean(r.get('subject') or r.get('matiere'), 120) or matched.get('matiere') or 'Cours'
+                room = clean(r.get('room') or r.get('salle'), 60) or default_room
+                put('sessions', {
+                    'date': s_date, 'start_time': st_time, 'end_time': calc_end_time(st_time, hours),
+                    'room': room, 'teacher': matched['id'], 'subject': subj, 'hours': hours,
+                    'tp': True, 't_status': 'pending', 't_late': 0, 'att': {},
+                    'attendance_done': False, 'by': 'admin'
+                })
                 added += 1
             return self.send(200, {'ok': 1, 'imported': added})
 
@@ -1029,6 +1349,19 @@ class H(BaseHTTPRequestHandler):
                     return self.send(200, t)
                 if kind == 'students':
                     b['fee'] = num(b.get('fee'))
+                    pw = str(b.pop('account_password', '') or '')
+                    em = clean(b.get('parent_email') or b.get('email'), 120).lower()
+                    if em:
+                        b['parent_email'] = em
+                        if '@' in em:
+                            existing = db.execute('SELECT id FROM users WHERE email=?', (em,)).fetchone()
+                            if existing:
+                                b['user_id'] = existing['id']
+                            elif len(pw) >= 6:
+                                b['user_id'] = add_user(em, clean(b.get('nom'), 80) or em, 'client', None, pw)
+                                notify("Bienvenue sur Centre l'Excellence",
+                                       "Votre compte élève/parent a été créé directement par l'administration.",
+                                       '#/account', user_id=b['user_id'])
                 elif kind == 'products':
                     b['price'] = num(b.get('price'))
                     b['stock'] = int(num(b.get('stock')))
@@ -1067,8 +1400,12 @@ class H(BaseHTTPRequestHandler):
             b = self.body()
             s = site()
             for k in DEFAULT_SITE:
-                if k in b:
+                if k in b and k not in ('rooms_count', 'rooms'):
                     s[k] = clean(b.get(k), 800)
+            if 'rooms_count' in b or 'rooms' in b:
+                rc, rl = normalize_rooms(b.get('rooms_count', s.get('rooms_count', 5)), b.get('rooms', s.get('rooms')))
+                s['rooms_count'] = rc
+                s['rooms'] = rl
             db.execute("UPDATE settings SET v=? WHERE k='site'", (json.dumps(s),))
             db.commit()
             return self.send(200, s)
@@ -1076,6 +1413,55 @@ class H(BaseHTTPRequestHandler):
         if m == 'POST' and parts[0] == 'act' and len(parts) == 2:
             b = self.body()
             a = parts[1]
+            if a == 'accept_session_req':
+                req = get('session_requests', b.get('id'))
+                if req and req.get('status') == 'attente':
+                    req['status'] = 'acceptée'
+                    put('session_requests', req)
+                    st_time = req.get('start_time', '17:00')
+                    hrs = num(req.get('hours'), 1.5)
+                    put('sessions', {
+                        'date': req['date'], 'start_time': st_time, 'end_time': calc_end_time(st_time, hrs),
+                        'room': req.get('room') or (site()['rooms'][0] if site().get('rooms') else 'Salle 1'),
+                        'teacher': req['teacher'], 'subject': req['subject'], 'hours': hrs,
+                        'tp': True, 't_status': 'pending', 't_late': 0, 'att': {},
+                        'attendance_done': False, 'by': 'admin'
+                    })
+                    tu = db.execute('SELECT id FROM users WHERE teacher_id=?', (req['teacher'],)).fetchone()
+                    if tu:
+                        notify("Séance acceptée", f"Votre demande « {req['subject']} » ({req['date']} à {st_time}) a été validée.", '#/prof', user_id=tu['id'])
+                return self.send(200, {'ok': 1})
+            if a == 'reject_session_req':
+                req = get('session_requests', b.get('id'))
+                if req:
+                    req['status'] = 'refusée'
+                    put('session_requests', req)
+                    tu = db.execute('SELECT id FROM users WHERE teacher_id=?', (req['teacher'],)).fetchone()
+                    if tu:
+                        notify("Demande refusée", f"Votre demande « {req['subject']} » ({req['date']}) a été refusée par l'administration.", '#/prof', user_id=tu['id'])
+                return self.send(200, {'ok': 1})
+            if a == 'remind_invoice':
+                inv = get('invoices', b.get('id'))
+                if not inv:
+                    return self.send(404, {'error': 'Facture introuvable'})
+                st = get('students', inv.get('student_id')) if inv.get('student_id') else None
+                if not st:
+                    st = next((x for x in lst('students') if x.get('nom', '').lower() == (inv.get('client') or '').lower()), None)
+                tel = (st.get('tel') if st else '') or ''
+                email = (st.get('parent_email') if st else '') or ''
+                msg = f"Rappel de paiement — Centre l'Excellence : Facture {inv['no']} ({inv['label']}) de {num(inv['amount']):.3f} DT" + (f" · Échéance : {inv['deadline']}." if inv.get('deadline') else ".")
+                puid = inv.get('user_id') or (st.get('user_id') if st else None)
+                if not puid and email:
+                    ur = db.execute('SELECT id FROM users WHERE email=?', (email.lower(),)).fetchone()
+                    if ur:
+                        puid = ur['id']
+                if puid:
+                    notify(f"Rappel Facture {inv['no']}", msg, '#/account', user_id=puid)
+                    put('chats', {
+                        'thread': puid, 'sender_name': "Centre l'Excellence",
+                        'sender_role': 'admin', 'text': msg, 'at': now_iso(), 'read_admin': True
+                    })
+                return self.send(200, {'ok': 1, 'alert': {'student': inv['client'], 'status': 'retard', 'tel': tel, 'email': email, 'message': msg}})
             if a == 'mark_message':
                 msg = get('messages', b.get('id'))
                 if msg:
