@@ -40,18 +40,274 @@ const IC = {
   sun: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>',
   sheet: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
   send: '<svg class="ic" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>',
+  eye: '<svg class="ic" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
+  clip: '<svg class="ic" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>',
+  img: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>',
+  activity: '<svg class="ic" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
 };
 
 // App State
 let S = {}, P = [], PROGS = [], TIPS = [], TESTIS = [], FAQS = [], STATS = {}, U = null;
+let LIVE = { online_count: 1, views_total: 0, views_today: 0, unique_today: 0, product_views: {}, online_users: [], by_page: [], by_day: [] };
+let PENDING_ATT = { chat: null, adminChat: null, contact: null, reg: null };
 let NOTIFS = { items: [], unread: 0 }, notifOpen = false, cartOpen = false;
 let cart = JSON.parse(localStorage.getItem('cart') || '{}');
 let A = {}, atab = 'dash', tsel = '', month = today().slice(0, 7);
-let PORTAL = null, stab = 'emp', chatTimer = null, adminChatThread = '';
+let PORTAL = null, stab = 'emp', chatTimer = null, adminChatThread = '', presenceTimer = null;
 let sesTab = 'live', sesFilter = 'month', absEleveFilter = 'all', absEleveQ = '';
 let finFilter = 'all', finQ = '';
+let ttView = 'grid', ttLevel = 'Tous';
 let guestId = localStorage.getItem('ce_guest') || ('g-' + Math.random().toString(36).slice(2, 8));
 localStorage.setItem('ce_guest', guestId);
+
+// ==================== PERSISTENT STATE RECONCILIATION (Prevents Serverless Reset) ====================
+function getResolvedStore() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('ce_resolved_v1') || '{}');
+    return {
+      read_notifs: Array.isArray(raw.read_notifs) ? raw.read_notifs : [],
+      deleted_notifs: Array.isArray(raw.deleted_notifs) ? raw.deleted_notifs : [],
+      resolved_docs: raw.resolved_docs && typeof raw.resolved_docs === 'object' ? raw.resolved_docs : {},
+      deleted_docs: raw.deleted_docs && typeof raw.deleted_docs === 'object' ? raw.deleted_docs : {},
+      read_chats: Array.isArray(raw.read_chats) ? raw.read_chats : [],
+    };
+  } catch {
+    return { read_notifs: [], deleted_notifs: [], resolved_docs: {}, deleted_docs: {}, read_chats: [] };
+  }
+}
+function saveResolvedStore(st) {
+  try { localStorage.setItem('ce_resolved_v1', JSON.stringify(st)); } catch {}
+}
+function rememberReadNotif(ids) {
+  const st = getResolvedStore();
+  (Array.isArray(ids) ? ids : [ids]).forEach(id => { if (id && !st.read_notifs.includes(id)) st.read_notifs.push(id); });
+  st.read_notifs = st.read_notifs.slice(-200);
+  saveResolvedStore(st);
+}
+function rememberDeletedNotif(ids) {
+  const st = getResolvedStore();
+  (Array.isArray(ids) ? ids : [ids]).forEach(id => { if (id && !st.deleted_notifs.includes(id)) st.deleted_notifs.push(id); });
+  st.deleted_notifs = st.deleted_notifs.slice(-200);
+  saveResolvedStore(st);
+}
+function rememberResolvedDoc(kind, id, status) {
+  if (!kind || !id || !status) return;
+  const st = getResolvedStore();
+  st.resolved_docs[kind] = st.resolved_docs[kind] || {};
+  st.resolved_docs[kind][id] = status;
+  saveResolvedStore(st);
+}
+function rememberDeletedDoc(kind, id) {
+  if (!kind || !id) return;
+  const st = getResolvedStore();
+  st.deleted_docs[kind] = st.deleted_docs[kind] || [];
+  if (!st.deleted_docs[kind].includes(id)) st.deleted_docs[kind].push(id);
+  saveResolvedStore(st);
+}
+function rememberReadChat(threadId) {
+  if (!threadId) return;
+  const st = getResolvedStore();
+  if (!st.read_chats.includes(threadId)) st.read_chats.push(threadId);
+  saveResolvedStore(st);
+}
+let _syncingResolved = false;
+async function syncResolvedToServer() {
+  if (!U || _syncingResolved) return;
+  const st = getResolvedStore();
+  const hasAny = st.read_notifs.length || st.deleted_notifs.length || st.read_chats.length || Object.keys(st.resolved_docs).length || Object.keys(st.deleted_docs).length;
+  if (!hasAny) return;
+  _syncingResolved = true;
+  try {
+    await fetch('/api/sync-resolved', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(st),
+    });
+  } catch {}
+  _syncingResolved = false;
+}
+function reconcileNotifs(data) {
+  const st = getResolvedStore();
+  const delSet = new Set(st.deleted_notifs);
+  const readSet = new Set(st.read_notifs);
+  let needSync = false;
+  const items = [];
+  for (const n of (data?.items || [])) {
+    if (delSet.has(n.id)) { needSync = true; continue; }
+    if (!n.read && readSet.has(n.id)) {
+      needSync = true;
+      items.push({ ...n, read: 1 });
+    } else {
+      items.push(n);
+    }
+  }
+  if (needSync) syncResolvedToServer();
+  return { items, unread: items.filter(x => !x.read).length };
+}
+function reconcileAdminData(d) {
+  const st = getResolvedStore();
+  let needSync = false;
+  for (const kind of ['registrations', 'messages', 'orders', 'session_requests']) {
+    const mp = st.resolved_docs[kind] || {};
+    const dels = new Set(st.deleted_docs[kind] || []);
+    d[kind] = (d[kind] || []).filter(item => {
+      if (dels.has(item.id)) { needSync = true; return false; }
+      return true;
+    }).map(item => {
+      if (mp[item.id] && (item.status === 'attente' || item.status === 'nouveau')) {
+        needSync = true;
+        return { ...item, status: mp[item.id] };
+      }
+      return item;
+    });
+  }
+  for (const [kind, ids] of Object.entries(st.deleted_docs || {})) {
+    if (['registrations', 'messages', 'orders', 'session_requests'].includes(kind)) continue;
+    if (Array.isArray(d[kind]) && ids.length) {
+      const dels = new Set(ids);
+      const before = d[kind].length;
+      d[kind] = d[kind].filter(x => !dels.has(x.id));
+      if (d[kind].length !== before) needSync = true;
+    }
+  }
+  const readChats = new Set(st.read_chats || []);
+  if (readChats.size && Array.isArray(d.chats)) {
+    d.chats = d.chats.map(c => {
+      if (c.sender_role === 'client' && !c.read_admin && readChats.has(c.thread)) {
+        needSync = true;
+        return { ...c, read_admin: true };
+      }
+      return c;
+    });
+  }
+  if (needSync) syncResolvedToServer();
+  return d;
+}
+
+// ==================== ATTACHMENTS (Images & PDF) + LIGHTBOX ====================
+function compressImageFile(file, maxDim = 1000, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Lecture impossible'));
+    reader.onload = () => {
+      if (file.type === 'application/pdf' || file.type === 'image/gif') {
+        resolve({ name: file.name, type: file.type, data: reader.result });
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => resolve({ name: file.name, type: file.type, data: reader.result });
+      img.onload = () => {
+        let w = img.width, h = img.height;
+        if (w > maxDim || h > maxDim) {
+          if (w >= h) { h = Math.round(h * maxDim / w); w = maxDim; }
+          else { w = Math.round(w * maxDim / h); h = maxDim; }
+        }
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        cv.getContext('2d').drawImage(img, 0, 0, w, h);
+        const outType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        const data = cv.toDataURL(outType, quality);
+        resolve({ name: file.name, type: outType, data });
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+async function pickAttachment(e, slot, previewId) {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  if (!file.type.startsWith('image/') && file.type !== 'application/pdf') {
+    toast('Format accepté : image (JPG, PNG, WEBP) ou PDF', 'err');
+    e.target.value = '';
+    return;
+  }
+  if (file.size > 6 * 1024 * 1024) {
+    toast('Fichier trop lourd (max 6 Mo)', 'err');
+    e.target.value = '';
+    return;
+  }
+  try {
+    const att = await compressImageFile(file);
+    PENDING_ATT[slot] = att;
+    renderAttachmentPreview(slot, previewId);
+  } catch {
+    toast('Impossible de charger la pièce jointe', 'err');
+  }
+}
+function renderAttachmentPreview(slot, previewId) {
+  const el = document.getElementById(previewId);
+  if (!el) return;
+  const att = PENDING_ATT[slot];
+  if (!att) { el.innerHTML = ''; return; }
+  const isImg = (att.type || '').startsWith('image/');
+  el.innerHTML = `
+    <div class="att-preview-pill">
+      ${isImg ? `<img src="${att.data}" alt="Aperçu">` : `<span class="att-pdf-ic">PDF</span>`}
+      <span class="att-name">${esc(att.name)}</span>
+      <button type="button" class="att-rm" onclick="clearAttachment(${jse(slot)},${jse(previewId)})" title="Retirer">×</button>
+    </div>`;
+}
+function clearAttachment(slot, previewId) {
+  PENDING_ATT[slot] = null;
+  const el = document.getElementById(previewId);
+  if (el) el.innerHTML = '';
+}
+function renderAttachmentHtml(att, compact = false) {
+  if (!att || !att.data) return '';
+  const isImg = (att.type || '').startsWith('image/') || String(att.data).startsWith('data:image/');
+  if (isImg) {
+    return `<div class="att-wrap ${compact ? 'compact' : ''}">
+      <img class="att-img" src="${att.data}" alt="${esc(att.name || 'Image')}" onclick="openLightbox(this.src, ${jse(att.name || 'Image jointe')})">
+    </div>`;
+  }
+  return `<a class="att-file-link" href="${att.data}" download="${esc(att.name || 'document.pdf')}">${IC.clip} ${esc(att.name || 'Pièce jointe (PDF)')}</a>`;
+}
+function openLightbox(src, title = 'Aperçu image') {
+  const lb = document.createElement('div');
+  lb.className = 'lightbox-bg';
+  lb.onclick = ev => { if (ev.target === lb) lb.remove(); };
+  lb.innerHTML = `
+    <div class="lightbox-card">
+      <div class="lightbox-head">
+        <span>${esc(title)}</span>
+        <div style="display:flex;gap:8px">
+          <a class="btn sm ghost" href="${src}" download="${esc(title)}">${IC.dl} Télécharger</a>
+          <button class="btn sm bad" onclick="this.closest('.lightbox-bg').remove()">${IC.x}</button>
+        </div>
+      </div>
+      <img src="${src}" alt="${esc(title)}">
+    </div>`;
+  document.body.appendChild(lb);
+}
+
+// ==================== PRESENCE (ONLINE USERS) & VIEWS TRACKING ====================
+const PAGE_LABELS = {
+  home: 'Accueil', store: 'Bibliothèque', inscription: 'Inscription', contact: 'Contact',
+  student: 'Espace Élève', account: 'Mon Compte', prof: 'Espace Prof', admin: 'Administration', login: 'Connexion'
+};
+async function pingPresence(isView = false, customPage = '', targetId = '') {
+  try {
+    const pg = customPage || PAGE_LABELS[currentPage().pg] || 'Accueil';
+    const r = await fetch('/api/ping', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sid: U ? ('u-' + U.id) : guestId,
+        page: pg,
+        device: viewMode === 'phone' ? 'Mobile' : 'PC',
+        is_view: !!isView,
+        target_id: targetId || ''
+      })
+    });
+    if (r.ok) {
+      const d = await r.json();
+      LIVE = { ...LIVE, ...d };
+      const pill = document.getElementById('nav-live-pill');
+      if (pill) pill.innerHTML = `<span class="online-dot"></span><span>${LIVE.online_count || 1}</span>`;
+    }
+  } catch {}
+}
 
 // Dark / Light Theme
 let darkMode = localStorage.getItem('ce_theme') === 'dark';
@@ -312,7 +568,8 @@ const cartCount = () => Object.values(cart).reduce((a, b) => a + b, 0);
 async function refreshNotifs() {
   if (!U) { NOTIFS = { items: [], unread: 0 }; return; }
   try {
-    NOTIFS = await api('notifications');
+    const raw = await api('notifications');
+    NOTIFS = reconcileNotifs(raw);
     updateNotifBadge();
     dispatchNewBgNotifs(NOTIFS.items || []);
   } catch {}
@@ -373,6 +630,7 @@ async function boot() {
     const d = await api('public');
     S = d.site; P = d.products; PROGS = d.programs || []; TIPS = d.tips || [];
     TESTIS = d.testimonials || []; FAQS = d.faq || []; STATS = d.stats || {}; U = d.user;
+    if (d.live) LIVE = { ...LIVE, ...d.live };
     // Clamp cart quantities to current stock
     Object.keys(cart).forEach(id => {
       const p = P.find(x => x.id === id);
@@ -381,9 +639,11 @@ async function boot() {
     });
     saveCart();
     document.title = S.name;
+    if (U) await syncResolvedToServer();
     await refreshNotifs();
     route();
     setInterval(refreshNotifs, 20000);
+    if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 25000);
   } catch (e) {
     $('#view').innerHTML = '<div class="wrap" style="padding:80px 20px;text-align:center"><h2>Connexion au serveur impossible</h2><p>Rechargez la page dans quelques instants.</p><button class="btn brand" onclick="location.reload()">Réessayer</button></div>';
   }
@@ -401,6 +661,7 @@ function route() {
   renderBottomNav(pg);
   renderFooter(pg);
   renderDock();
+  pingPresence(true);
   scrollTo(0, 0);
   const V = $('#view');
   if (pg === 'home') V.innerHTML = homePage();
@@ -447,6 +708,7 @@ function renderNav(pg = currentPage().pg) {
           ${link('contact', 'Contact')}
         </nav>
         <div class="nav-actions">
+          <a id="nav-live-pill" class="nav-live-pill" href="${U && U.role === 'admin' ? '#/admin/live' : '#/contact'}" title="${LIVE.online_count || 1} utilisateur(s) connecté(s) · ${LIVE.views_total || 0} vues"><span class="online-dot"></span><span>${LIVE.online_count || 1}</span></a>
           <button class="icon-btn" onclick="toggleTheme()" title="Mode sombre / clair">${darkMode ? IC.sun : IC.moon}</button>
           <div class="mode-switch" title="Changer de mode d'affichage">
             <button class="${viewMode === 'pc' ? 'on' : ''}" onclick="setViewMode('pc')">${IC.pc}<span>PC</span></button>
@@ -492,12 +754,18 @@ function renderDock() {
 /* ==================== LIVE CHAT WIDGET ==================== */
 async function openChat() {
   if (U && U.role === 'admin') { location.hash = '#/admin/chat'; return; }
+  PENDING_ATT.chat = null;
   openFloatWindow("Chat en direct — Centre l'Excellence", `
     <div class="chat-box">
       <div class="chat-msgs" id="chat-msgs"><p style="color:var(--muted);text-align:center">Chargement…</p></div>
+      <div id="chat-att-prev"></div>
       <form class="chat-form" onsubmit="sendChatMsg(event)">
-        ${!U ? '<input name="name" placeholder="Votre nom" style="max-width:130px">' : ''}
-        <input name="text" required placeholder="Écrivez votre message..." autocomplete="off">
+        ${!U ? '<input name="name" placeholder="Votre nom" style="max-width:115px">' : ''}
+        <label class="icon-btn att-trigger" title="Joindre une image ou PDF">
+          ${IC.clip}
+          <input type="file" accept="image/*,application/pdf" style="display:none" onchange="pickAttachment(event,'chat','chat-att-prev')">
+        </label>
+        <input name="text" placeholder="Message ou image..." autocomplete="off">
         <button class="btn brand sm">${IC.send}</button>
       </form>
     </div>`, 'sm');
@@ -510,19 +778,26 @@ async function refreshChatWidget() {
     const q = U ? '' : '?guest=' + encodeURIComponent(guestId);
     const d = await api('chat' + q);
     const msgs = d.messages || [];
-    const welcome = `<div class="bubble them"><b>Centre l'Excellence</b><br>Bonjour ! Posez-nous vos questions sur les cours, paiements ou la bibliothèque. Nous vous répondons en direct.<small>Accueil</small></div>`;
+    const welcome = `<div class="bubble them"><b>Centre l'Excellence</b><br>Bonjour ! Posez-nous vos questions ou envoyez-nous une image (reçu, photo, document). Nous vous répondons en direct.<small>Accueil</small></div>`;
     box.innerHTML = welcome + msgs.map(m => `
       <div class="bubble ${m.sender_role === 'client' ? 'me' : 'them'}">
         ${m.sender_role === 'admin' ? '<b>Centre l\'Excellence</b><br>' : ''}
-        ${esc(m.text)}<small>${esc(m.at || '')}</small>
+        ${m.text ? `<div>${esc(m.text)}</div>` : ''}
+        ${renderAttachmentHtml(m.attachment)}
+        <small>${esc(m.at || '')}</small>
       </div>`).join('');
     box.scrollTop = box.scrollHeight;
   } catch {}
 }
 async function sendChatMsg(e) {
   const o = fd(e);
+  const att = PENDING_ATT.chat;
+  if (!o.text && !att) { toast('Écrivez un message ou joignez une image', 'err'); return; }
   e.target.querySelector('input[name="text"]').value = '';
-  await api('chat', 'POST', { text: o.text, guest: guestId, name: o.name });
+  const fIn = e.target.querySelector('input[type="file"]');
+  if (fIn) fIn.value = '';
+  clearAttachment('chat', 'chat-att-prev');
+  await api('chat', 'POST', { text: o.text || '', guest: guestId, name: o.name, attachment: att || undefined });
   await refreshChatWidget();
 }
 
@@ -554,27 +829,31 @@ function notifDropdown() {
 }
 async function toggleNotifs(e) { e.stopPropagation(); notifOpen = !notifOpen; if (notifOpen) await refreshNotifs(); renderNav(); }
 async function clickNotif(id, link) {
+  rememberReadNotif(id);
   const d = await api('notifications/read', 'POST', { id });
-  if (d.items) NOTIFS = { items: d.items, unread: d.unread };
+  if (d.items) NOTIFS = reconcileNotifs(d);
   notifOpen = false;
   renderNav();
   if (link) { location.hash = link; route(); }
 }
 async function markAllRead() {
+  rememberReadNotif((NOTIFS.items || []).map(x => x.id));
   const d = await api('notifications/read', 'POST', { all: true });
-  if (d.items) NOTIFS = { items: d.items, unread: d.unread };
+  if (d.items) NOTIFS = reconcileNotifs(d);
   renderNav();
   toast('Toutes les notifications marquées comme lues');
 }
 async function deleteNotif(id) {
+  rememberDeletedNotif(id);
   const d = await api('notifications/delete', 'POST', { id });
-  if (d.items) NOTIFS = { items: d.items, unread: d.unread };
+  if (d.items) NOTIFS = reconcileNotifs(d);
   renderNav();
   toast('Notification supprimée');
 }
 async function deleteReadNotifs() {
+  rememberDeletedNotif((NOTIFS.items || []).filter(x => x.read).map(x => x.id));
   const d = await api('notifications/delete', 'POST', { read_only: true });
-  if (d.items) NOTIFS = { items: d.items, unread: d.unread };
+  if (d.items) NOTIFS = reconcileNotifs(d);
   renderNav();
   toast('Notifications lues supprimées');
 }
@@ -621,6 +900,7 @@ async function logout() {
 
 /* ==================== FLOATING QUICK WINDOWS ==================== */
 function openQuickInscription(matiere = '') {
+  PENDING_ATT.reg = null;
   openFloatWindow("Inscription rapide — Centre l'Excellence", `
     <form class="form-grid" onsubmit="sendReg(event, true)">
       <div class="field"><label>Nom de l'élève *</label><input name="nom" required placeholder="Ex: Ben Ali"></div>
@@ -632,6 +912,11 @@ function openQuickInscription(matiere = '') {
       <div class="field"><label>Nom du parent *</label><input name="parent" required></div>
       <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
       <div class="field full"><label>Remarques</label><textarea name="notes" placeholder="Disponibilités..."></textarea></div>
+      <div class="field full">
+        <label>Pièce jointe (image, photo, bulletin, reçu — optionnel)</label>
+        <label class="att-dropzone">${IC.img} <span>Choisir une image ou PDF</span><input type="file" accept="image/*,application/pdf" style="display:none" onchange="pickAttachment(event,'reg','reg-modal-att-prev')"></label>
+        <div id="reg-modal-att-prev"></div>
+      </div>
       <div class="field full"><button class="btn brand lg" style="width:100%">Envoyer la demande ${IC.arrow}</button></div>
     </form>`);
 }
@@ -647,20 +932,28 @@ function contactChannelsHtml() {
 }
 
 function contactFormHtml(isModal = false) {
+  const pid = isModal ? 'contact-modal-att-prev' : 'contact-att-prev';
   return `<form class="form-grid" onsubmit="sendContact(event, ${isModal ? 'true' : 'false'})">
     <div class="field"><label>Votre nom *</label><input name="nom" required value="${esc(U?.name || '')}" placeholder="Nom complet"></div>
     <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
     <div class="field"><label>Email (optionnel)</label><input type="email" name="email" value="${esc(U?.email || '')}" placeholder="vous@exemple.com"></div>
     <div class="field"><label>Sujet</label><input name="sujet" placeholder="Tarifs, horaires, bibliothèque..."></div>
     <div class="field full"><label>Votre message *</label><textarea name="message" required placeholder="Écrivez votre question ici..."></textarea></div>
+    <div class="field full">
+      <label>Pièce jointe (image, capture, reçu — optionnel)</label>
+      <label class="att-dropzone">${IC.img} <span>Joindre une image ou PDF</span><input type="file" accept="image/*,application/pdf" style="display:none" onchange="pickAttachment(event,'contact',${jse(pid)})"></label>
+      <div id="${pid}"></div>
+    </div>
     <div class="field full"><button class="btn brand lg" style="width:100%">Envoyer le message ${IC.arrow}</button></div>
   </form>`;
 }
 
 async function sendContact(e, isModal = false) {
   const f = e.target;
-  await api('contact', 'POST', fd(e));
+  const payload = { ...fd(e), attachment: PENDING_ATT.contact || undefined };
+  await api('contact', 'POST', payload);
   f.reset();
+  clearAttachment('contact', isModal ? 'contact-modal-att-prev' : 'contact-att-prev');
   if (isModal) closeModal();
   await refreshNotifs();
   toast('Message envoyé ! Notre équipe vous répondra très vite.');
@@ -833,11 +1126,13 @@ function homePage() {
 }
 
 function productCard(p) {
+  const pv = (LIVE.product_views && LIVE.product_views[p.id]) || 0;
   return `
     <div class="card lift prod-card">
       <div class="prod-img-wrap" onclick="openProduct(${jse(p.id)})">
         <img src="${esc(p.image || '/img/book-maths.jpg')}" alt="${esc(p.title)}" loading="lazy">
         <span class="prod-cat">${esc(p.category || 'Bibliothèque')}</span>
+        ${pv > 0 ? `<span class="prod-views">${IC.eye} ${pv}</span>` : ''}
       </div>
       <div class="prod-body">
         <div>${p.level ? `<span class="chip gold">${esc(p.level)}</span>` : ''}</div>
@@ -857,13 +1152,16 @@ function productCard(p) {
 function openProduct(id) {
   const p = P.find(x => x.id === id);
   if (!p) return;
+  pingPresence(true, 'product', p.id);
+  const pv = ((LIVE.product_views && LIVE.product_views[p.id]) || 0) + 1;
   openFloatWindow(p.title, `
     <div class="prod-modal-grid">
       <img src="${esc(p.image || '/img/book-maths.jpg')}" alt="${esc(p.title)}">
       <div>
-        <div style="display:flex;gap:8px;margin-bottom:12px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
           <span class="chip">${esc(p.category || 'Bibliothèque')}</span>
           ${p.level ? `<span class="chip gold">${esc(p.level)}</span>` : ''}
+          <span class="chip">${IC.eye} ${pv} vue${pv > 1 ? 's' : ''}</span>
         </div>
         <div class="price" style="font-size:28px;margin-bottom:14px">${fmt(p.price)}
           <small class="${p.stock > 0 ? '' : 'out'}">${p.stock > 0 ? 'Disponible au centre (' + p.stock + ' exemplaires)' : 'Momentanément épuisé'}</small>
@@ -998,6 +1296,11 @@ function inscriptionPage() {
             <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
             <div class="field full"><label>Email (facultatif)</label><input type="email" name="email" value="${esc(U?.email || '')}"></div>
             <div class="field full"><label>Remarques / disponibilités</label><textarea name="notes"></textarea></div>
+            <div class="field full">
+              <label>Pièce jointe (photo élève, bulletin, justificatif — optionnel)</label>
+              <label class="att-dropzone">${IC.img} <span>Joindre une image ou PDF</span><input type="file" accept="image/*,application/pdf" style="display:none" onchange="pickAttachment(event,'reg','reg-page-att-prev')"></label>
+              <div id="reg-page-att-prev"></div>
+            </div>
             <div class="field full"><button class="btn brand lg">Envoyer la demande d'inscription ${IC.arrow}</button></div>
           </form>
         </div>
@@ -1012,8 +1315,10 @@ function inscriptionPage() {
 }
 async function sendReg(e, isModal = false) {
   const f = e.target;
-  await api('inscription', 'POST', fd(e));
+  const payload = { ...fd(e), attachment: PENDING_ATT.reg || undefined };
+  await api('inscription', 'POST', payload);
   f.reset();
+  clearAttachment('reg', isModal ? 'reg-modal-att-prev' : 'reg-page-att-prev');
   if (isModal) closeModal();
   await refreshNotifs();
   toast('Inscription envoyée ! Nous vous contacterons très vite.');
@@ -1180,21 +1485,120 @@ window.renderStudentHub = function renderStudentHub() {
     </section></div>`;
 };
 
-function renderTimetableTab() {
-  const tt = PORTAL?.timetable || [];
-  return `
-    <div class="grid-3">
-      ${tt.map(s => `
-        <div class="card lift tt-card">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <span class="tt-day">${esc(s.day)}</span>
-            <span class="chip">${esc(s.room)}</span>
-          </div>
-          <h3 style="font-size:18px;color:var(--navy)">${esc(s.subject)}</h3>
-          <div class="tt-time">${IC.clock} ${esc(s.time)}</div>
-          <div style="font-size:13.5px;color:var(--muted)">${esc(s.teacher)} · <b>${esc(s.level)}</b></div>
-        </div>`).join('') || '<div class="card">Aucun créneau publié.</div>'}
+const TT_DAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
+
+function normDayName(d) {
+  const s = String(d || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const map = { lundi: 'Lundi', mardi: 'Mardi', mercredi: 'Mercredi', jeudi: 'Jeudi', vendredi: 'Vendredi', samedi: 'Samedi', dimanche: 'Dimanche' };
+  return map[s] || String(d || '').trim();
+}
+
+function ttTimeSortKey(t) {
+  const m = /(\d{1,2})\s*[:h]\s*(\d{0,2})/i.exec(String(t || ''));
+  return m ? (+m[1]) * 60 + (+(m[2] || 0)) : 9999;
+}
+
+function timetableTableHtml(rawTt, isAdmin = false) {
+  const all = (rawTt || []).map(x => ({ ...x, day: normDayName(x.day) }));
+  const levels = ['Tous', ...new Set(all.map(x => x.level).filter(Boolean))];
+  if (!levels.includes(ttLevel)) ttLevel = 'Tous';
+  const tt = ttLevel === 'Tous' ? all : all.filter(x => x.level === ttLevel);
+
+  const rerender = isAdmin ? 'renderAdmin()' : 'renderStudentHub()';
+  const controls = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <div class="pills">
+          <button class="${ttView === 'grid' ? 'on' : ''}" onclick="ttView='grid';${rerender}">Grille Semaine</button>
+          <button class="${ttView === 'list' ? 'on' : ''}" onclick="ttView='list';${rerender}">Liste Tableau</button>
+        </div>
+        ${levels.length > 1 ? `<select onchange="ttLevel=this.value;${rerender}" style="padding:7px 10px;font-size:13px">${levels.map(lv => `<option value="${esc(lv)}" ${lv === ttLevel ? 'selected' : ''}>${esc(lv)}</option>`).join('')}</select>` : ''}
+      </div>
+      <button class="btn sm ghost" onclick="printTimetable(${isAdmin ? 'true' : 'false'})">${IC.print} Imprimer</button>
     </div>`;
+
+  if (!tt.length) {
+    return `<div class="card">${controls}<p style="color:var(--muted);margin:8px 0">Aucun créneau dans l'emploi du temps.</p></div>`;
+  }
+
+  if (ttView === 'list') {
+    const sorted = [...tt].sort((a, b) => {
+      const da = TT_DAYS.indexOf(a.day), db = TT_DAYS.indexOf(b.day);
+      if (da !== db) return (da === -1 ? 99 : da) - (db === -1 ? 99 : db);
+      return ttTimeSortKey(a.time) - ttTimeSortKey(b.time);
+    });
+    return `<div class="card">${controls}
+      <div class="tbl"><table>
+        <tr><th>Jour</th><th>Horaire</th><th>Matière</th><th>Professeur</th><th>Niveau</th><th>Salle</th>${isAdmin ? '<th></th>' : ''}</tr>
+        ${sorted.map(s => `<tr>
+          <td><b>${esc(s.day)}</b></td>
+          <td style="white-space:nowrap;color:var(--brand);font-weight:700">${esc(s.time)}</td>
+          <td><b>${esc(s.subject)}</b></td>
+          <td>${esc(s.teacher)}</td>
+          <td><span class="chip gold">${esc(s.level || '—')}</span></td>
+          <td><span class="chip">${esc(s.room || '—')}</span></td>
+          ${isAdmin ? `<td><button class="btn sm bad" onclick="delDoc('timetable',${jse(s.id)})">${IC.x}</button></td>` : ''}
+        </tr>`).join('')}
+      </table></div>
+    </div>`;
+  }
+
+  // Weekly Matrix Table (Rows = Time Slots, Columns = Days)
+  const hasSunday = tt.some(s => s.day === 'Dimanche');
+  const days = hasSunday ? TT_DAYS : TT_DAYS.slice(0, 6);
+  const times = [...new Set(tt.map(s => s.time))].sort((a, b) => ttTimeSortKey(a) - ttTimeSortKey(b));
+
+  return `<div class="card">${controls}
+    <div class="tbl">
+      <table class="tt-matrix">
+        <thead>
+          <tr><th style="width:115px">Horaire</th>${days.map(d => `<th>${d}</th>`).join('')}</tr>
+        </thead>
+        <tbody>
+          ${times.map(tm => `
+            <tr>
+              <td class="tt-hour-col">${esc(tm)}</td>
+              ${days.map(d => {
+                const slots = tt.filter(x => x.day === d && x.time === tm);
+                if (!slots.length) return `<td><div class="tt-empty">—</div></td>`;
+                return `<td>${slots.map(s => `
+                  <div class="tt-slot">
+                    <strong>${esc(s.subject)}</strong>
+                    <div class="tt-meta">${esc(s.teacher)}</div>
+                    <div class="tt-tags">
+                      <span class="chip gold">${esc(s.level || '—')}</span>
+                      <span class="chip">${esc(s.room || '—')}</span>
+                      ${isAdmin && s.id ? `<button class="btn sm bad" style="padding:2px 6px;font-size:10px;margin-left:auto" onclick="delDoc('timetable',${jse(s.id)})">✕</button>` : ''}
+                    </div>
+                  </div>`).join('')}</td>`;
+              }).join('')}
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
+function printTimetable(isAdmin = false) {
+  const raw = isAdmin ? (A.timetable || []) : (PORTAL?.timetable || []);
+  const all = raw.map(x => ({ ...x, day: normDayName(x.day) }));
+  const tt = ttLevel === 'Tous' ? all : all.filter(x => x.level === ttLevel);
+  const hasSunday = tt.some(s => s.day === 'Dimanche');
+  const days = hasSunday ? TT_DAYS : TT_DAYS.slice(0, 6);
+  const times = [...new Set(tt.map(s => s.time))].sort((a, b) => ttTimeSortKey(a) - ttTimeSortKey(b));
+  const w = window.open('');
+  w.document.write(`<!DOCTYPE html><html><head><title>Emploi du temps — ${esc(S.name)}</title><style>body{font-family:Segoe UI,sans-serif;max-width:1050px;margin:24px auto;color:#0f172a}header{display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid #0b162c;padding-bottom:12px;margin-bottom:18px}table{width:100%;border-collapse:collapse;font-size:12px}th{background:#0b162c;color:#fff;padding:9px;border:1px solid #0b162c}td{border:1px solid #cbd5e1;padding:8px;vertical-align:top}.hr{background:#f1f5f9;font-weight:700;text-align:center;white-space:nowrap}.slot{background:#eff6ff;border-left:3px solid #1e3a8a;padding:6px;margin-bottom:4px;border-radius:4px}</style></head>
+  <body><header><div style="display:flex;align-items:center;gap:12px"><img src="/img/logo.jpg" style="width:46px;height:46px;border-radius:10px"><div><h1 style="margin:0;font-size:20px">${esc(S.name)} — Emploi du temps</h1><small>${esc(ttLevel === 'Tous' ? 'Tous les niveaux' : ttLevel)} · ${esc(S.address)}</small></div></div><div>${today()}</div></header>
+  <table><tr><th>Horaire</th>${days.map(d => `<th>${d}</th>`).join('')}</tr>
+  ${times.map(tm => `<tr><td class="hr">${esc(tm)}</td>${days.map(d => {
+    const slots = tt.filter(x => x.day === d && x.time === tm);
+    return `<td>${slots.map(s => `<div class="slot"><b>${esc(s.subject)}</b><br>${esc(s.teacher)}<br><small>${esc(s.level || '')} · ${esc(s.room || '')}</small></div>`).join('') || '—'}</td>`;
+  }).join('')}</tr>`).join('')}</table></body></html>`);
+  w.document.close(); w.print();
+}
+
+function renderTimetableTab() {
+  return timetableTableHtml(PORTAL?.timetable || [], false);
 }
 
 function renderExamsTab() {
@@ -1804,12 +2208,14 @@ function badge(s) {
 const nameOf = (arr, id) => (arr.find(a => a.id === id) || {}).nom || '—';
 
 async function loadAll() {
-  const d = await api('admin/all');
+  const raw = await api('admin/all');
+  const d = reconcileAdminData(raw);
   ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests'].forEach(k => { A[k] = d[k] || []; });
   A.chat_contacts = d.chat_contacts || [];
+  if (d.analytics) { A.analytics = d.analytics; LIVE = { ...LIVE, ...d.analytics }; }
   if (d.site) S = d.site;
   P = A.products;
-  if (d.notifications) { NOTIFS = d.notifications; updateNotifBadge(); dispatchNewBgNotifs(NOTIFS.items || []); }
+  if (d.notifications) { NOTIFS = reconcileNotifs(d.notifications); updateNotifBadge(); dispatchNewBgNotifs(NOTIFS.items || []); }
 }
 async function adminPage() { await loadAll(); await renderAdmin(); }
 async function mut(fn, msg) { await fn(); await loadAll(); await renderAdmin(); renderNav(); if (msg) toast(msg); }
@@ -1824,6 +2230,7 @@ async function renderAdmin() {
       label: 'Général & Contacts',
       items: [
         ['dash', IC.dash, 'Tableau de bord', 0],
+        ['live', IC.activity, 'Connectés & Vues', (A.analytics?.online_count ?? LIVE.online_count) || 0],
         ['chat', IC.msg, 'Chat en direct', pChat],
         ['msg', IC.mail, 'Messages clients', pMsg],
         ['reg', IC.file, 'Inscriptions', pReg],
@@ -1892,32 +2299,132 @@ const AV = {
     const inc = sum(A.payments), exp = sum(A.expenses), imp = sum(A.invoices.filter(i => !i.paid));
     const pReg = A.registrations.filter(r => r.status === 'attente').length;
     const pOrd = A.orders.filter(o => o.status === 'attente').length;
+    const an = A.analytics || LIVE;
+    const onlineUsers = an.online_users || [];
     return `
       <div class="main-head"><div><div class="eyebrow">Vue d'ensemble</div><h2>Tableau de bord</h2></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm ghost" onclick="openAdminSearch()">${IC.search} Recherche (Ctrl+K)</button><a class="btn sm soft" href="#/admin/sheets">${IC.sheet} Sheets</a><a class="btn sm brand" href="#/admin/ses">+ Séance</a><a class="btn sm gold" href="#/admin/fin">+ Facture</a></div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm ghost" onclick="openAdminSearch()">${IC.search} Recherche (Ctrl+K)</button><a class="btn sm soft" href="#/admin/live">${IC.activity} Connectés (${an.online_count || 1})</a><a class="btn sm soft" href="#/admin/sheets">${IC.sheet} Sheets</a><a class="btn sm brand" href="#/admin/ses">+ Séance</a><a class="btn sm gold" href="#/admin/fin">+ Facture</a></div></div>
       <div class="kpi-grid">
+        <div class="kpi click ok" onclick="location.hash='#/admin/live'"><span><em class="online-dot" style="margin-right:5px"></em>En ligne</span><b>${an.online_count || 1}</b></div>
+        <div class="kpi click" onclick="location.hash='#/admin/live'"><span>${IC.eye} Vues (${an.views_today || 0} auj.)</span><b>${an.views_total || 0}</b></div>
         <div class="kpi click" onclick="location.hash='#/admin/stu'"><span>Élèves</span><b>${A.students.length}</b></div>
         <div class="kpi click" onclick="location.hash='#/admin/tea'"><span>Professeurs</span><b>${A.teachers.length}</b></div>
         <div class="kpi click gold" onclick="location.hash='#/admin/reg'"><span>Inscriptions attente</span><b>${pReg}</b></div>
         <div class="kpi click gold" onclick="location.hash='#/admin/lib'"><span>Commandes attente</span><b>${pOrd}</b></div>
         <div class="kpi click ok" onclick="location.hash='#/admin/fin'"><span>Recettes</span><b>${fmt(inc)}</b></div>
-        <div class="kpi click" onclick="location.hash='#/admin/fin'"><span>Dépenses</span><b>${fmt(exp)}</b></div>
-        <div class="kpi click ${inc - exp >= 0 ? 'ok' : 'bad'}" onclick="location.hash='#/admin/fin'"><span>Solde Net</span><b>${fmt(inc - exp)}</b></div>
         <div class="kpi click bad" onclick="location.hash='#/admin/fin'"><span>Impayés</span><b>${fmt(imp)}</b></div>
       </div>
-      <div class="card" style="margin-bottom:20px">
-        <h3 style="margin-bottom:14px">Aperçu financier visuel</h3>
-        ${financeChartHtml(inc, exp, imp)}
+      <div class="grid-2" style="margin-bottom:20px">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+            <h3 style="display:flex;align-items:center;gap:8px"><span class="online-dot"></span> Utilisateurs connectés (${an.online_count || 0})</h3>
+            <a href="#/admin/live" style="font-size:13px;font-weight:700">Détails →</a>
+          </div>
+          <div class="online-list">
+            ${onlineUsers.slice(0, 5).map(ou => {
+              const ini = (ou.name || 'V').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
+              const rCls = ou.role === 'admin' ? 'bad' : ou.role === 'prof' ? 'gold' : ou.role === 'client' ? 'ok' : '';
+              return `<div class="online-row">
+                <div class="online-av">${esc(ini)}<i class="online-dot"></i></div>
+                <div style="flex:1;min-width:0">
+                  <b>${esc(ou.name)}</b> <span class="chip ${rCls}" style="font-size:10.5px;padding:1px 7px">${esc(ou.role)}</span>
+                  <div style="font-size:12px;color:var(--muted)">${esc(ou.page)} · ${esc(ou.device)}</div>
+                </div>
+                <small style="color:var(--ok);font-weight:700;white-space:nowrap">${ou.seconds_ago < 15 ? 'À l\'instant' : ou.seconds_ago + 's'}</small>
+              </div>`;
+            }).join('') || '<p style="color:var(--muted);font-size:13.5px;margin:0">Vous êtes actuellement connecté.</p>'}
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:14px">Aperçu financier visuel</h3>
+          ${financeChartHtml(inc, exp, imp)}
+        </div>
       </div>
       ${liveSessionsHtml()}
       <div class="grid-2">
         <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h3>Dernières inscriptions</h3><a href="#/admin/reg" style="font-size:13px;font-weight:700">Tout voir →</a></div>
           <div class="tbl"><table><tr><th>Élève</th><th>Niveau</th><th>Statut</th></tr>
-          ${[...A.registrations].reverse().slice(0, 5).map(r => `<tr><td><b>${esc(r.prenom + ' ' + r.nom)}</b><br><small style="color:var(--muted)">${esc(r.tel)}</small></td><td>${esc(r.niveau)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3">Aucune</td></tr>'}</table></div>
+          ${[...A.registrations].reverse().slice(0, 5).map(r => `<tr><td><b>${esc(r.prenom + ' ' + r.nom)}</b>${r.attachment ? ' 📎' : ''}<br><small style="color:var(--muted)">${esc(r.tel)}</small></td><td>${esc(r.niveau)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="3">Aucune</td></tr>'}</table></div>
         </div>
         <div class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px"><h3>Dernières commandes</h3><a href="#/admin/lib" style="font-size:13px;font-weight:700">Tout voir →</a></div>
           <div class="tbl"><table><tr><th>Client</th><th>Total</th><th>Statut</th></tr>
           ${[...A.orders].reverse().slice(0, 5).map(o => `<tr><td><b>${esc(o.client)}</b><br><small style="color:var(--muted)">${o.date}</small></td><td>${fmt(o.total || o.items.reduce((s, i) => s + i.qty * i.price, 0))}</td><td>${badge(o.status)}</td></tr>`).join('') || '<tr><td colspan="3">Aucune</td></tr>'}</table></div>
+        </div>
+      </div>`;
+  },
+  live() {
+    const an = A.analytics || LIVE;
+    const onlineUsers = an.online_users || [];
+    const byPage = an.by_page || [];
+    const byDay = an.by_day || [];
+    const maxPage = Math.max(1, ...byPage.map(x => x.count));
+    const maxDay = Math.max(1, ...byDay.map(x => x.count));
+    const pviews = an.product_views || {};
+    const topProds = [...A.products].map(p => ({ ...p, views: pviews[p.id] || 0 })).sort((a, b) => b.views - a.views);
+    return `
+      <div class="main-head">
+        <div><div class="eyebrow">Audience en temps réel</div><h2>Utilisateurs connectés & Vues</h2></div>
+        <button class="btn sm brand" onclick="adminPage()">↻ Actualiser</button>
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi ok"><span><em class="online-dot" style="margin-right:5px"></em>Connectés maintenant</span><b>${an.online_count || 1}</b></div>
+        <div class="kpi"><span>Vues totales</span><b>${an.views_total || 0}</b></div>
+        <div class="kpi gold"><span>Vues aujourd'hui</span><b>${an.views_today || 0}</b></div>
+        <div class="kpi"><span>Visiteurs uniques (auj.)</span><b>${an.unique_today || 0}</b></div>
+      </div>
+      <div class="grid-2" style="margin-bottom:20px">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+            <h3 style="display:flex;align-items:center;gap:8px"><span class="online-dot"></span> Utilisateurs actifs (90 dernières sec.)</h3>
+            <span class="chip ok">${onlineUsers.length} en ligne</span>
+          </div>
+          <div class="online-list">
+            ${onlineUsers.map(ou => {
+              const ini = (ou.name || 'V').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
+              const rCls = ou.role === 'admin' ? 'bad' : ou.role === 'prof' ? 'gold' : ou.role === 'client' ? 'ok' : '';
+              return `<div class="online-row">
+                <div class="online-av">${esc(ini)}<i class="online-dot"></i></div>
+                <div style="flex:1;min-width:0">
+                  <b>${esc(ou.name)}</b> <span class="chip ${rCls}" style="font-size:11px">${esc(ou.role)}</span>
+                  <div style="font-size:12.5px;color:var(--muted)">Page : <b>${esc(ou.page)}</b> · ${esc(ou.device)}${ou.email ? ' · ' + esc(ou.email) : ''}</div>
+                </div>
+                <small style="color:var(--ok);font-weight:700;white-space:nowrap">${ou.seconds_ago < 15 ? 'En direct' : 'Il y a ' + ou.seconds_ago + 's'}</small>
+              </div>`;
+            }).join('') || '<p style="color:var(--muted)">Aucun autre utilisateur actif.</p>'}
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:14px">Vues des 7 derniers jours</h3>
+          <div class="vbar-chart">
+            ${byDay.map(d => {
+              const h = Math.max(6, Math.round((d.count / maxDay) * 125));
+              return `<div class="vbar-group" title="${d.day} : ${d.count} vues (${d.unique} uniques)">
+                <small style="font-size:11px;font-weight:700;color:var(--navy)">${d.count}</small>
+                <div class="vbar-pair"><div class="vbar" style="height:${h}px;width:24px;background:linear-gradient(180deg,#2563eb,#1e3a8a)"></div></div>
+                <span class="vbar-lbl">${d.day.slice(5)}</span>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin-bottom:14px">Vues par page</h3>
+          <div class="chart-bars">
+            ${byPage.map(x => `
+              <div class="chart-row">
+                <strong>${esc(x.page)}</strong>
+                <div class="chart-track"><div class="chart-fill" style="width:${Math.round((x.count / maxPage) * 100)}%;background:linear-gradient(90deg,var(--brand),#3b82f6)"></div></div>
+                <strong style="text-align:right">${x.count} vue${x.count > 1 ? 's' : ''}</strong>
+              </div>`).join('') || '<p style="color:var(--muted)">Aucune vue enregistrée pour le moment.</p>'}
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:14px">Ouvrages les plus consultés</h3>
+          <div class="tbl"><table>
+            <tr><th>Livre / Pack</th><th>Stock</th><th>Vues</th></tr>
+            ${topProds.map(p => `<tr><td><b>${esc(p.title)}</b></td><td>${p.stock}</td><td><span class="chip">${IC.eye} ${p.views}</span></td></tr>`).join('') || '<tr><td colspan="3">Aucun produit</td></tr>'}
+          </table></div>
         </div>
       </div>`;
   },
@@ -1952,9 +2459,14 @@ const AV = {
               <div><b>${esc(active.name)}</b> <small style="color:var(--muted)">(${active.msgs.length} messages)</small></div>
               ${active.unread ? `<button class="btn sm ghost" onclick="markChatThreadRead(${jse(active.id)})">Marquer lu</button>` : '<span class="chip ok">Lu</span>'}
             </div>
-            <div class="chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.sender_role === 'admin' ? 'me' : 'them'}">${esc(m.text)}<small>${esc(m.sender_name)} · ${esc(m.at || '')}</small></div>`).join('')}</div>
+            <div class="chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.sender_role === 'admin' ? 'me' : 'them'}">${m.text ? `<div>${esc(m.text)}</div>` : ''}${renderAttachmentHtml(m.attachment)}<small>${esc(m.sender_name)} · ${esc(m.at || '')}</small></div>`).join('')}</div>
+            <div id="adm-chat-att-prev"></div>
             <form class="chat-form" onsubmit="sendAdminChat(event,${jse(active.id)})">
-              <input name="text" required placeholder="Répondre à ${esc(active.name)}...">
+              <label class="icon-btn att-trigger" title="Joindre une image ou PDF">
+                ${IC.clip}
+                <input type="file" accept="image/*,application/pdf" style="display:none" onchange="pickAttachment(event,'adminChat','adm-chat-att-prev')">
+              </label>
+              <input name="text" placeholder="Répondre à ${esc(active.name)} ou joindre une image...">
               <button class="btn brand sm">${IC.send} Envoyer</button>
             </form>` : '<p style="color:var(--muted)">Sélectionnez ou démarrez une conversation.</p>'}
         </div>
@@ -2006,7 +2518,7 @@ const AV = {
           return `<tr>
             <td>${m.date}</td>
             <td><b>${esc(m.nom)}</b><br><small style="color:var(--muted)">${esc(m.tel)}${m.email ? ' · ' + esc(m.email) : ''}</small></td>
-            <td><b>${esc(m.sujet || 'Message')}</b><br><span style="color:var(--muted)">${esc(m.message)}</span></td>
+            <td><b>${esc(m.sujet || 'Message')}</b><br><span style="color:var(--muted)">${esc(m.message)}</span>${renderAttachmentHtml(m.attachment, true)}</td>
             <td><span class="chip ${m.status === 'traité' ? 'ok' : 'gold'}">${esc(m.status)}</span></td>
             <td style="white-space:nowrap">
               ${wa ? `<a class="btn sm wa" target="_blank" rel="noopener" href="https://wa.me/${wa}">WhatsApp</a> ` : ''}
@@ -2023,7 +2535,7 @@ const AV = {
       <div class="card"><div class="tbl"><table>
         <tr><th>Date</th><th>Élève</th><th>Niveau & Matières</th><th>Parent / Tél</th><th>Statut</th><th>Actions</th></tr>
         ${[...A.registrations].reverse().map(r => `<tr>
-          <td>${r.date}</td><td><b>${esc(r.prenom + ' ' + r.nom)}</b>${r.notes ? `<br><small style="color:var(--muted)">${esc(r.notes)}</small>` : ''}</td>
+          <td>${r.date}</td><td><b>${esc(r.prenom + ' ' + r.nom)}</b>${r.notes ? `<br><small style="color:var(--muted)">${esc(r.notes)}</small>` : ''}${renderAttachmentHtml(r.attachment, true)}</td>
           <td>${esc(r.niveau)}<br><small style="color:var(--muted)">${esc(r.matieres || '')}</small></td>
           <td>${esc(r.parent)}<br><small style="color:var(--muted)">${esc(r.tel)}</small></td>
           <td>${badge(r.status)}</td>
@@ -2085,10 +2597,28 @@ const AV = {
     const subtabs = `
       <div class="ses-subtabs">
         <button class="${sesTab === 'live' ? 'on' : ''}" onclick="sesTab='live';renderAdmin()">Planning & Direct</button>
+        <button class="${sesTab === 'emploi' ? 'on' : ''}" onclick="sesTab='emploi';renderAdmin()">Emploi du temps</button>
         <button class="${sesTab === 'eleves' ? 'on' : ''}" onclick="sesTab='eleves';renderAdmin()">Absences Élèves</button>
         <button class="${sesTab === 'profs' ? 'on' : ''}" onclick="sesTab='profs';renderAdmin()">Absences & Retards Profs</button>
         <button class="${sesTab === 'demandes' ? 'on' : ''}" onclick="sesTab='demandes';renderAdmin()">Demandes Profs ${pReqs ? `<span class="cnt">${pReqs}</span>` : ''}</button>
       </div>`;
+
+    if (sesTab === 'emploi') {
+      const rooms = getRooms();
+      return `<div class="main-head"><h2>Emploi du temps (Tableau)</h2></div>${subtabs}
+        <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un créneau à l'emploi du temps</h3>
+          <form class="form-grid" onsubmit="addDoc(event,'timetable')">
+            <div class="field"><label>Jour *</label><select name="day" required>${TT_DAYS.map(d => `<option>${d}</option>`).join('')}</select></div>
+            <div class="field"><label>Horaire *</label><input name="time" required placeholder="Ex: 17h00 – 18h30"></div>
+            <div class="field"><label>Matière *</label><input name="subject" required placeholder="Ex: Mathématiques"></div>
+            <div class="field"><label>Professeur *</label><input name="teacher" list="tt-profs" required placeholder="Prof..."><datalist id="tt-profs">${A.teachers.map(t => `<option value="${esc(t.nom)}">`).join('')}</datalist></div>
+            <div class="field"><label>Niveau</label><input name="level" placeholder="Ex: Bac Maths"></div>
+            <div class="field"><label>Salle</label><select name="room">${rooms.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select></div>
+            <div class="field" style="justify-content:end"><button class="btn brand">Ajouter au tableau</button></div>
+          </form>
+        </div>
+        ${timetableTableHtml(A.timetable || [], true)}`;
+    }
 
     if (sesTab === 'eleves') {
       const q = absEleveQ.toLowerCase();
@@ -2400,7 +2930,19 @@ async function uploadFile(e, prevId) {
   reader.readAsDataURL(file);
 }
 
-const act = (a, id) => mut(() => api('act/' + a, 'POST', { id }), 'Action effectuée');
+const ACT_STATUS_MAP = {
+  accept_reg: ['registrations', 'acceptée'],
+  reject_reg: ['registrations', 'refusée'],
+  mark_message: ['messages', 'traité'],
+  pay_order: ['orders', 'payée'],
+  cancel_order: ['orders', 'annulée'],
+  accept_session_req: ['session_requests', 'acceptée'],
+  reject_session_req: ['session_requests', 'refusée'],
+};
+const act = (a, id) => {
+  if (ACT_STATUS_MAP[a]) rememberResolvedDoc(ACT_STATUS_MAP[a][0], id, ACT_STATUS_MAP[a][1]);
+  return mut(() => api('act/' + a, 'POST', { id }), 'Action effectuée');
+};
 const addDoc = async (e, k) => { const o = fd(e); await mut(() => api('c/' + k, 'POST', o), 'Ajouté avec succès'); };
 async function addProduct(e) { const o = fd(e); if (uploadedImg) o.image = uploadedImg; uploadedImg = ''; await mut(() => api('c/products', 'POST', o), 'Produit ajouté'); }
 function delDoc(k, id) {
@@ -2413,6 +2955,7 @@ function delDoc(k, id) {
 }
 async function confirmDelete(k, id) {
   closeModal();
+  rememberDeletedDoc(k, id);
   await mut(() => api('c/' + k + '/' + id, 'DELETE'), 'Élément supprimé');
 }
 const monthly = async () => { let n = 0; await mut(async () => { n = (await api('act/monthly', 'POST', {})).created; }); toast(n + ' facture(s) générée(s)'); };
@@ -2574,6 +3117,7 @@ async function selectAdminChat(threadId) {
 async function markChatThreadRead(threadId) {
   const hasUnread = A.chats.some(c => c.thread === threadId && c.sender_role === 'client' && !c.read_admin);
   if (!hasUnread) { renderAdmin(); return; }
+  rememberReadChat(threadId);
   await api('chat/read', 'POST', { thread: threadId });
   A.chats.forEach(c => { if (c.thread === threadId) c.read_admin = true; });
   renderAdmin();
@@ -2601,7 +3145,11 @@ async function submitNewAdminChat(e) {
 
 async function sendAdminChat(e, threadId) {
   const o = fd(e);
-  await mut(() => api('chat', 'POST', { thread: threadId, text: o.text }), 'Réponse envoyée');
+  const att = PENDING_ATT.adminChat;
+  if (!o.text && !att) { toast('Écrivez un message ou joignez une image', 'err'); return; }
+  rememberReadChat(threadId);
+  clearAttachment('adminChat', 'adm-chat-att-prev');
+  await mut(() => api('chat', 'POST', { thread: threadId, text: o.text || '', attachment: att || undefined }), 'Réponse envoyée');
 }
 
 function downloadCsv(filename, headers, rows) {
