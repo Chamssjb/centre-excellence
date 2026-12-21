@@ -59,7 +59,115 @@ let PORTAL = null, stab = 'emp', chatTimer = null, adminChatThread = '', presenc
 let sesTab = 'live', sesFilter = 'month', absEleveFilter = 'all', absEleveQ = '';
 let finFilter = 'all', finQ = '';
 let ttView = 'grid', ttLevel = 'Tous', ttWeekOffset = 0, ttMonthStr = today().slice(0, 7);
-let usrQ = '', tutoStep = 0, _actBusy = {}, pendingInscription = false, inscAuthMode = 'signup', adminBranchSel = '';
+let usrQ = '', tutoStep = 0, _actBusy = {}, pendingInscription = false, inscAuthMode = 'signup', adminBranchSel = '', selectedChildId = '', adminAvailRoom = '';
+let VERIFY_STATE = {
+  email: { val: '', token: '', challenge: '', demoCode: '', pending: false },
+  phone: { val: '', token: '', challenge: '', demoCode: '', pending: false },
+};
+function resetVerifyState() {
+  VERIFY_STATE = {
+    email: { val: '', token: '', challenge: '', demoCode: '', pending: false },
+    phone: { val: '', token: '', challenge: '', demoCode: '', pending: false },
+  };
+}
+function isValidNameClient(v) { return /^[A-Za-zÀ-ÖØ-öø-ÿ\u0600-\u06FF' -]{2,60}$/.test(String(v || '').trim()); }
+function isValidEmailClient(v) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(v || '').trim().toLowerCase()); }
+function normPhoneClient(v) {
+  let d = String(v || '').trim().replace(/[^0-9+]/g, '');
+  if (d.startsWith('00216')) d = '+216' + d.slice(5);
+  else if (d.startsWith('216') && d.length === 11) d = '+' + d;
+  else if (d.length === 8 && '24579'.includes(d[0])) d = '+216' + d;
+  return d;
+}
+function isValidPhoneClient(v) {
+  const p = normPhoneClient(v);
+  return /^\+216[24579]\d{7}$/.test(p) || /^\+?\d{8,15}$/.test(p);
+}
+function isVerifiedFor(kind, val) {
+  const st = VERIFY_STATE[kind];
+  if (!st || !st.token) return false;
+  const nv = kind === 'email' ? String(val || '').trim().toLowerCase() : normPhoneClient(val);
+  return st.val === nv;
+}
+function renderVerifyBox(kind, prefix) {
+  const box = document.getElementById(`${prefix}-${kind}-vbox`);
+  const inp = document.getElementById(`${prefix}-${kind}-inp`);
+  if (!box || !inp) return;
+  const val = inp.value.trim();
+  const st = VERIFY_STATE[kind];
+  if (isVerifiedFor(kind, val)) {
+    box.innerHTML = `<span class="chip ok" style="margin-top:6px">${IC.check} ${kind === 'email' ? 'Email vérifié' : 'Numéro vérifié'}</span>`;
+    return;
+  }
+  if (st.pending && st.val === (kind === 'email' ? val.toLowerCase() : normPhoneClient(val))) {
+    box.innerHTML = `
+      <div class="verify-otp-box">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Code envoyé (15 min) : <b style="color:var(--brand);letter-spacing:2px;font-size:14px">${esc(st.demoCode)}</b></div>
+        <div style="display:flex;gap:6px">
+          <input id="${prefix}-${kind}-code" maxlength="6" placeholder="Code à 6 chiffres" style="flex:1;padding:7px 10px">
+          <button type="button" class="btn sm ok" onclick="confirmVerifyCode(${jse(kind)},${jse(prefix)})">Confirmer</button>
+        </div>
+      </div>`;
+    return;
+  }
+  box.innerHTML = `<div style="font-size:11.5px;color:var(--muted);margin-top:4px">Cliquez sur <b>Vérifier</b> pour valider ${kind === 'email' ? 'votre email' : 'votre numéro'}.</div>`;
+}
+function onVerifyInputChange(kind, prefix, val) {
+  const nv = kind === 'email' ? String(val || '').trim().toLowerCase() : normPhoneClient(val);
+  if (VERIFY_STATE[kind].val !== nv) {
+    VERIFY_STATE[kind] = { val: '', token: '', challenge: '', demoCode: '', pending: false };
+  }
+  renderVerifyBox(kind, prefix);
+}
+async function sendVerifyCode(kind, prefix) {
+  const inp = document.getElementById(`${prefix}-${kind}-inp`);
+  if (!inp) return;
+  const val = inp.value.trim();
+  if (kind === 'email' && !isValidEmailClient(val)) { toast('Adresse email invalide (ex: nom@domaine.com)', 'err'); inp.focus(); return; }
+  if (kind === 'phone' && !isValidPhoneClient(val)) { toast('Numéro invalide (ex: 22 123 456 ou +216 55 123 456)', 'err'); inp.focus(); return; }
+  const res = await api('verify/send', 'POST', { kind, value: val });
+  VERIFY_STATE[kind] = { val: res.normalized, token: '', challenge: res.challenge, demoCode: res.demo_code, pending: true };
+  renderVerifyBox(kind, prefix);
+  toast(`Code de vérification ${kind === 'email' ? 'email' : 'téléphone'} généré !`);
+}
+async function confirmVerifyCode(kind, prefix) {
+  const inp = document.getElementById(`${prefix}-${kind}-inp`);
+  const codeInp = document.getElementById(`${prefix}-${kind}-code`);
+  if (!inp || !codeInp) return;
+  const code = codeInp.value.trim();
+  if (code.length !== 6) { toast('Entrez le code à 6 chiffres', 'err'); return; }
+  const res = await api('verify/check', 'POST', { kind, value: inp.value.trim(), code, challenge: VERIFY_STATE[kind].challenge });
+  VERIFY_STATE[kind] = { val: res.normalized, token: res.token, challenge: '', demoCode: '', pending: false };
+  renderVerifyBox(kind, prefix);
+  toast(kind === 'email' ? 'Email vérifié avec succès !' : 'Numéro vérifié avec succès !');
+}
+function verifyFieldHtml(kind, prefix, name, label, defaultVal, placeholder) {
+  const isMail = kind === 'email';
+  return `<div class="field ${isMail ? 'full' : ''}">
+    <label>${label}</label>
+    <div style="display:flex;gap:6px">
+      <input id="${prefix}-${kind}-inp" type="${isMail ? 'email' : 'tel'}" name="${name}" required value="${esc(defaultVal || '')}" placeholder="${esc(placeholder)}" oninput="onVerifyInputChange(${jse(kind)},${jse(prefix)},this.value)" style="flex:1">
+      <button type="button" class="btn sm soft" onclick="sendVerifyCode(${jse(kind)},${jse(prefix)})">Vérifier</button>
+    </div>
+    <div id="${prefix}-${kind}-vbox"><div style="font-size:11.5px;color:var(--muted);margin-top:4px">Vérification obligatoire avant l'envoi.</div></div>
+  </div>`;
+}
+function validateRegPayload(o, matieres) {
+  if (!isValidNameClient(o.nom)) { toast("Nom de l'élève invalide (lettres uniquement, 2+ caractères)", 'err'); return false; }
+  if (o.prenom && !isValidNameClient(o.prenom)) { toast("Prénom invalide (lettres uniquement, 2+ caractères)", 'err'); return false; }
+  if (o.parent && !isValidNameClient(o.parent)) { toast("Nom du parent invalide (lettres uniquement, 2+ caractères)", 'err'); return false; }
+  if (o.naissance && (o.naissance > today() || o.naissance < '1990-01-01')) { toast("Date de naissance invalide", 'err'); return false; }
+  if (!o.niveau) { toast('Veuillez choisir un niveau / branche', 'err'); return false; }
+  if (!matieres) { toast('Veuillez sélectionner au moins une matière', 'err'); return false; }
+  if (!isValidPhoneClient(o.tel)) { toast('Numéro de téléphone invalide (ex: 22 123 456)', 'err'); return false; }
+  const em = (o.email || U?.email || '').trim();
+  if (!isValidEmailClient(em)) { toast('Adresse email invalide', 'err'); return false; }
+  if (!(U && U.role === 'admin')) {
+    if (!isVerifiedFor('phone', o.tel)) { toast('Veuillez vérifier votre numéro de téléphone (bouton Vérifier)', 'err'); return false; }
+    if (!isVerifiedFor('email', em)) { toast('Veuillez vérifier votre adresse email (bouton Vérifier)', 'err'); return false; }
+  }
+  return true;
+}
 
 const LEVEL_GROUPS = [
   { group: 'École (Primaire)', items: ['1ère Primaire', '2ème Primaire', '3ème Primaire', '4ème Primaire', '5ème Primaire', '6ème Primaire'] },
@@ -1041,17 +1149,19 @@ function openQuickInscription(matiere = '') {
     return;
   }
   PENDING_ATT.reg = null;
+  resetVerifyState();
   openFloatWindow("Ajouter un élève — Centre l'Excellence", `
     <form class="form-grid" onsubmit="sendReg(event, true)">
-      <div class="field"><label>Nom de l'élève *</label><input name="nom" required placeholder="Ex: Ben Ali"></div>
-      <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Ex: Youssef"></div>
+      <div class="field"><label>Nom de l'élève *</label><input name="nom" required minlength="2" maxlength="50" placeholder="Ex: Ben Ali"></div>
+      <div class="field"><label>Prénom *</label><input name="prenom" required minlength="2" maxlength="50" placeholder="Ex: Youssef"></div>
       <div class="field full"><label>Cycle & Niveau / Branche *</label>
         <select name="niveau" required onchange="onBranchLevelChange(this,'quick-reg-subj-box',${jse(matiere)})">${levelSelectOptionsHtml()}</select>
       </div>
       <div class="field full"><label>Matières de cette branche * (au moins 1 choix)</label><div id="quick-reg-subj-box">${subjectCheckboxesHtml(matiere, '')}</div></div>
-      <div class="field"><label>Nom du parent *</label><input name="parent" required value="${esc(U?.name || '')}"></div>
-      <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
-      <div class="field full"><label>Remarques</label><textarea name="notes" placeholder="Disponibilités..."></textarea></div>
+      <div class="field"><label>Nom du parent *</label><input name="parent" required minlength="2" maxlength="60" value="${esc(U?.name || '')}"></div>
+      ${verifyFieldHtml('phone', 'qreg', 'tel', 'Téléphone * (vérification requise)', '', '+216 22 123 456')}
+      ${verifyFieldHtml('email', 'qreg', 'email', 'Email * (vérification requise)', U?.email || '', 'parent@email.com')}
+      <div class="field full"><label>Remarques</label><textarea name="notes" maxlength="300" placeholder="Disponibilités..."></textarea></div>
       <div class="field full">
         <label>Pièce jointe (image, photo, bulletin, reçu — optionnel)</label>
         <label class="att-dropzone">${IC.img} <span>Choisir une image ou PDF</span><input type="file" accept="image/*,application/pdf" style="display:none" onchange="pickAttachment(event,'reg','reg-modal-att-prev')"></label>
@@ -1462,17 +1572,17 @@ function inscriptionPage() {
       <div class="loc-grid">
         <div class="card">
           <form class="form-grid" onsubmit="sendReg(event, false)">
-            <div class="field"><label>Nom de l'élève *</label><input name="nom" required placeholder="Ex: Ben Ali"></div>
-            <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Ex: Youssef"></div>
-            <div class="field"><label>Date de naissance</label><input type="date" name="naissance"></div>
+            <div class="field"><label>Nom de l'élève *</label><input name="nom" required minlength="2" maxlength="50" placeholder="Ex: Ben Ali"></div>
+            <div class="field"><label>Prénom *</label><input name="prenom" required minlength="2" maxlength="50" placeholder="Ex: Youssef"></div>
+            <div class="field"><label>Date de naissance</label><input type="date" name="naissance" min="1990-01-01" max="${today()}"></div>
             <div class="field"><label>Cycle & Niveau / Branche *</label>
               <select name="niveau" required onchange="onBranchLevelChange(this,'page-reg-subj-box',${jse(preM)})">${levelSelectOptionsHtml()}</select>
             </div>
             <div class="field full"><label>Matières de cette branche * (au moins 1 choix)</label><div id="page-reg-subj-box">${subjectCheckboxesHtml(preM, '')}</div></div>
-            <div class="field"><label>Nom du parent *</label><input name="parent" required value="${esc(U.name || '')}"></div>
-            <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
-            <div class="field full"><label>Email</label><input type="email" name="email" value="${esc(U?.email || '')}"></div>
-            <div class="field full"><label>Remarques / disponibilités</label><textarea name="notes"></textarea></div>
+            <div class="field"><label>Nom du parent *</label><input name="parent" required minlength="2" maxlength="60" value="${esc(U.name || '')}"></div>
+            ${verifyFieldHtml('phone', 'preg', 'tel', 'Téléphone * (vérification requise)', '', '+216 22 123 456')}
+            ${verifyFieldHtml('email', 'preg', 'email', 'Email * (vérification requise)', U?.email || '', 'parent@email.com')}
+            <div class="field full"><label>Remarques / disponibilités</label><textarea name="notes" maxlength="300"></textarea></div>
             <div class="field full">
               <label>Pièce jointe (photo élève, bulletin, justificatif — optionnel)</label>
               <label class="att-dropzone">${IC.img} <span>Joindre une image ou PDF</span><input type="file" accept="image/*,application/pdf" style="display:none" onchange="pickAttachment(event,'reg','reg-page-att-prev')"></label>
@@ -1497,10 +1607,15 @@ async function sendReg(e, isModal = false) {
   const f = e.target;
   const matieres = collectCheckedSubjects(f);
   const o = Object.fromEntries(new FormData(f));
-  if (!o.niveau) { toast('Veuillez choisir un niveau scolaire', 'err'); return; }
-  if (!matieres) { toast('Veuillez sélectionner au moins une matière', 'err'); return; }
-  const payload = { ...o, matieres, attachment: PENDING_ATT.reg || undefined };
+  if (!validateRegPayload(o, matieres)) return;
+  const payload = {
+    ...o, matieres,
+    email_verify_token: VERIFY_STATE.email.token,
+    phone_verify_token: VERIFY_STATE.phone.token,
+    attachment: PENDING_ATT.reg || undefined
+  };
   await api('inscription', 'POST', payload);
+  resetVerifyState();
   f.reset();
   clearAttachment('reg', isModal ? 'reg-modal-att-prev' : 'reg-page-att-prev');
   if (isModal) closeModal();
@@ -1796,6 +1911,29 @@ function quickAddTimetableForDate(isoDate) {
   toast(`Formulaire pré-rempli pour le ${dayName} ${isoDate}`);
 }
 
+function adminPickTimetableCell(day, time, isoDate = '', room = '') {
+  const rooms = getRooms();
+  const selRoom = room || adminAvailRoom || rooms[0] || 'Salle 1';
+  openFloatWindow(`Ajouter sur l'emploi — ${day} · ${time}`, `
+    <form class="form-grid" onsubmit="submitAdminTimetableModal(event)">
+      <div class="field"><label>Jour *</label><select name="day" required>${TT_DAYS.map(d => `<option ${d === day ? 'selected' : ''}>${d}</option>`).join('')}</select></div>
+      <div class="field"><label>Horaire *</label><input name="time" required value="${esc(time)}"></div>
+      <div class="field"><label>Date précise (optionnel)</label><input type="date" name="date" value="${esc(isoDate || '')}"></div>
+      <div class="field"><label>Salle *</label><select name="room">${rooms.map(r => `<option value="${esc(r)}" ${r === selRoom ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></div>
+      <div class="field"><label>Matière *</label><input name="subject" required placeholder="Ex: Mathématiques"></div>
+      <div class="field"><label>Professeur *</label><input name="teacher" list="tt-profs-m" required placeholder="Prof..."><datalist id="tt-profs-m">${(A.teachers || []).map(t => `<option value="${esc(t.nom)}">`).join('')}</datalist></div>
+      <div class="field"><label>Niveau / Branche *</label><select name="level" required>${levelSelectOptionsHtml()}</select></div>
+      <div class="field"><label>Élève spécifique (optionnel)</label><select name="student_id"><option value="">— Tout le niveau —</option>${(A.students || []).map(st => `<option value="${esc(st.id)}">${esc(st.nom)} (${esc(st.niveau || '')})</option>`).join('')}</select></div>
+      <div class="field full"><button class="btn brand lg" style="width:100%">Ajouter à l'emploi du temps</button></div>
+    </form>`);
+}
+
+async function submitAdminTimetableModal(e) {
+  const o = fd(e);
+  closeModal();
+  await mut(() => api('c/timetable', 'POST', o), 'Créneau ajouté à l\'emploi du temps !');
+}
+
 function timetableTableHtml(rawTt, isAdmin = false) {
   const all = (rawTt || []).map(x => ({ ...x, day: normDayName(x.day) }));
   const levels = ['Tous', ...new Set(all.map(x => x.level).filter(Boolean))];
@@ -1915,7 +2053,9 @@ function timetableTableHtml(rawTt, isAdmin = false) {
               <td class="tt-hour-col">${esc(tm)}</td>
               ${days.map(d => {
                 const slots = weekTt.filter(x => (x.date ? x.date === d.iso : x.day === d.day) && x.time === tm);
-                if (!slots.length) return `<td><div class="tt-empty">—</div></td>`;
+                if (!slots.length) return isAdmin
+                  ? `<td><button type="button" class="avail-free" style="width:100%" onclick="adminPickTimetableCell(${jse(d.day)},${jse(tm)},${jse(d.iso)})">+ Libre</button></td>`
+                  : `<td><div class="tt-empty">—</div></td>`;
                 return `<td>${slots.map(s => {
                   const sc = subjectColor(s.subject);
                   return `
@@ -1958,8 +2098,21 @@ function printTimetable(isAdmin = false) {
 
 function renderTimetableTab() {
   const ch = PORTAL?.children || [];
-  const header = ch.length ? `<div class="card" style="margin-bottom:14px;padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span style="font-size:13px;color:var(--muted);font-weight:700">Emploi du temps de votre élève :</span>${ch.map(c => `<span class="chip brand">${esc(c.nom)} · ${esc(c.niveau || '')}</span>`).join('')}</div>` : '';
-  return header + timetableTableHtml(PORTAL?.timetable || [], false);
+  if (!ch.length) return timetableTableHtml(PORTAL?.timetable || [], false);
+  if (!selectedChildId || !ch.some(c => c.id === selectedChildId)) selectedChildId = ch[0].id;
+  const activeChild = ch.find(c => c.id === selectedChildId) || ch[0];
+  const childTt = Array.isArray(activeChild.timetable) ? activeChild.timetable : (PORTAL?.timetable || []);
+  const header = `
+    <div class="card" style="margin-bottom:14px;padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <span style="font-size:13px;color:var(--muted);font-weight:700">${ch.length > 1 ? 'Choisir un enfant :' : 'Emploi du temps de :'}</span>
+        <div class="pills">
+          ${ch.map(c => `<button class="${c.id === activeChild.id ? 'on' : ''}" onclick="selectedChildId=${jse(c.id)};renderStudentHub()">${esc(c.nom)} · ${esc(c.niveau || '')}</button>`).join('')}
+        </div>
+      </div>
+      ${activeChild.matieres ? `<small style="color:var(--muted)">Matières : <b>${esc(activeChild.matieres)}</b></small>` : ''}
+    </div>`;
+  return header + timetableTableHtml(childTt, false);
 }
 
 function renderExamsTab() {
@@ -2275,17 +2428,19 @@ async function accountPage() {
   </section></div>`;
 }
 function openAddChildModal() {
+  resetVerifyState();
   openFloatWindow('Ajouter un autre enfant', `
-    <p style="margin:0 0 14px;color:var(--muted);font-size:13.5px">Ajoutez un autre enfant directement depuis votre compte parent (${esc(U?.name || '')}). Choisissez obligatoirement le niveau et les matières.</p>
+    <p style="margin:0 0 14px;color:var(--muted);font-size:13.5px">Ajoutez un autre enfant directement depuis votre compte parent (${esc(U?.name || '')}). Vérifiez votre email et téléphone puis choisissez le niveau et les matières.</p>
     <form class="form-grid" onsubmit="submitAddChild(event)">
-      <div class="field"><label>Nom *</label><input name="nom" required placeholder="Nom de famille"></div>
-      <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Prénom de l'enfant"></div>
-      <div class="field"><label>Date de naissance</label><input type="date" name="naissance"></div>
+      <div class="field"><label>Nom *</label><input name="nom" required minlength="2" maxlength="50" placeholder="Nom de famille"></div>
+      <div class="field"><label>Prénom *</label><input name="prenom" required minlength="2" maxlength="50" placeholder="Prénom de l'enfant"></div>
+      <div class="field"><label>Date de naissance</label><input type="date" name="naissance" min="1990-01-01" max="${today()}"></div>
       <div class="field"><label>Cycle & Niveau / Branche *</label>
         <select name="niveau" required onchange="onBranchLevelChange(this,'child-reg-subj-box')">${levelSelectOptionsHtml()}</select>
       </div>
       <div class="field full"><label>Matières de cette branche * (au moins 1 choix)</label><div id="child-reg-subj-box">${subjectCheckboxesHtml('', '')}</div></div>
-      <div class="field full"><label>Téléphone</label><input name="tel" placeholder="+216 ..."></div>
+      ${verifyFieldHtml('phone', 'creg', 'tel', 'Téléphone * (vérification requise)', '', '+216 22 123 456')}
+      ${verifyFieldHtml('email', 'creg', 'email', 'Email * (vérification requise)', U?.email || '', 'parent@email.com')}
       <div class="field full"><button class="btn brand lg" style="width:100%">Inscrire cet enfant</button></div>
     </form>`);
 }
@@ -2294,9 +2449,13 @@ async function submitAddChild(e) {
   const f = e.target;
   const matieres = collectCheckedSubjects(f);
   const o = Object.fromEntries(new FormData(f));
-  if (!o.niveau) { toast('Veuillez choisir un niveau scolaire', 'err'); return; }
-  if (!matieres) { toast('Veuillez sélectionner au moins une matière', 'err'); return; }
-  await api('my/children', 'POST', { ...o, matieres });
+  if (!validateRegPayload(o, matieres)) return;
+  await api('my/children', 'POST', {
+    ...o, matieres,
+    email_verify_token: VERIFY_STATE.email.token,
+    phone_verify_token: VERIFY_STATE.phone.token,
+  });
+  resetVerifyState();
   closeModal();
   toast('Enfant ajouté ! Demande envoyée à l\'administration.');
   await accountPage();
@@ -3122,7 +3281,39 @@ const AV = {
 
     if (sesTab === 'emploi') {
       const rooms = getRooms();
-      return `<div class="main-head"><h2>Emploi du temps (Tableau)</h2></div>${subtabs}
+      if (!adminAvailRoom || !rooms.includes(adminAvailRoom)) adminAvailRoom = rooms[0] || 'Salle 1';
+      const defaultTimes = ['09h00 – 10h30', '10h30 – 12h00', '14h00 – 15h30', '15h30 – 17h00', '17h00 – 18h30', '18h30 – 20h00'];
+      const roomSlots = (A.timetable || []).filter(x => (x.room || 'Salle 1') === adminAvailRoom);
+      const times = [...new Set([...defaultTimes, ...roomSlots.map(x => x.time).filter(Boolean)])].sort((a, b) => ttTimeSortKey(a) - ttTimeSortKey(b));
+      const days = TT_DAYS.slice(0, 6);
+      return `<div class="main-head"><h2>Emploi du temps (Tableau & Salles)</h2></div>${subtabs}
+        <div class="card" style="margin-bottom:20px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+            <div>
+              <h3>Ajouter directement sur une salle libre (comme Prof)</h3>
+              <p style="color:var(--muted);font-size:13px;margin:4px 0 0">Cliquez sur une case <b style="color:var(--ok)">● Libre</b> pour ajouter un cours directement sur l'emploi du temps.</p>
+            </div>
+            <select onchange="adminAvailRoom=this.value;renderAdmin()" style="font-weight:700;min-width:160px">
+              ${rooms.map(r => `<option value="${esc(r)}" ${r === adminAvailRoom ? 'selected' : ''}>${esc(r)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="tbl"><table class="tt-matrix">
+            <thead><tr><th style="width:115px">Horaire</th>${days.map(d => `<th>${d}</th>`).join('')}</tr></thead>
+            <tbody>
+              ${times.map(tm => `<tr>
+                <td class="tt-hour-col">${esc(tm)}</td>
+                ${days.map(d => {
+                  const found = roomSlots.find(x => normDayName(x.day) === d && x.time === tm);
+                  if (found) {
+                    const sc = subjectColor(found.subject);
+                    return `<td><div class="tt-slot" style="border-left-color:${sc};background:${sc}16;padding:5px 7px"><strong style="color:${sc};font-size:12px">${esc(found.subject)}</strong><div class="tt-meta" style="font-size:11px">${esc(found.teacher)} · ${esc(found.level || '')}</div></div></td>`;
+                  }
+                  return `<td><button type="button" class="avail-free" style="width:100%" onclick="adminPickTimetableCell(${jse(d)},${jse(tm)},'',${jse(adminAvailRoom)})">● Libre +</button></td>`;
+                }).join('')}
+              </tr>`).join('')}
+            </tbody>
+          </table></div>
+        </div>
         <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un créneau à l'emploi du temps (Semaine / Mois)</h3>
           <form id="adm-tt-form" class="form-grid" onsubmit="addDoc(event,'timetable')">
             <div class="field"><label>Jour *</label><select name="day" required>${TT_DAYS.map(d => `<option>${d}</option>`).join('')}</select></div>
@@ -3132,6 +3323,7 @@ const AV = {
             <div class="field"><label>Professeur *</label><input name="teacher" list="tt-profs" required placeholder="Prof..."><datalist id="tt-profs">${A.teachers.map(t => `<option value="${esc(t.nom)}">`).join('')}</datalist></div>
             <div class="field"><label>Niveau</label><input name="level" placeholder="Ex: Bac Maths"></div>
             <div class="field"><label>Salle</label><select name="room">${rooms.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select></div>
+            <div class="field"><label>Élève spécifique (optionnel)</label><select name="student_id"><option value="">— Tout le niveau —</option>${A.students.map(st => `<option value="${esc(st.id)}">${esc(st.nom)} (${esc(st.niveau || '')})</option>`).join('')}</select></div>
             <div class="field" style="justify-content:end"><button class="btn brand">Ajouter au tableau</button></div>
           </form>
         </div>

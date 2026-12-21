@@ -372,6 +372,43 @@ def clean(s, n=600):
     return str(s or '').strip()[:n]
 
 
+def norm_phone(s):
+    digits = re.sub(r'[^0-9+]', '', str(s or '').strip())
+    if digits.startswith('00216'):
+        digits = '+216' + digits[5:]
+    elif digits.startswith('216') and len(digits) == 11:
+        digits = '+' + digits
+    elif len(digits) == 8 and digits[0] in '24579':
+        digits = '+216' + digits
+    return digits
+
+
+def valid_phone(s):
+    p = norm_phone(s)
+    if re.fullmatch(r'\+216[24579]\d{7}', p):
+        return True
+    return bool(re.fullmatch(r'\+?\d{8,15}', p))
+
+
+def valid_email(s):
+    return bool(re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]{2,}', str(s or '').strip().lower()))
+
+
+def valid_name(s):
+    v = clean(s, 60)
+    return len(v) >= 2 and bool(re.fullmatch(r"[A-Za-zÀ-ÖØ-öø-ÿ\u0600-\u06FF' -]{2,60}", v))
+
+
+def check_verify_token(tok, kind, value):
+    if not tok:
+        return False
+    data = verify_token(str(tok))
+    if not data or not data.get('verified') or data.get('kind') != kind:
+        return False
+    expected = clean(value, 120).lower() if kind == 'email' else norm_phone(value)
+    return data.get('value') == expected
+
+
 def notify(title, body, link='', role=None, user_id=None, nid=None):
     nid = nid or uuid.uuid4().hex[:10]
     db.execute('INSERT OR IGNORE INTO notifications VALUES(?,?,?,?,?,?,0,?)',
@@ -626,6 +663,7 @@ def init():
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
     CREATE TABLE IF NOT EXISTS reset_codes(email TEXT PRIMARY KEY, code TEXT, exp REAL);
+    CREATE TABLE IF NOT EXISTS verify_codes(target TEXT PRIMARY KEY, kind TEXT, code TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS presence(sid TEXT PRIMARY KEY, user_id TEXT, name TEXT, email TEXT, role TEXT, page TEXT, device TEXT, last_seen REAL);
     CREATE TABLE IF NOT EXISTS views(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, page TEXT, sid TEXT, target_id TEXT, created_at TEXT);
     ''')
@@ -1094,6 +1132,50 @@ class H(BaseHTTPRequestHandler):
             notify('Mot de passe réinitialisé', 'Votre mot de passe a été modifié avec succès.', '#/account', user_id=u_row['id'])
             return self.send(200, {'ok': 1})
 
+        # ----- EMAIL & PHONE VERIFICATION (Stateless + DB OTP) -----
+        if m == 'POST' and path == 'verify/send':
+            b = self.body()
+            kind = clean(b.get('kind'), 10).lower()
+            raw_val = clean(b.get('value'), 120)
+            if kind == 'email':
+                if not valid_email(raw_val):
+                    return self.send(400, {'error': 'Adresse email invalide (ex: nom@domaine.com)'})
+                norm_val = raw_val.lower()
+            elif kind == 'phone':
+                if not valid_phone(raw_val):
+                    return self.send(400, {'error': 'Numéro de téléphone invalide (ex: 22 123 456 ou +216 55 123 456)'})
+                norm_val = norm_phone(raw_val)
+            else:
+                return self.send(400, {'error': 'Type de vérification invalide'})
+            code = '%06d' % secrets.randbelow(1_000_000)
+            exp = time.time() + 900
+            db.execute('INSERT OR REPLACE INTO verify_codes VALUES(?,?,?,?)', (f'{kind}:{norm_val}', kind, code, exp))
+            db.commit()
+            challenge = sign_token({'kind': kind, 'value': norm_val, 'code': code, 'exp': exp})
+            return self.send(200, {'ok': 1, 'demo_code': code, 'challenge': challenge, 'normalized': norm_val, 'expires_min': 15})
+
+        if m == 'POST' and path == 'verify/check':
+            b = self.body()
+            kind = clean(b.get('kind'), 10).lower()
+            raw_val = clean(b.get('value'), 120)
+            code = clean(b.get('code'), 10)
+            challenge = clean(b.get('challenge'), 400)
+            norm_val = raw_val.lower() if kind == 'email' else norm_phone(raw_val)
+            ok = False
+            ch = verify_token(challenge) if challenge else None
+            if ch and ch.get('kind') == kind and ch.get('value') == norm_val and secrets.compare_digest(str(ch.get('code', '')), code):
+                ok = True
+            else:
+                rc = db.execute('SELECT * FROM verify_codes WHERE target=?', (f'{kind}:{norm_val}',)).fetchone()
+                if rc and rc['exp'] >= time.time() and secrets.compare_digest(rc['code'], code):
+                    ok = True
+            if not ok:
+                return self.send(400, {'error': 'Code de vérification invalide ou expiré'})
+            db.execute('DELETE FROM verify_codes WHERE target=?', (f'{kind}:{norm_val}',))
+            db.commit()
+            vtok = sign_token({'verified': 1, 'kind': kind, 'value': norm_val, 'exp': time.time() + 3600})
+            return self.send(200, {'ok': 1, 'verified': True, 'token': vtok, 'normalized': norm_val})
+
         # ----- LIVE CHAT (Client / Visitor <-> Admin) -----
         if m == 'GET' and path == 'chat':
             tid = q.get('thread') or (u['id'] if u else clean(q.get('guest'), 40))
@@ -1181,10 +1263,12 @@ class H(BaseHTTPRequestHandler):
                     'gifts': [],
                     'claims': claims
                 })
-            # Filter timetable so parent ONLY sees their own child(ren)'s level (& subjects if specified)
+            # Filter timetable so each child has their OWN personal timetable
             def _norm(v):
                 return clean(v, 80).lower().replace('ème', 'eme').replace('ère', 'ere').replace('é', 'e').replace('è', 'e')
             def _slot_matches_child(slot, child):
+                if slot.get('student_id'):
+                    return slot.get('student_id') == child.get('id')
                 sl = _norm(slot.get('level'))
                 cl = _norm(child.get('niveau'))
                 if not sl or not cl:
@@ -1197,10 +1281,22 @@ class H(BaseHTTPRequestHandler):
                     ss = _norm(slot.get('subject'))
                     return any(m in ss or ss in m or (m.split()[0] in ss and len(m.split()[0]) >= 4) for m in c_mats)
                 return True
-            my_tt = [slot for slot in lst('timetable') if any(_slot_matches_child(slot, ch) for ch in my_children)]
+            all_tt = lst('timetable')
+            children_out = []
+            seen_ids = set()
+            my_tt = []
+            for ch in my_children:
+                ch_copy = dict(ch)
+                ch_tt = [slot for slot in all_tt if _slot_matches_child(slot, ch)]
+                ch_copy['timetable'] = ch_tt
+                children_out.append(ch_copy)
+                for sl in ch_tt:
+                    if sl.get('id') not in seen_ids:
+                        seen_ids.add(sl.get('id'))
+                        my_tt.append(sl)
             return self.send(200, {
                 'authorized': True,
-                'children': my_children,
+                'children': children_out,
                 'pending_regs': pending_regs,
                 'timetable': my_tt,
                 'exams': DEFAULT_EXAMS,
@@ -1250,13 +1346,29 @@ class H(BaseHTTPRequestHandler):
                 return self.send(401, {'error': "Veuillez d'abord créer un compte ou vous connecter pour inscrire un élève."})
             b = self.body()
             nom = clean(b.get('nom'), 80)
+            prenom = clean(b.get('prenom'), 80)
             tel = clean(b.get('tel'), 30)
+            email = clean(b.get('email') or u.get('email'), 120).lower()
             niveau = clean(b.get('niveau'), 60)
             matieres = clean(b.get('matieres'), 260)
+            naissance = clean(b.get('naissance'), 20)
             att = sanitize_attachment(b.get('attachment'))
-            if not nom or not tel or not niveau or not matieres:
-                return self.send(400, {'error': 'Nom, téléphone, niveau et au moins une matière sont obligatoires'})
+            if not valid_name(nom) or (prenom and not valid_name(prenom)):
+                return self.send(400, {'error': "Nom et prénom valides requis (lettres uniquement, 2 caractères min.)"})
+            if not valid_phone(tel):
+                return self.send(400, {'error': "Numéro de téléphone invalide (ex: 22 123 456 ou +216 55 123 456)"})
+            if not valid_email(email):
+                return self.send(400, {'error': "Adresse email invalide"})
+            if naissance and (naissance > today() or naissance < '1990-01-01'):
+                return self.send(400, {'error': "Date de naissance invalide"})
+            if not niveau or not matieres:
+                return self.send(400, {'error': 'Niveau et au moins une matière sont obligatoires'})
             is_admin = bool(u and u['role'] == 'admin')
+            if not is_admin:
+                if not check_verify_token(b.get('email_verify_token'), 'email', email):
+                    return self.send(400, {'error': "Veuillez vérifier votre adresse email avant de valider l'inscription."})
+                if not check_verify_token(b.get('phone_verify_token'), 'phone', tel):
+                    return self.send(400, {'error': "Veuillez vérifier votre numéro de téléphone avant de valider l'inscription."})
             reg_doc = {
                 'date': today(), 'status': 'acceptée' if is_admin else 'attente', 'user': u['id'] if u else None,
                 **{k: clean(b.get(k)) for k in ['nom', 'prenom', 'naissance', 'niveau', 'matieres', 'parent', 'tel', 'email', 'notes']}
@@ -1454,9 +1566,23 @@ class H(BaseHTTPRequestHandler):
             prenom = clean(b.get('prenom'), 80)
             niveau = clean(b.get('niveau'), 60)
             matieres = clean(b.get('matieres'), 260)
-            tel = clean(b.get('tel'), 30) or site().get('phone', '')
-            if not nom or not niveau or not matieres:
-                return self.send(400, {'error': "Nom, niveau et au moins une matière sont obligatoires"})
+            tel = clean(b.get('tel'), 30)
+            email = clean(b.get('email') or u['email'], 120).lower()
+            naissance = clean(b.get('naissance'), 20)
+            if not valid_name(nom) or not valid_name(prenom):
+                return self.send(400, {'error': "Nom et prénom de l'enfant valides requis (lettres uniquement, 2+ caractères)"})
+            if not valid_phone(tel):
+                return self.send(400, {'error': "Numéro de téléphone invalide (ex: 22 123 456)"})
+            if not valid_email(email):
+                return self.send(400, {'error': "Adresse email invalide"})
+            if naissance and (naissance > today() or naissance < '1990-01-01'):
+                return self.send(400, {'error': "Date de naissance invalide"})
+            if not niveau or not matieres:
+                return self.send(400, {'error': "Niveau et au moins une matière sont obligatoires"})
+            if not check_verify_token(b.get('email_verify_token'), 'email', email):
+                return self.send(400, {'error': "Veuillez vérifier votre adresse email avant d'ajouter l'enfant."})
+            if not check_verify_token(b.get('phone_verify_token'), 'phone', tel):
+                return self.send(400, {'error': "Veuillez vérifier votre numéro de téléphone avant d'ajouter l'enfant."})
             rec = put('registrations', {
                 'date': today(), 'status': 'attente', 'user': u['id'],
                 'nom': nom, 'prenom': prenom, 'naissance': clean(b.get('naissance'), 20),

@@ -1020,3 +1020,6 @@ body.dark .cal-cell.today{background:#1e3a8a33}
 .subj-pill input{width:14px;height:14px;accent-color:var(--brand);margin:0}
 .subj-pill:has(input:checked){background:#eff6ff;border-color:var(--brand);color:var(--brand)}
 body.dark .subj-pill:has(input:checked){background:#1e3a8a55;color:#93c5fd}
+
+/* Verification OTP Box */
+.verify-otp-box{margin-top:8px;padding:10px 12px;background:var(--bg);border:1px solid var(--brand);border-radius:10px}
