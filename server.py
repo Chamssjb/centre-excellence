@@ -744,6 +744,7 @@ def init():
     CREATE TABLE IF NOT EXISTS reset_codes(email TEXT PRIMARY KEY, code TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS verify_codes(target TEXT PRIMARY KEY, kind TEXT, code TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, thread TEXT, name TEXT, initiator TEXT, status TEXT, offer TEXT, answer TEXT, created REAL, updated REAL);
+    CREATE TABLE IF NOT EXISTS push_subs(user_id TEXT, endpoint TEXT PRIMARY KEY, sub_json TEXT, updated REAL);
     CREATE TABLE IF NOT EXISTS presence(sid TEXT PRIMARY KEY, user_id TEXT, name TEXT, email TEXT, role TEXT, page TEXT, device TEXT, last_seen REAL);
     CREATE TABLE IF NOT EXISTS views(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, page TEXT, sid TEXT, target_id TEXT, created_at TEXT);
     ''')
@@ -1154,11 +1155,14 @@ class H(BaseHTTPRequestHandler):
                              {'Set-Cookie': f'sid={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{sec}'})
 
         if m == 'POST' and path == 'logout':
+            if u:
+                db.execute('DELETE FROM presence WHERE user_id=?', (u['id'],))
+                db.execute('DELETE FROM push_subs WHERE user_id=?', (u['id'],))
             c = self.headers.get('Cookie', '')
             for part in c.split('; '):
                 if part.startswith('sid='):
                     db.execute('DELETE FROM sessions WHERE token=?', (part[4:],))
-                    db.commit()
+            db.commit()
             return self.send(200, {'ok': 1}, {'Set-Cookie': 'sid=; Path=/; Max-Age=0'})
 
         if m == 'POST' and path == 'signup':
@@ -1284,7 +1288,7 @@ class H(BaseHTTPRequestHandler):
                         put('chats', c_msg)
                 db.execute("UPDATE notifications SET read=1 WHERE user_id=? AND title='Nouveau message du centre' AND read=0", (u['id'],))
                 db.commit()
-            return self.send(200, {'messages': msgs})
+            return self.send(200, {'messages': msgs, 'admin_online': bool(db.execute("SELECT 1 FROM presence WHERE role='admin' AND last_seen>?", (time.time() - 95,)).fetchone())})
 
         if m == 'POST' and path == 'chat':
             b = self.body()
@@ -1525,7 +1529,21 @@ class H(BaseHTTPRequestHandler):
         if not u:
             return self.send(401, {'error': 'Connexion requise'})
 
-        # ----- VOICE CALLS (WebRTC signaling over polling) -----
+        # ----- PUSH SUBSCRIPTION (Cleared on logout so disconnected users never ring) -----
+        if m == 'POST' and path == 'push/subscribe':
+            b = self.body()
+            ep = clean(b.get('endpoint'), 500)
+            if ep:
+                db.execute('INSERT OR REPLACE INTO push_subs VALUES(?,?,?,?)', (u['id'], ep, json.dumps(b), time.time()))
+                db.commit()
+            return self.send(200, {'ok': 1})
+
+        if m == 'POST' and path == 'push/unsubscribe':
+            db.execute('DELETE FROM push_subs WHERE user_id=?', (u['id'],))
+            db.commit()
+            return self.send(200, {'ok': 1})
+
+        # ----- VOICE CALLS (WebRTC signaling over polling + Online-only ring enforcement) -----
         if path.startswith('call/'):
             now_t = time.time()
             db.execute("UPDATE calls SET status='ended' WHERE status IN ('ringing','active') AND updated<?", (now_t - 45,))
@@ -1539,6 +1557,12 @@ class H(BaseHTTPRequestHandler):
             def _call_allowed(row):
                 return bool(row) and (u['role'] == 'admin' or row['thread'] == u['id'])
 
+            def _is_online_user(uid=None, role=None):
+                cutoff = now_t - 95
+                if role:
+                    return bool(db.execute('SELECT 1 FROM presence WHERE role=? AND last_seen>?', (role, cutoff)).fetchone())
+                return bool(db.execute('SELECT 1 FROM presence WHERE user_id=? AND last_seen>?', (uid, cutoff)).fetchone())
+
             if m == 'POST' and path == 'call/start':
                 b = self.body()
                 offer = clean(b.get('offer'), 30000)
@@ -1549,8 +1573,12 @@ class H(BaseHTTPRequestHandler):
                     target = db.execute('SELECT name FROM users WHERE id=?', (thread,)).fetchone()
                     if not thread or not target:
                         return self.send(400, {'error': 'Destinataire introuvable'})
+                    if not _is_online_user(uid=thread):
+                        return self.send(409, {'error': f"{target['name']} est hors ligne (déconnecté). L'appel ne peut pas sonner.", 'offline': True})
                     initiator, name = 'admin', target['name']
                 else:
+                    if not _is_online_user(role='admin'):
+                        return self.send(409, {'error': "Le centre est actuellement hors ligne. Envoyez un message dans le chat.", 'offline': True})
                     thread, initiator, name = u['id'], 'client', u['name']
                 db.execute("UPDATE calls SET status='ended', updated=? WHERE thread=? AND status IN ('ringing','active')", (now_t, thread))
                 cid = uuid.uuid4().hex[:10]
@@ -1930,8 +1958,10 @@ class H(BaseHTTPRequestHandler):
             sync_auto_teacher_absences()
             out = {k: lst(k) for k in KINDS}
             out['site'] = site()
-            out['chat_contacts'] = [dict(r) for r in db.execute("SELECT id, name, email, role, blocked FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
-            out['users'] = [dict(r) for r in db.execute("SELECT id, email, name, role, teacher_id, blocked FROM users ORDER BY role, name").fetchall()]
+            online_uids = {r['user_id'] for r in db.execute('SELECT DISTINCT user_id FROM presence WHERE user_id IS NOT NULL AND last_seen>?', (time.time() - 95,)).fetchall()}
+            out['online_user_ids'] = list(online_uids)
+            out['chat_contacts'] = [{**dict(r), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
+            out['users'] = [{**dict(r), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked FROM users ORDER BY role, name").fetchall()]
             rows = db.execute(
                 'SELECT * FROM notifications WHERE user_id=? OR role=? ORDER BY created_at DESC, rowid DESC LIMIT 40',
                 (u['id'], u['role'])

@@ -997,7 +997,10 @@ async function openChat() {
   if (U && U.role === 'admin') { location.hash = '#/admin/chat'; return; }
   PENDING_ATT.chat = null;
   openFloatWindow("Chat en direct — Centre l'Excellence", `
-    ${U ? `<button class="btn sm ok" style="margin-bottom:10px;width:100%" onclick="startVoiceCall()">${IC.call} Appel vocal avec le centre</button>` : ''}
+    ${U ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+      <span id="client-adm-status" class="online-pill off">● Vérification…</span>
+      <button id="client-call-btn" class="btn sm ok" onclick="startVoiceCall()">${IC.call} Appel vocal avec le centre</button>
+    </div>` : ''}
     <div class="chat-box">
       <div class="chat-msgs" id="chat-msgs"><p style="color:var(--muted);text-align:center">Chargement…</p></div>
       <div id="chat-att-prev"></div>
@@ -1020,6 +1023,17 @@ async function refreshChatWidget() {
     const q = U ? '' : '?guest=' + encodeURIComponent(guestId);
     const d = await api('chat' + q);
     const msgs = d.messages || [];
+    const stEl = document.getElementById('client-adm-status');
+    const cBtn = document.getElementById('client-call-btn');
+    if (stEl) {
+      stEl.className = 'online-pill ' + (d.admin_online ? 'on' : 'off');
+      stEl.textContent = d.admin_online ? '● Centre en ligne' : '● Centre hors ligne';
+    }
+    if (cBtn) {
+      cBtn.disabled = !d.admin_online;
+      cBtn.style.opacity = d.admin_online ? '1' : '.5';
+      cBtn.title = d.admin_online ? 'Appeler le centre' : 'Le centre est actuellement hors ligne';
+    }
     const welcome = `<div class="bubble them"><b>Centre l'Excellence</b><br>Bonjour ! Posez-nous vos questions ou envoyez-nous une image (reçu, photo, document). Nous vous répondons en direct.<small>Accueil</small></div>`;
     box.innerHTML = welcome + msgs.map(m => `
       <div class="bubble ${m.sender_role === 'client' ? 'me' : 'them'}">
@@ -1134,6 +1148,10 @@ function renderFooter(pg) {
 }
 
 async function logout() {
+  cleanupCall();
+  stopRingtone();
+  if (typeof stopCallVibration === 'function') stopCallVibration();
+  if (typeof clearSwCallNotif === 'function') clearSwCallNotif();
   await api('logout', 'POST');
   U = null; A = {}; PORTAL = null; NOTIFS = { items: [], unread: 0 };
   toast('Déconnecté');
@@ -2872,6 +2890,7 @@ async function loadAll() {
   const d = reconcileAdminData(raw);
   ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests'].forEach(k => { A[k] = d[k] || []; });
   A.chat_contacts = d.chat_contacts || [];
+  A.online_user_ids = d.online_user_ids || [];
   A.users = d.users || [];
   A.messaging_status = d.messaging_status || {};
   if (d.analytics) { A.analytics = d.analytics; LIVE = { ...LIVE, ...d.analytics }; }
@@ -3116,17 +3135,32 @@ const AV = {
       <div class="card"><div class="chat-split">
         <div>
           <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:10px">CONVERSATIONS (${list.length})</div>
-          ${list.map(t => `<div class="thread-item ${t.id === adminChatThread ? 'on' : ''}" onclick="selectAdminChat(${jse(t.id)})">
-            <div style="min-width:0"><b>${esc(t.name)}</b><br><small style="color:var(--muted)">${esc((t.msgs[t.msgs.length - 1]?.text || '').slice(0, 38))}</small></div>
+          ${list.map(t => {
+            const isOn = (A.online_user_ids || []).includes(t.id);
+            return `<div class="thread-item ${t.id === adminChatThread ? 'on' : ''}" onclick="selectAdminChat(${jse(t.id)})">
+            <div style="min-width:0"><b><span class="dot-live ${isOn ? 'on' : 'off'}" title="${isOn ? 'En ligne' : 'Hors ligne'}"></span>${esc(t.name)}</b><br><small style="color:var(--muted)">${esc((t.msgs[t.msgs.length - 1]?.text || '').slice(0, 38))}</small></div>
             ${t.unread ? `<span class="thread-badge">${t.unread}</span>` : ''}
-          </div>`).join('') || '<p style="color:var(--muted)">Aucune conversation.</p>'}
+          </div>`;
+          }).join('') || '<p style="color:var(--muted)">Aucune conversation.</p>'}
         </div>
         <div class="chat-box" style="height:460px">
-          ${active ? `
-            <div style="padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center">
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b>${esc(active.name)}</b> <small style="color:var(--muted)">(${active.msgs.length} messages)</small>${(A.chat_contacts || []).some(c => c.id === active.id) ? `<button class="btn sm ok" onclick="startVoiceCall(${jse(active.id)},${jse(active.name)})">${IC.call} Appel vocal</button>` : ''}</div>
+          ${active ? (() => {
+            const actOn = (A.online_user_ids || []).includes(active.id);
+            const hasAcc = (A.chat_contacts || []).some(c => c.id === active.id);
+            return `
+            <div style="padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <b>${esc(active.name)}</b>
+                <span class="online-pill ${actOn ? 'on' : 'off'}">${actOn ? '● En ligne' : '● Hors ligne'}</span>
+                <small style="color:var(--muted)">(${active.msgs.length} messages)</small>
+                ${hasAcc ? (actOn
+                  ? `<button class="btn sm ok" onclick="startVoiceCall(${jse(active.id)},${jse(active.name)})">${IC.call} Appel vocal</button>`
+                  : `<button class="btn sm ghost" disabled style="opacity:.55;cursor:not-allowed" title="Cet utilisateur est déconnecté — l'appel ne peut pas sonner">${IC.call} Hors ligne</button>`) : ''}
+              </div>
               ${active.unread ? `<button class="btn sm ghost" onclick="markChatThreadRead(${jse(active.id)})">Marquer lu</button>` : '<span class="chip ok">Lu</span>'}
-            </div>
+            </div>`;
+          })() : ''}
+          ${active ? `
             <div class="chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.sender_role === 'admin' ? 'me' : 'them'}">${m.text ? `<div>${esc(m.text)}</div>` : ''}${renderAttachmentHtml(m.attachment)}<small>${esc(m.sender_name)} · ${esc(m.at || '')} ${m.sender_role === 'admin' ? receiptHtml(m.read_client) : ''}</small></div>`).join('')}</div>
             <div id="adm-chat-att-prev"></div>
             <form class="chat-form" onsubmit="sendAdminChat(event,${jse(active.id)})">
@@ -3223,7 +3257,7 @@ const AV = {
         <div class="tbl"><table>
           <tr><th>Utilisateur</th><th>Email</th><th>Rôle</th><th>Statut</th><th>Action (Admin uniquement)</th></tr>
           ${users.map(u => `<tr>
-            <td><b>${esc(u.name)}</b></td>
+            <td><b><span class="dot-live ${u.online ? 'on' : 'off'}" title="${u.online ? 'En ligne' : 'Hors ligne'}"></span>${esc(u.name)}</b></td>
             <td style="color:var(--muted)">${esc(u.email)}</td>
             <td>${roleChip(u.role)}</td>
             <td>${u.blocked ? '<span class="chip bad">Bloqué</span>' : '<span class="chip ok">Actif</span>'}</td>
@@ -4297,7 +4331,56 @@ const RINGTONES = [
   { id: 'digital', label: 'Téléphone Classique' },
   { id: 'silent', label: 'Silencieux' },
 ];
-let _ringCtx = null, _ringTimer = null, _activeIncomingId = null;
+let _ringCtx = null, _ringTimer = null, _vibTimer = null, _wakeLock = null, _activeIncomingId = null, _activeIncomingMeta = null;
+
+function startCallVibration() {
+  stopCallVibration();
+  if (!('vibrate' in navigator)) return;
+  try { navigator.vibrate([500, 250, 500, 250, 700]); } catch {}
+  _vibTimer = setInterval(() => { try { navigator.vibrate([500, 250, 500, 250, 700]); } catch {} }, 2400);
+}
+function stopCallVibration() {
+  if (_vibTimer) { clearInterval(_vibTimer); _vibTimer = null; }
+  if ('vibrate' in navigator) { try { navigator.vibrate(0); } catch {} }
+}
+async function acquireWakeLock() {
+  if (!('wakeLock' in navigator) || _wakeLock) return;
+  try { _wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+}
+function releaseWakeLock() {
+  if (_wakeLock) { try { _wakeLock.release(); } catch {} _wakeLock = null; }
+}
+function notifySwIncomingCall(inc) {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.ready.then(reg => {
+    const sw = reg.active || navigator.serviceWorker.controller;
+    if (sw) sw.postMessage({
+      type: 'INCOMING_CALL_NOTIF',
+      title: `📞 Appel vocal — ${inc.name || "Centre l'Excellence"}`,
+      body: 'Appel vocal entrant — Appuyez pour répondre',
+      call_id: inc.id,
+      link: U && U.role === 'admin' ? '#/admin/chat' : '#/account'
+    });
+  }).catch(() => {});
+}
+function clearSwCallNotif() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.ready.then(reg => {
+    const sw = reg.active || navigator.serviceWorker.controller;
+    if (sw) sw.postMessage({ type: 'CLEAR_CALL_NOTIF' });
+  }).catch(() => {});
+}
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', ev => {
+    const d = ev.data || {};
+    if (d.type === 'CALL_ACTION' && d.call_id) {
+      if (d.action === 'decline') declineIncomingCall(d.call_id);
+      else if (d.action === 'answer' && _activeIncomingMeta && _activeIncomingMeta.id === d.call_id) {
+        acceptIncomingCall(_activeIncomingMeta.id, _activeIncomingMeta.name, window.__incomingOffers?.[d.call_id]);
+      }
+    }
+  });
+}
 
 function getActiveRingtone() {
   return localStorage.getItem('ce_ringtone') || (S && S.ringtone) || 'marimba';
@@ -4436,14 +4519,18 @@ async function newCallPeer() {
   pc.ontrack = ev => { audio.srcObject = ev.streams[0]; audio.play().catch(() => {}); };
   pc.onconnectionstatechange = () => {
     if (!CALL) return;
-    if (pc.connectionState === 'connected') { stopRingtone(); CALL.connected = true; CALL.startedAt = CALL.startedAt || Date.now(); renderCallUi('En communication · 00:00'); }
+    if (pc.connectionState === 'connected') { stopRingtone(); stopCallVibration(); clearSwCallNotif(); acquireWakeLock(); CALL.connected = true; CALL.startedAt = CALL.startedAt || Date.now(); renderCallUi('En communication · 00:00'); }
     if (['failed', 'closed'].includes(pc.connectionState)) endCallLocal('Connexion perdue');
   };
   return { pc, stream };
 }
 function cleanupCall() {
   stopRingtone();
+  stopCallVibration();
+  releaseWakeLock();
+  clearSwCallNotif();
   _activeIncomingId = null;
+  _activeIncomingMeta = null;
   if (!CALL) return;
   clearInterval(CALL.poll); clearInterval(CALL.tick);
   try { CALL.stream && CALL.stream.getTracks().forEach(t => t.stop()); } catch {}
@@ -4489,6 +4576,7 @@ async function startVoiceCall(threadId = '', name = '') {
     await waitIceComplete(pc);
     const res = await api('call/start', 'POST', { offer: JSON.stringify(pc.localDescription), thread: threadId });
     CALL.id = res.id;
+    acquireWakeLock();
     startCallTimers();
     const t0 = Date.now();
     CALL.poll = setInterval(async () => {
@@ -4507,13 +4595,19 @@ async function startVoiceCall(threadId = '', name = '') {
     }, 1500);
   } catch (e) {
     cleanupCall(); callOverlay('');
-    toast("Impossible d'accéder au micro (autorisez-le dans le navigateur)", 'err');
+    if (!String(e?.message || '').includes('hors ligne')) {
+      toast(e?.message || "Impossible d'accéder au micro (autorisez-le dans le navigateur)", 'err');
+    }
   }
 }
 async function acceptIncomingCall(id, name, offerStr) {
   if (CALL) return;
   stopRingtone();
+  stopCallVibration();
+  clearSwCallNotif();
   _activeIncomingId = null;
+  _activeIncomingMeta = null;
+  acquireWakeLock();
   try {
     const { pc, stream } = await newCallPeer();
     CALL = { id, pc, stream, name, role: 'callee', startedAt: 0, connected: false, muted: false };
@@ -4537,25 +4631,37 @@ async function acceptIncomingCall(id, name, offerStr) {
 }
 async function declineIncomingCall(id) {
   stopRingtone();
+  stopCallVibration();
+  releaseWakeLock();
+  clearSwCallNotif();
   _activeIncomingId = null;
+  _activeIncomingMeta = null;
   CALL_DISMISSED.add(id);
   callOverlay('');
   try { await fetch('/api/call/end', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }); } catch {}
 }
 async function pollIncomingCall() {
-  if (!U || CALL || document.hidden) return;
+  // Keep polling even when tab/PWA is in background (document.hidden) so a connected phone still wakes & rings!
+  if (!U || CALL) return;
   try {
     const r = await fetch('/api/call/poll').then(x => x.ok ? x.json() : null);
     window.__incomingOffers = window.__incomingOffers || {};
     (r?.incoming || []).forEach(c => { window.__incomingOffers[c.id] = c.offer; });
     const inc = (r?.incoming || []).find(c => !CALL_DISMISSED.has(c.id));
     if (!inc) {
-      if (!CALL && _activeIncomingId) { stopRingtone(); _activeIncomingId = null; callOverlay(''); }
+      if (!CALL && _activeIncomingId) {
+        stopRingtone(); stopCallVibration(); releaseWakeLock(); clearSwCallNotif();
+        _activeIncomingId = null; _activeIncomingMeta = null; callOverlay('');
+      }
       return;
     }
     if (_activeIncomingId === inc.id) return;
     _activeIncomingId = inc.id;
+    _activeIncomingMeta = { id: inc.id, name: inc.name || 'Appel entrant' };
+    acquireWakeLock();
     startRingtone('incoming');
+    startCallVibration();
+    notifySwIncomingCall(inc);
     callOverlay(`
       <div class="call-incoming"></div>
       <div class="call-avatar ring">${esc(initialsOf(inc.name))}</div>
@@ -4571,7 +4677,7 @@ async function pollIncomingCall() {
       </div>`, 'Appel entrant');
   } catch {}
 }
-setInterval(pollIncomingCall, 4000);
+setInterval(pollIncomingCall, 3500);
 
 // Admin chat tab: live refresh (without wiping what is being typed)
 setInterval(async () => {

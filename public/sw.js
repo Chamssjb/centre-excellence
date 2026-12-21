@@ -1,4 +1,4 @@
-const CACHE = 'excellence-v22';
+const CACHE = 'excellence-v23';
 const SHELL = ['/', '/index.html', '/style.css', '/games.js', '/app.js', '/manifest.json', '/img/logo.jpg', '/img/icon-192.png', '/img/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -26,30 +26,60 @@ self.addEventListener('fetch', e => {
   );
 });
 
-// Background Push & Notification Click handling
+// Background Push & Incoming Call Wake Notification handling
+function showCallNotif(data) {
+  const isCall = data && (data.type === 'incoming_call' || data.call_id);
+  const opts = {
+    body: data.body || (isCall ? 'Appel vocal entrant — Appuyez pour répondre' : 'Nouvelle notification'),
+    icon: '/img/icon-192.png',
+    badge: '/img/icon-192.png',
+    tag: isCall ? 'ce-incoming-call' : (data.tag || undefined),
+    renotify: !!isCall,
+    requireInteraction: !!isCall,
+    vibrate: isCall ? [500, 250, 500, 250, 700, 250, 500] : [120, 60, 120],
+    data: { link: data.link || '#/', call_id: data.call_id || '' },
+  };
+  if (isCall) {
+    opts.actions = [
+      { action: 'answer', title: '📞 Répondre' },
+      { action: 'decline', title: '✕ Refuser' },
+    ];
+  }
+  return self.registration.showNotification(data.title || "Centre l'Excellence", opts);
+}
+
 self.addEventListener('push', e => {
   const data = e.data ? e.data.json() : { title: "Centre l'Excellence", body: 'Nouvelle notification' };
-  e.waitUntil(
-    self.registration.showNotification(data.title || "Centre l'Excellence", {
-      body: data.body || '',
-      icon: '/img/icon-192.png',
-      badge: '/img/icon-192.png',
-      data: { link: data.link || '#/' },
-      vibrate: [120, 60, 120],
-    })
-  );
+  e.waitUntil(showCallNotif(data));
+});
+
+self.addEventListener('message', e => {
+  const d = e.data || {};
+  if (d.type === 'INCOMING_CALL_NOTIF') {
+    e.waitUntil(showCallNotif({ type: 'incoming_call', title: d.title, body: d.body, call_id: d.call_id, link: d.link || '#/' }));
+  } else if (d.type === 'CLEAR_CALL_NOTIF') {
+    e.waitUntil(self.registration.getNotifications({ tag: 'ce-incoming-call' }).then(ns => ns.forEach(n => n.close())));
+  }
 });
 
 self.addEventListener('notificationclick', e => {
   e.notification.close();
-  const link = (e.notification.data && e.notification.data.link) || '#/';
+  const data = e.notification.data || {};
+  const link = data.link || '#/';
+  const action = e.action || '';
   const targetUrl = new URL('/' + (link.startsWith('#') ? link : ''), self.location.origin).href;
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
       for (const client of list) {
         if ('focus' in client) {
           client.focus();
-          client.postMessage({ type: 'NAVIGATE', link });
+          if (data.call_id && action === 'decline') {
+            client.postMessage({ type: 'CALL_ACTION', action: 'decline', call_id: data.call_id });
+          } else if (data.call_id && action === 'answer') {
+            client.postMessage({ type: 'CALL_ACTION', action: 'answer', call_id: data.call_id });
+          } else {
+            client.postMessage({ type: 'NAVIGATE', link });
+          }
           return;
         }
       }
