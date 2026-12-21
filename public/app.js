@@ -3281,39 +3281,7 @@ const AV = {
 
     if (sesTab === 'emploi') {
       const rooms = getRooms();
-      if (!adminAvailRoom || !rooms.includes(adminAvailRoom)) adminAvailRoom = rooms[0] || 'Salle 1';
-      const defaultTimes = ['09h00 – 10h30', '10h30 – 12h00', '14h00 – 15h30', '15h30 – 17h00', '17h00 – 18h30', '18h30 – 20h00'];
-      const roomSlots = (A.timetable || []).filter(x => (x.room || 'Salle 1') === adminAvailRoom);
-      const times = [...new Set([...defaultTimes, ...roomSlots.map(x => x.time).filter(Boolean)])].sort((a, b) => ttTimeSortKey(a) - ttTimeSortKey(b));
-      const days = TT_DAYS.slice(0, 6);
-      return `<div class="main-head"><h2>Emploi du temps (Tableau & Salles)</h2></div>${subtabs}
-        <div class="card" style="margin-bottom:20px">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px">
-            <div>
-              <h3>Ajouter directement sur une salle libre (comme Prof)</h3>
-              <p style="color:var(--muted);font-size:13px;margin:4px 0 0">Cliquez sur une case <b style="color:var(--ok)">● Libre</b> pour ajouter un cours directement sur l'emploi du temps.</p>
-            </div>
-            <select onchange="adminAvailRoom=this.value;renderAdmin()" style="font-weight:700;min-width:160px">
-              ${rooms.map(r => `<option value="${esc(r)}" ${r === adminAvailRoom ? 'selected' : ''}>${esc(r)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="tbl"><table class="tt-matrix">
-            <thead><tr><th style="width:115px">Horaire</th>${days.map(d => `<th>${d}</th>`).join('')}</tr></thead>
-            <tbody>
-              ${times.map(tm => `<tr>
-                <td class="tt-hour-col">${esc(tm)}</td>
-                ${days.map(d => {
-                  const found = roomSlots.find(x => normDayName(x.day) === d && x.time === tm);
-                  if (found) {
-                    const sc = subjectColor(found.subject);
-                    return `<td><div class="tt-slot" style="border-left-color:${sc};background:${sc}16;padding:5px 7px"><strong style="color:${sc};font-size:12px">${esc(found.subject)}</strong><div class="tt-meta" style="font-size:11px">${esc(found.teacher)} · ${esc(found.level || '')}</div></div></td>`;
-                  }
-                  return `<td><button type="button" class="avail-free" style="width:100%" onclick="adminPickTimetableCell(${jse(d)},${jse(tm)},'',${jse(adminAvailRoom)})">● Libre +</button></td>`;
-                }).join('')}
-              </tr>`).join('')}
-            </tbody>
-          </table></div>
-        </div>
+      return `<div class="main-head"><h2>Emploi du temps (Tableau)</h2></div>${subtabs}
         <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un créneau à l'emploi du temps (Semaine / Mois)</h3>
           <form id="adm-tt-form" class="form-grid" onsubmit="addDoc(event,'timetable')">
             <div class="field"><label>Jour *</label><select name="day" required>${TT_DAYS.map(d => `<option>${d}</option>`).join('')}</select></div>
