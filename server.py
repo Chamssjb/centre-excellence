@@ -35,6 +35,7 @@ DEFAULT_SITE = {
     'hero_image': '/img/hero.jpg',
     'rooms_count': 5,
     'rooms': ['Salle 1', 'Salle 2', 'Salle 3', 'Labo Physique', 'Grande Salle'],
+    'ringtone': 'marimba',
     'subject_colors': {
         'Mathématiques': '#2563eb',
         'Physique-Chimie': '#0891b2',

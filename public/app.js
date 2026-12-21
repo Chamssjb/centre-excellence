@@ -2427,7 +2427,20 @@ async function accountPage() {
         ${d.registrations.map(r => `<tr><td>${r.date}</td><td>${esc((r.prenom || '') + ' ' + (r.nom || ''))}</td><td>${esc(r.niveau)}</td><td>${badge(r.status)}</td></tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune inscription</td></tr>'}
       </table></div></div>
     </div>
-    <div style="margin-top:22px">${pwCard()}</div>
+    <div class="grid-2" style="margin-top:22px">
+      ${pwCard()}
+      <div class="card">
+        <h3 style="margin-bottom:8px">Sonnerie d'appel vocal</h3>
+        <p style="color:var(--muted);font-size:13px;margin:0 0 12px">Choisissez votre sonnerie préférée pour les appels du centre.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <select id="usr-ringtone-sel" style="flex:1;min-width:170px" onchange="saveRingtonePref(this.value,false)">
+            ${RINGTONES.map(r => `<option value="${r.id}" ${r.id === getActiveRingtone() ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn sm soft" onclick="previewRingtone(document.getElementById('usr-ringtone-sel').value)">▶ Tester</button>
+          <button type="button" class="btn sm ghost" onclick="stopRingtone()">■ Stop</button>
+        </div>
+      </div>
+    </div>
   </section></div>`;
 }
 function openAddChildModal() {
@@ -3649,6 +3662,23 @@ const AV = {
       </div>
 
       <div class="card" style="margin-bottom:20px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+          <div>
+            <h3>Sonnerie d'appel vocal</h3>
+            <p style="color:var(--muted);font-size:13px;margin:4px 0 0">Choisissez la sonnerie jouée lors des appels vocaux entrants et testez-la en direct.</p>
+          </div>
+          <span class="chip brand">Active : ${esc((RINGTONES.find(r => r.id === getActiveRingtone()) || RINGTONES[0]).label)}</span>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <select id="adm-ringtone-sel" style="min-width:220px;font-weight:700" onchange="saveRingtonePref(this.value,true)">
+            ${RINGTONES.map(r => `<option value="${r.id}" ${r.id === getActiveRingtone() ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn sm soft" onclick="previewRingtone(document.getElementById('adm-ringtone-sel').value)">▶ Tester la sonnerie</button>
+          <button type="button" class="btn sm ghost" onclick="stopRingtone()">■ Stop</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:20px">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
           <div>
             <h3>Envoi réel des codes de vérification (Email SMTP & SMS)</h3>
@@ -4258,10 +4288,110 @@ const CALL_DISMISSED = new Set();
 function receiptHtml(seen) {
   return `<span class="rcpt ${seen ? 'seen' : ''}">${seen ? '✓✓ Vu' : '✓ Envoyé'}</span>`;
 }
-function callOverlay(html) {
+// ==================== RINGTONE ENGINE (Web Audio API) & FLOATING CALL WINDOW ====================
+const RINGTONES = [
+  { id: 'marimba', label: 'Marimba Moderne' },
+  { id: 'classic', label: 'Classique Douce' },
+  { id: 'crystal', label: 'Cristal Élégant' },
+  { id: 'zen', label: 'Zen Piano' },
+  { id: 'digital', label: 'Téléphone Classique' },
+  { id: 'silent', label: 'Silencieux' },
+];
+let _ringCtx = null, _ringTimer = null, _activeIncomingId = null;
+
+function getActiveRingtone() {
+  return localStorage.getItem('ce_ringtone') || (S && S.ringtone) || 'marimba';
+}
+async function saveRingtonePref(id, saveAsSiteDefault = false) {
+  localStorage.setItem('ce_ringtone', id);
+  previewRingtone(id);
+  if (saveAsSiteDefault && U && U.role === 'admin') {
+    try { S = await api('site', 'PUT', { ringtone: id }); } catch {}
+    toast('Sonnerie enregistrée dans les paramètres !');
+    renderAdmin();
+  } else {
+    toast('Sonnerie enregistrée !');
+  }
+}
+function _audioCtx() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!_ringCtx || _ringCtx.state === 'closed') _ringCtx = new AC();
+  if (_ringCtx.state === 'suspended') _ringCtx.resume().catch(() => {});
+  return _ringCtx;
+}
+function _playNote(ctx, freq, start, dur, type = 'sine', vol = 0.16) {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, start);
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(vol, start + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(start);
+  osc.stop(start + dur + 0.02);
+}
+function playRingtoneOnce(id = getActiveRingtone()) {
+  if (id === 'silent') return;
+  const ctx = _audioCtx();
+  if (!ctx) return;
+  const t = ctx.currentTime + 0.02;
+  if (id === 'marimba') {
+    [[523.25, 0], [659.25, .14], [783.99, .28], [1046.5, .42], [783.99, .62], [1046.5, .78]].forEach(([f, o]) => _playNote(ctx, f, t + o, .22, 'triangle', .18));
+  } else if (id === 'classic') {
+    [[587.33, 0], [783.99, .18], [587.33, .45], [783.99, .63]].forEach(([f, o]) => _playNote(ctx, f, t + o, .26, 'sine', .16));
+  } else if (id === 'crystal') {
+    [[880, 0], [1108.73, .13], [1318.51, .26], [1760, .42]].forEach(([f, o]) => _playNote(ctx, f, t + o, .35, 'sine', .14));
+  } else if (id === 'zen') {
+    [[392, 0], [493.88, .22], [587.33, .44], [783.99, .70]].forEach(([f, o]) => _playNote(ctx, f, t + o, .48, 'sine', .15));
+  } else if (id === 'digital') {
+    _playNote(ctx, 440, t, .42, 'sine', .14); _playNote(ctx, 480, t, .42, 'sine', .14);
+    _playNote(ctx, 440, t + .58, .42, 'sine', .14); _playNote(ctx, 480, t + .58, .42, 'sine', .14);
+  }
+}
+function playRingbackOnce() {
+  const ctx = _audioCtx();
+  if (!ctx) return;
+  const t = ctx.currentTime + 0.02;
+  _playNote(ctx, 425, t, .9, 'sine', .08);
+}
+function startRingtone(mode = 'incoming') {
+  stopRingtone();
+  if (mode === 'outgoing') {
+    playRingbackOnce();
+    _ringTimer = setInterval(playRingbackOnce, 3000);
+  } else {
+    playRingtoneOnce(getActiveRingtone());
+    _ringTimer = setInterval(() => playRingtoneOnce(getActiveRingtone()), 2200);
+  }
+}
+function stopRingtone() {
+  if (_ringTimer) { clearInterval(_ringTimer); _ringTimer = null; }
+}
+function previewRingtone(id) {
+  stopRingtone();
+  playRingtoneOnce(id);
+}
+
+function initialsOf(name) {
+  return String(name || 'CE').trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || 'CE';
+}
+function callOverlay(html, winTitle = "Appel vocal — Centre l'Excellence") {
   let el = document.getElementById('call-overlay');
   if (!el) { el = document.createElement('div'); el.id = 'call-overlay'; document.body.appendChild(el); }
-  el.innerHTML = html ? `<div class="call-card">${html}</div>` : '';
+  if (!html) { el.innerHTML = ''; return; }
+  el.innerHTML = `
+    <div class="call-float-win" id="call-float-win">
+      <div class="call-win-bar" id="call-drag-handle">
+        <div class="win-dots"><i class="r" onclick="CALL ? hangupCall() : (_activeIncomingId && declineIncomingCall(_activeIncomingId))" title="Fermer"></i><i class="y"></i><i class="g"></i></div>
+        <div class="call-win-title">${esc(winTitle)}</div>
+        <span style="width:20px"></span>
+      </div>
+      <div class="call-win-body">${html}</div>
+    </div>`;
+  initDrag(document.getElementById('call-float-win'), document.getElementById('call-drag-handle'));
 }
 function callTimerText() {
   if (!CALL || !CALL.startedAt) return '';
@@ -4270,12 +4400,23 @@ function callTimerText() {
 }
 function renderCallUi(status) {
   if (!CALL) { callOverlay(''); return; }
-  const muteBtn = CALL.connected ? `<button class="btn sm soft" onclick="toggleMuteCall()">${CALL.muted ? 'Micro coupé' : 'Couper le micro'}</button>` : '';
+  const isLive = !!CALL.connected;
+  const wave = isLive && !CALL.muted ? '<div class="call-wave"><i></i><i></i><i></i><i></i><i></i></div>' : '';
+  const muteBtn = isLive
+    ? `<button class="call-round ${CALL.muted ? 'muted' : 'soft'}" onclick="toggleMuteCall()" title="${CALL.muted ? 'Activer le micro' : 'Couper le micro'}">
+         <span>${CALL.muted ? '🔇' : '🎙️'}</span><small>${CALL.muted ? 'Muet' : 'Micro'}</small>
+       </button>` : '';
   callOverlay(`
-    <div class="call-ic">${IC.call}</div>
-    <div class="call-name">${esc(CALL.name || 'Centre')}</div>
+    <div class="call-avatar ${isLive ? 'live' : 'ring'}">${esc(initialsOf(CALL.name))}</div>
+    <div class="call-name">${esc(CALL.name || "Centre l'Excellence")}</div>
     <div class="call-status" id="call-status">${esc(status)}</div>
-    <div style="display:flex;gap:8px;justify-content:center;margin-top:12px">${muteBtn}<button class="btn sm bad" onclick="hangupCall()">Raccrocher</button></div>`);
+    ${wave}
+    <div class="call-actions">
+      ${muteBtn}
+      <button class="call-round hang" onclick="hangupCall()" title="Raccrocher">
+        <span>${IC.call}</span><small>Raccrocher</small>
+      </button>
+    </div>`, isLive ? 'En communication' : 'Appel vocal');
 }
 function waitIceComplete(pc, ms = 3000) {
   return new Promise(res => {
@@ -4295,12 +4436,14 @@ async function newCallPeer() {
   pc.ontrack = ev => { audio.srcObject = ev.streams[0]; audio.play().catch(() => {}); };
   pc.onconnectionstatechange = () => {
     if (!CALL) return;
-    if (pc.connectionState === 'connected') { CALL.connected = true; CALL.startedAt = CALL.startedAt || Date.now(); renderCallUi('En communication'); }
+    if (pc.connectionState === 'connected') { stopRingtone(); CALL.connected = true; CALL.startedAt = CALL.startedAt || Date.now(); renderCallUi('En communication · 00:00'); }
     if (['failed', 'closed'].includes(pc.connectionState)) endCallLocal('Connexion perdue');
   };
   return { pc, stream };
 }
 function cleanupCall() {
+  stopRingtone();
+  _activeIncomingId = null;
   if (!CALL) return;
   clearInterval(CALL.poll); clearInterval(CALL.tick);
   try { CALL.stream && CALL.stream.getTracks().forEach(t => t.stop()); } catch {}
@@ -4311,8 +4454,8 @@ function cleanupCall() {
 function endCallLocal(msg) {
   const name = CALL?.name;
   cleanupCall();
-  callOverlay(`<div class="call-ic">${IC.call}</div><div class="call-name">${esc(name || '')}</div><div class="call-status">${esc(msg || 'Appel terminé')}</div>`);
-  setTimeout(() => callOverlay(''), 2200);
+  callOverlay(`<div class="call-avatar">${esc(initialsOf(name))}</div><div class="call-name">${esc(name || '')}</div><div class="call-status">${esc(msg || 'Appel terminé')}</div>`, 'Appel terminé');
+  setTimeout(() => { if (!CALL) callOverlay(''); }, 2200);
 }
 async function hangupCall() {
   if (!CALL) return;
@@ -4324,7 +4467,7 @@ function toggleMuteCall() {
   if (!CALL || !CALL.stream) return;
   CALL.muted = !CALL.muted;
   CALL.stream.getAudioTracks().forEach(t => { t.enabled = !CALL.muted; });
-  renderCallUi('En communication');
+  renderCallUi('En communication · ' + callTimerText());
 }
 function startCallTimers() {
   CALL.tick = setInterval(() => {
@@ -4341,6 +4484,7 @@ async function startVoiceCall(threadId = '', name = '') {
     const { pc, stream } = await newCallPeer();
     CALL = { pc, stream, name: name || (U.role === 'admin' ? 'Client' : "Centre l'Excellence"), role: 'caller', startedAt: 0, connected: false, muted: false };
     renderCallUi('Appel en cours…');
+    startRingtone('outgoing');
     await pc.setLocalDescription(await pc.createOffer());
     await waitIceComplete(pc);
     const res = await api('call/start', 'POST', { offer: JSON.stringify(pc.localDescription), thread: threadId });
@@ -4355,6 +4499,7 @@ async function startVoiceCall(threadId = '', name = '') {
         const c = r.call;
         if (!c || c.status === 'ended') { if (CALL) endCallLocal(CALL.connected ? 'Appel terminé' : 'Appel refusé / sans réponse'); return; }
         if (c.answer && CALL.pc.signalingState === 'have-local-offer') {
+          stopRingtone();
           await CALL.pc.setRemoteDescription(JSON.parse(c.answer));
           renderCallUi('Connexion…');
         }
@@ -4367,6 +4512,8 @@ async function startVoiceCall(threadId = '', name = '') {
 }
 async function acceptIncomingCall(id, name, offerStr) {
   if (CALL) return;
+  stopRingtone();
+  _activeIncomingId = null;
   try {
     const { pc, stream } = await newCallPeer();
     CALL = { id, pc, stream, name, role: 'callee', startedAt: 0, connected: false, muted: false };
@@ -4389,6 +4536,8 @@ async function acceptIncomingCall(id, name, offerStr) {
   }
 }
 async function declineIncomingCall(id) {
+  stopRingtone();
+  _activeIncomingId = null;
   CALL_DISMISSED.add(id);
   callOverlay('');
   try { await fetch('/api/call/end', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }); } catch {}
@@ -4400,16 +4549,26 @@ async function pollIncomingCall() {
     window.__incomingOffers = window.__incomingOffers || {};
     (r?.incoming || []).forEach(c => { window.__incomingOffers[c.id] = c.offer; });
     const inc = (r?.incoming || []).find(c => !CALL_DISMISSED.has(c.id));
-    if (!inc) { if (!CALL && document.querySelector('#call-overlay .call-incoming')) callOverlay(''); return; }
+    if (!inc) {
+      if (!CALL && _activeIncomingId) { stopRingtone(); _activeIncomingId = null; callOverlay(''); }
+      return;
+    }
+    if (_activeIncomingId === inc.id) return;
+    _activeIncomingId = inc.id;
+    startRingtone('incoming');
     callOverlay(`
       <div class="call-incoming"></div>
-      <div class="call-ic ring">${IC.call}</div>
+      <div class="call-avatar ring">${esc(initialsOf(inc.name))}</div>
       <div class="call-name">${esc(inc.name || 'Appel entrant')}</div>
       <div class="call-status">Appel vocal entrant…</div>
-      <div style="display:flex;gap:8px;justify-content:center;margin-top:12px">
-        <button class="btn sm ok" onclick="acceptIncomingCall(${jse(inc.id)},${jse(inc.name || '')},window.__incomingOffers[${jse(inc.id)}])">Répondre</button>
-        <button class="btn sm bad" onclick="declineIncomingCall(${jse(inc.id)})">Refuser</button>
-      </div>`);
+      <div class="call-actions">
+        <button class="call-round ans" onclick="acceptIncomingCall(${jse(inc.id)},${jse(inc.name || '')},window.__incomingOffers[${jse(inc.id)}])">
+          <span>${IC.call}</span><small>Répondre</small>
+        </button>
+        <button class="call-round hang" onclick="declineIncomingCall(${jse(inc.id)})">
+          <span>${IC.x}</span><small>Refuser</small>
+        </button>
+      </div>`, 'Appel entrant');
   } catch {}
 }
 setInterval(pollIncomingCall, 4000);
