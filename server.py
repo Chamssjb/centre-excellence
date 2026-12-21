@@ -55,6 +55,29 @@ DEFAULT_SITE = {
         'Bac Sciences': '#e11d48',
         'Baccalauréat': '#b91c1c',
     },
+    'branch_subjects': {
+        '1ère Primaire': ['Éveil / Soutien Primaire', 'Mathématiques', 'Arabe', 'Français'],
+        '2ème Primaire': ['Éveil / Soutien Primaire', 'Mathématiques', 'Arabe', 'Français'],
+        '3ème Primaire': ['Éveil / Soutien Primaire', 'Mathématiques', 'Arabe', 'Français', 'Anglais'],
+        '4ème Primaire': ['Éveil / Soutien Primaire', 'Mathématiques', 'Arabe', 'Français', 'Anglais'],
+        '5ème Primaire': ['Éveil / Soutien Primaire', 'Mathématiques', 'Arabe', 'Français', 'Anglais'],
+        '6ème Primaire': ['Éveil / Soutien Primaire', 'Mathématiques', 'Arabe', 'Français', 'Anglais'],
+        '7ème Année': ['Mathématiques', 'Physique-Chimie', 'Sciences (SVT)', 'Informatique', 'Arabe', 'Français', 'Anglais'],
+        '8ème Année': ['Mathématiques', 'Physique-Chimie', 'Sciences (SVT)', 'Informatique', 'Arabe', 'Français', 'Anglais'],
+        '9ème Année': ['Mathématiques', 'Physique-Chimie', 'Sciences (SVT)', 'Informatique', 'Arabe', 'Français', 'Anglais'],
+        '1ère Secondaire': ['Mathématiques', 'Physique-Chimie', 'Sciences (SVT)', 'Informatique', 'Arabe', 'Français', 'Anglais'],
+        '2ème Secondaire': ['Mathématiques', 'Physique-Chimie', 'Sciences (SVT)', 'Informatique', 'Économie & Gestion', 'Technique', 'Français', 'Anglais'],
+        '3ème Secondaire': ['Mathématiques', 'Physique-Chimie', 'Sciences (SVT)', 'Informatique', 'Économie & Gestion', 'Technique', 'Français', 'Anglais'],
+        'Bac Maths': ['Mathématiques', 'Physique-Chimie', 'Sciences (SVT)', 'Informatique', 'Philosophie', 'Français', 'Anglais'],
+        'Bac Sciences Exp.': ['Sciences (SVT)', 'Physique-Chimie', 'Mathématiques', 'Informatique', 'Philosophie', 'Français', 'Anglais'],
+        'Bac Technique': ['Technique', 'Mathématiques', 'Physique-Chimie', 'Informatique', 'Philosophie', 'Français', 'Anglais'],
+        'Bac Éco & Gestion': ['Économie & Gestion', 'Mathématiques', 'Histoire-Géo', 'Informatique', 'Philosophie', 'Français', 'Anglais'],
+        'Bac Informatique': ['Informatique', 'Mathématiques', 'Physique-Chimie', 'Philosophie', 'Français', 'Anglais'],
+        'Bac Lettres': ['Arabe', 'Philosophie', 'Histoire-Géo', 'Français', 'Anglais', 'Allemand', 'Espagnol', 'Italien'],
+        'Langues — Débutant': ['Français', 'Anglais', 'Allemand', 'Espagnol', 'Italien', 'Arabe'],
+        'Langues — Intermédiaire': ['Français', 'Anglais', 'Allemand', 'Espagnol', 'Italien', 'Arabe'],
+        'Langues — Avancé': ['Français', 'Anglais', 'Allemand', 'Espagnol', 'Italien', 'Arabe'],
+    },
 }
 
 DEFAULT_PRODUCTS = [
@@ -286,6 +309,18 @@ def site():
     s['rooms'] = rl
     s['subject_colors'] = sanitize_color_map(s.get('subject_colors'), DEFAULT_SITE['subject_colors'])
     s['level_colors'] = sanitize_color_map(s.get('level_colors'), DEFAULT_SITE['level_colors'])
+    bs_raw = s.get('branch_subjects')
+    if isinstance(bs_raw, dict) and bs_raw:
+        bs_clean = {}
+        for bk, bv in bs_raw.items():
+            ck = clean(bk, 60)
+            if ck and isinstance(bv, list):
+                items = [clean(x, 60) for x in bv if clean(x, 60)]
+                if items:
+                    bs_clean[ck] = items
+        s['branch_subjects'] = bs_clean or dict(DEFAULT_SITE['branch_subjects'])
+    else:
+        s['branch_subjects'] = dict(DEFAULT_SITE['branch_subjects'])
     return s
 
 
@@ -1117,8 +1152,57 @@ class H(BaseHTTPRequestHandler):
             claims = lst('claims')
             if u:
                 claims = [c for c in claims if c.get('user') == u['id']]
+            if not u or u['role'] != 'client':
+                return self.send(200, {
+                    'authorized': bool(u and u['role'] == 'admin'),
+                    'children': [],
+                    'pending_regs': [],
+                    'timetable': lst('timetable') if (u and u['role'] == 'admin') else [],
+                    'exams': DEFAULT_EXAMS if (u and u['role'] == 'admin') else [],
+                    'gifts': DEFAULT_GIFTS if (u and u['role'] == 'admin') else [],
+                    'claims': claims
+                })
+            u_em = (u.get('email') or '').lower()
+            my_children = [
+                s for s in lst('students')
+                if s.get('user_id') == u['id'] or (s.get('parent_email') or '').lower() == u_em
+            ]
+            pending_regs = [
+                r for r in lst('registrations')
+                if (r.get('user') == u['id'] or (r.get('email') or '').lower() == u_em) and r.get('status') == 'attente'
+            ]
+            if not my_children:
+                return self.send(200, {
+                    'authorized': False,
+                    'children': [],
+                    'pending_regs': pending_regs,
+                    'timetable': [],
+                    'exams': [],
+                    'gifts': [],
+                    'claims': claims
+                })
+            # Filter timetable so parent ONLY sees their own child(ren)'s level (& subjects if specified)
+            def _norm(v):
+                return clean(v, 80).lower().replace('ème', 'eme').replace('ère', 'ere').replace('é', 'e').replace('è', 'e')
+            def _slot_matches_child(slot, child):
+                sl = _norm(slot.get('level'))
+                cl = _norm(child.get('niveau'))
+                if not sl or not cl:
+                    return False
+                lvl_ok = (sl == cl) or (cl in sl) or (sl in cl) or (cl.split()[0] == sl.split()[0] and len(cl.split()[0]) >= 3)
+                if not lvl_ok:
+                    return False
+                c_mats = [_norm(x) for x in (child.get('matieres') or '').split(',') if _norm(x)]
+                if c_mats:
+                    ss = _norm(slot.get('subject'))
+                    return any(m in ss or ss in m or (m.split()[0] in ss and len(m.split()[0]) >= 4) for m in c_mats)
+                return True
+            my_tt = [slot for slot in lst('timetable') if any(_slot_matches_child(slot, ch) for ch in my_children)]
             return self.send(200, {
-                'timetable': lst('timetable'),
+                'authorized': True,
+                'children': my_children,
+                'pending_regs': pending_regs,
+                'timetable': my_tt,
                 'exams': DEFAULT_EXAMS,
                 'gifts': DEFAULT_GIFTS,
                 'claims': claims
@@ -1750,7 +1834,7 @@ class H(BaseHTTPRequestHandler):
             b = self.body()
             s = site()
             for k in DEFAULT_SITE:
-                if k in b and k not in ('rooms_count', 'rooms', 'subject_colors', 'level_colors'):
+                if k in b and k not in ('rooms_count', 'rooms', 'subject_colors', 'level_colors', 'branch_subjects'):
                     s[k] = clean(b.get(k), 800)
             if 'rooms_count' in b or 'rooms' in b:
                 rc, rl = normalize_rooms(b.get('rooms_count', len(b.get('rooms')) if isinstance(b.get('rooms'), list) else s.get('rooms_count', 5)), b.get('rooms', s.get('rooms')))
@@ -1768,6 +1852,16 @@ class H(BaseHTTPRequestHandler):
                 s['subject_colors'] = sanitize_color_map(b.get('subject_colors'), DEFAULT_SITE['subject_colors'])
             if 'level_colors' in b:
                 s['level_colors'] = sanitize_color_map(b.get('level_colors'), DEFAULT_SITE['level_colors'])
+            if isinstance(b.get('branch_subjects'), dict):
+                bs_clean = {}
+                for bk, bv in b['branch_subjects'].items():
+                    ck = clean(bk, 60)
+                    if ck and isinstance(bv, list):
+                        items = [clean(x, 60) for x in bv if clean(x, 60)]
+                        if items:
+                            bs_clean[ck] = items
+                if bs_clean:
+                    s['branch_subjects'] = bs_clean
             db.execute("UPDATE settings SET v=? WHERE k='site'", (json.dumps(s),))
             db.commit()
             return self.send(200, s)

@@ -59,7 +59,7 @@ let PORTAL = null, stab = 'emp', chatTimer = null, adminChatThread = '', presenc
 let sesTab = 'live', sesFilter = 'month', absEleveFilter = 'all', absEleveQ = '';
 let finFilter = 'all', finQ = '';
 let ttView = 'grid', ttLevel = 'Tous', ttWeekOffset = 0, ttMonthStr = today().slice(0, 7);
-let usrQ = '', tutoStep = 0, _actBusy = {}, pendingInscription = false, inscAuthMode = 'signup';
+let usrQ = '', tutoStep = 0, _actBusy = {}, pendingInscription = false, inscAuthMode = 'signup', adminBranchSel = '';
 
 const LEVEL_GROUPS = [
   { group: 'École (Primaire)', items: ['1ère Primaire', '2ème Primaire', '3ème Primaire', '4ème Primaire', '5ème Primaire', '6ème Primaire'] },
@@ -73,17 +73,45 @@ const SUBJECT_CHOICES = [
   'Économie & Gestion', 'Technique', 'Éveil / Soutien Primaire', 'Histoire-Géo', 'Philosophie',
   'Français', 'Anglais', 'Arabe', 'Allemand', 'Espagnol', 'Italien',
 ];
-function levelSelectOptionsHtml(selected = '') {
-  return `<option value="">— Choisir un niveau (obligatoire) —</option>` + LEVEL_GROUPS.map(g =>
-    `<optgroup label="${esc(g.group)}">${g.items.map(it => `<option value="${esc(it)}" ${it === selected ? 'selected' : ''}>${esc(it)}</option>`).join('')}</optgroup>`
-  ).join('');
+function getBranchSubjectsMap() {
+  if (S && S.branch_subjects && typeof S.branch_subjects === 'object' && Object.keys(S.branch_subjects).length) {
+    return S.branch_subjects;
+  }
+  const fb = {};
+  LEVEL_GROUPS.forEach(g => g.items.forEach(it => { fb[it] = SUBJECT_CHOICES; }));
+  return fb;
 }
-function subjectCheckboxesHtml(preselected = '') {
+function levelSelectOptionsHtml(selected = '') {
+  const bsMap = getBranchSubjectsMap();
+  const known = new Set();
+  let html = `<option value="">— Choisir une branche / niveau (obligatoire) —</option>`;
+  LEVEL_GROUPS.forEach(g => {
+    const items = g.items.filter(it => it in bsMap || !Object.keys(bsMap).length);
+    if (!items.length) return;
+    items.forEach(it => known.add(it));
+    html += `<optgroup label="${esc(g.group)}">${items.map(it => `<option value="${esc(it)}" ${it === selected ? 'selected' : ''}>${esc(it)}</option>`).join('')}</optgroup>`;
+  });
+  const extras = Object.keys(bsMap).filter(k => !known.has(k));
+  if (extras.length) {
+    html += `<optgroup label="Autres branches (Admin)">${extras.map(it => `<option value="${esc(it)}" ${it === selected ? 'selected' : ''}>${esc(it)}</option>`).join('')}</optgroup>`;
+  }
+  return html;
+}
+function subjectCheckboxesHtml(preselected = '', niveau = '') {
+  if (!niveau) {
+    return `<div style="padding:10px 12px;border-radius:10px;border:1px dashed var(--line);color:var(--muted);font-size:13px">Choisissez d'abord un niveau / branche ci-dessus pour afficher ses matières.</div>`;
+  }
+  const bsMap = getBranchSubjectsMap();
+  const list = bsMap[niveau] || SUBJECT_CHOICES;
   const pre = String(preselected || '').toLowerCase();
-  return `<div class="subj-checks">${SUBJECT_CHOICES.map(s => {
+  return `<div class="subj-checks">${list.map(s => {
     const chk = pre && pre.includes(s.toLowerCase().split(' ')[0]) ? 'checked' : '';
     return `<label class="subj-pill"><input type="checkbox" name="matiere_opt" value="${esc(s)}" ${chk}><span>${esc(s)}</span></label>`;
   }).join('')}</div>`;
+}
+function onBranchLevelChange(sel, boxId, preselected = '') {
+  const box = document.getElementById(boxId);
+  if (box) box.innerHTML = subjectCheckboxesHtml(preselected, sel.value);
 }
 function collectCheckedSubjects(form) {
   return [...form.querySelectorAll('input[name="matiere_opt"]:checked')].map(el => el.value).join(', ');
@@ -996,7 +1024,7 @@ function renderFooter(pg) {
 
 async function logout() {
   await api('logout', 'POST');
-  U = null; A = {}; NOTIFS = { items: [], unread: 0 };
+  U = null; A = {}; PORTAL = null; NOTIFS = { items: [], unread: 0 };
   toast('Déconnecté');
   location.hash = '#/';
   route();
@@ -1017,10 +1045,10 @@ function openQuickInscription(matiere = '') {
     <form class="form-grid" onsubmit="sendReg(event, true)">
       <div class="field"><label>Nom de l'élève *</label><input name="nom" required placeholder="Ex: Ben Ali"></div>
       <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Ex: Youssef"></div>
-      <div class="field full"><label>Cycle & Niveau scolaire *</label>
-        <select name="niveau" required>${levelSelectOptionsHtml()}</select>
+      <div class="field full"><label>Cycle & Niveau / Branche *</label>
+        <select name="niveau" required onchange="onBranchLevelChange(this,'quick-reg-subj-box',${jse(matiere)})">${levelSelectOptionsHtml()}</select>
       </div>
-      <div class="field full"><label>Matières & Langues souhaitées * (au moins 1 choix)</label>${subjectCheckboxesHtml(matiere)}</div>
+      <div class="field full"><label>Matières de cette branche * (au moins 1 choix)</label><div id="quick-reg-subj-box">${subjectCheckboxesHtml(matiere, '')}</div></div>
       <div class="field"><label>Nom du parent *</label><input name="parent" required value="${esc(U?.name || '')}"></div>
       <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
       <div class="field full"><label>Remarques</label><textarea name="notes" placeholder="Disponibilités..."></textarea></div>
@@ -1437,10 +1465,10 @@ function inscriptionPage() {
             <div class="field"><label>Nom de l'élève *</label><input name="nom" required placeholder="Ex: Ben Ali"></div>
             <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Ex: Youssef"></div>
             <div class="field"><label>Date de naissance</label><input type="date" name="naissance"></div>
-            <div class="field"><label>Cycle & Niveau scolaire *</label>
-              <select name="niveau" required>${levelSelectOptionsHtml()}</select>
+            <div class="field"><label>Cycle & Niveau / Branche *</label>
+              <select name="niveau" required onchange="onBranchLevelChange(this,'page-reg-subj-box',${jse(preM)})">${levelSelectOptionsHtml()}</select>
             </div>
-            <div class="field full"><label>Matières & Langues souhaitées * (au moins 1 choix)</label>${subjectCheckboxesHtml(preM)}</div>
+            <div class="field full"><label>Matières de cette branche * (au moins 1 choix)</label><div id="page-reg-subj-box">${subjectCheckboxesHtml(preM, '')}</div></div>
             <div class="field"><label>Nom du parent *</label><input name="parent" required value="${esc(U.name || '')}"></div>
             <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
             <div class="field full"><label>Email</label><input type="email" name="email" value="${esc(U?.email || '')}"></div>
@@ -1561,7 +1589,7 @@ async function doLogin(e) { const d = await api('login', 'POST', fd(e)); finishL
 async function doSignup(e) { const o = fd(e); await api('signup', 'POST', o); const d = await api('login', 'POST', o); finishLogin(d.user, true); }
 async function quickLogin(email, password) { const d = await api('login', 'POST', { email, password }); finishLogin(d.user, false); }
 async function finishLogin(user, isNewAccount = false) {
-  U = user; closeModal(); await refreshNotifs();
+  U = user; PORTAL = null; closeModal(); await refreshNotifs();
   toast('Bienvenue ' + U.name);
   if (pendingInscription && U.role === 'client') {
     pendingInscription = false;
@@ -1588,9 +1616,7 @@ async function confirmReset(e, inModal) {
 
 /* ==================== STUDENT HUB (EMPLOI, EXAMENS, CADEAUX, JEUX) ==================== */
 async function studentHubPage() {
-  if (!PORTAL) {
-    try { PORTAL = await api('student/portal'); } catch { PORTAL = { timetable: [], exams: [], gifts: [], claims: [] }; }
-  }
+  try { PORTAL = await api('student/portal'); } catch { PORTAL = { authorized: false, children: [], pending_regs: [], timetable: [], exams: [], gifts: [], claims: [] }; }
   renderStudentHub();
 }
 
@@ -1609,6 +1635,31 @@ window.renderStudentHub = function renderStudentHub() {
           ${isAdm
             ? `<a class="btn brand lg" href="#/admin">Aller à l'Administration</a>`
             : `<button class="btn brand lg" onclick="openLoginFloat()">${IC.user} Connexion Espace Parent</button>`}
+        </div>
+      </section></div>`;
+    return;
+  }
+  // Lock everything (Emploi du temps, Examens, Jeux, Cadeaux) until Admin approves at least 1 child!
+  if (!PORTAL || !PORTAL.authorized) {
+    const pend = PORTAL?.pending_regs || [];
+    $('#view').innerHTML = `
+      <div class="wrap"><section class="sec">
+        <div class="card" style="max-width:580px;margin:30px auto;text-align:center;padding:40px 28px">
+          <span class="chip bad" style="margin-bottom:12px">${IC.shield} Accès bloqué — En attente d'autorisation</span>
+          <h2 class="serif" style="margin-bottom:10px">Validation de l'administration requise</h2>
+          <p style="color:var(--muted);margin:0 0 18px;font-size:14.5px">
+            L'accès à <b>l'Emploi du temps</b>, au <b>Suivi des Examens</b>, aux <b>Jeux Éducatifs</b> et aux <b>Cadeaux</b> est bloqué tant que l'administration n'a pas encore accepté l'inscription de votre élève.
+          </p>
+          ${pend.length ? `
+            <div style="text-align:left;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:20px">
+              <div style="font-size:12px;font-weight:800;color:var(--muted);margin-bottom:6px">DEMANDE(S) EN ATTENTE :</div>
+              ${pend.map(r => `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0"><span><b>${esc(r.prenom + ' ' + r.nom)}</b> · ${esc(r.niveau)}</span><span class="chip gold">En attente</span></div>`).join('')}
+            </div>` : ''}
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+            ${!pend.length ? `<a class="btn brand" href="#/inscription">+ Ajouter un élève</a>` : ''}
+            <a class="btn soft" href="#/account">Voir Mon Compte</a>
+            <button class="btn ghost" onclick="studentHubPage()">↻ Vérifier l'autorisation</button>
+          </div>
         </div>
       </section></div>`;
     return;
@@ -1906,7 +1957,9 @@ function printTimetable(isAdmin = false) {
 }
 
 function renderTimetableTab() {
-  return timetableTableHtml(PORTAL?.timetable || [], false);
+  const ch = PORTAL?.children || [];
+  const header = ch.length ? `<div class="card" style="margin-bottom:14px;padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span style="font-size:13px;color:var(--muted);font-weight:700">Emploi du temps de votre élève :</span>${ch.map(c => `<span class="chip brand">${esc(c.nom)} · ${esc(c.niveau || '')}</span>`).join('')}</div>` : '';
+  return header + timetableTableHtml(PORTAL?.timetable || [], false);
 }
 
 function renderExamsTab() {
@@ -2228,10 +2281,10 @@ function openAddChildModal() {
       <div class="field"><label>Nom *</label><input name="nom" required placeholder="Nom de famille"></div>
       <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Prénom de l'enfant"></div>
       <div class="field"><label>Date de naissance</label><input type="date" name="naissance"></div>
-      <div class="field"><label>Cycle & Niveau *</label>
-        <select name="niveau" required>${levelSelectOptionsHtml()}</select>
+      <div class="field"><label>Cycle & Niveau / Branche *</label>
+        <select name="niveau" required onchange="onBranchLevelChange(this,'child-reg-subj-box')">${levelSelectOptionsHtml()}</select>
       </div>
-      <div class="field full"><label>Matières & Langues * (au moins 1 choix)</label>${subjectCheckboxesHtml()}</div>
+      <div class="field full"><label>Matières de cette branche * (au moins 1 choix)</label><div id="child-reg-subj-box">${subjectCheckboxesHtml('', '')}</div></div>
       <div class="field full"><label>Téléphone</label><input name="tel" placeholder="+216 ..."></div>
       <div class="field full"><button class="btn brand lg" style="width:100%">Inscrire cet enfant</button></div>
     </form>`);
@@ -3400,6 +3453,38 @@ const AV = {
       </div>
 
       <div class="card" style="margin-bottom:20px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+          <div>
+            <h3>Branches & Matières (Formulaire d'inscription)</h3>
+            <p style="color:var(--muted);font-size:13px;margin:4px 0 0">Définissez exactement quelles matières apparaissent pour chaque branche / niveau lors de l'inscription.</p>
+          </div>
+        </div>
+        ${(() => {
+          const bs = getBranchSubjectsMap();
+          const bKeys = Object.keys(bs);
+          if (!adminBranchSel || !bs[adminBranchSel]) adminBranchSel = bKeys[0] || '';
+          const curSubs = bs[adminBranchSel] || [];
+          return `
+            <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+              <select onchange="adminBranchSel=this.value;renderAdmin()" style="min-width:220px;font-weight:700">
+                ${bKeys.map(k => `<option value="${esc(k)}" ${k === adminBranchSel ? 'selected' : ''}>${esc(k)} (${(bs[k] || []).length} matières)</option>`).join('')}
+              </select>
+              <form class="chat-form" style="flex:1;min-width:220px;margin:0" onsubmit="addNewBranch(event)">
+                <input name="branch" required placeholder="Ajouter une nouvelle branche (ex: Bac Sport)...">
+                <button class="btn sm ghost">+ Branche</button>
+              </form>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:10px">
+              ${curSubs.map(sub => `<span class="chip brand" style="display:inline-flex;align-items:center;gap:6px">${esc(sub)} <button type="button" style="border:none;background:none;color:inherit;cursor:pointer;font-weight:800;padding:0 2px" onclick="removeBranchSubject(${jse(adminBranchSel)},${jse(sub)})">×</button></span>`).join('') || '<span style="color:var(--muted);font-size:13px">Aucune matière pour cette branche.</span>'}
+            </div>
+            <form class="chat-form" onsubmit="addBranchSubject(event,${jse(adminBranchSel)})">
+              <input name="subject" required placeholder="Ajouter une matière à ${esc(adminBranchSel)}...">
+              <button class="btn sm brand">+ Ajouter matière</button>
+            </form>`;
+        })()}
+      </div>
+
+      <div class="card" style="margin-bottom:20px">
         <h3 style="margin-bottom:8px">Sauvegarde & Synchronisation (Local ↔ En ligne)</h3>
         <p style="color:var(--muted);font-size:13.5px;margin:0 0 14px">Exportez toutes vos données (élèves, profs, séances, factures, paiements, emploi du temps) en un fichier JSON, restaurez-les sur votre serveur local ou en ligne, ou utilisez <code>python sync_local.py pull / push</code>.</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
@@ -3607,6 +3692,38 @@ async function deleteColorEntry(mapKey, key) {
   delete mp[key];
   S = await api('site', 'PUT', { [mapKey]: mp });
   toast('Couleur supprimée');
+  renderAdmin();
+}
+async function addBranchSubject(e, branch) {
+  const o = fd(e);
+  const sub = (o.subject || '').trim();
+  if (!branch || !sub) return;
+  const cur = { ...getBranchSubjectsMap() };
+  const list = [...(cur[branch] || [])];
+  if (!list.includes(sub)) list.push(sub);
+  cur[branch] = list;
+  S = await api('site', 'PUT', { branch_subjects: cur });
+  toast(`Matière "${sub}" ajoutée à ${branch}`);
+  renderAdmin();
+}
+async function removeBranchSubject(branch, sub) {
+  const cur = { ...getBranchSubjectsMap() };
+  const list = (cur[branch] || []).filter(x => x !== sub);
+  if (!list.length) { toast('Gardez au moins 1 matière par branche', 'err'); return; }
+  cur[branch] = list;
+  S = await api('site', 'PUT', { branch_subjects: cur });
+  toast(`Matière retirée de ${branch}`);
+  renderAdmin();
+}
+async function addNewBranch(e) {
+  const o = fd(e);
+  const b = (o.branch || '').trim();
+  if (!b) return;
+  const cur = { ...getBranchSubjectsMap() };
+  if (!cur[b]) cur[b] = ['Mathématiques', 'Français', 'Anglais'];
+  adminBranchSel = b;
+  S = await api('site', 'PUT', { branch_subjects: cur });
+  toast(`Branche "${b}" ajoutée`);
   renderAdmin();
 }
 async function downloadFullBackup() {
