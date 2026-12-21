@@ -34,6 +34,27 @@ DEFAULT_SITE = {
     'hero_image': '/img/hero.jpg',
     'rooms_count': 5,
     'rooms': ['Salle 1', 'Salle 2', 'Salle 3', 'Labo Physique', 'Grande Salle'],
+    'subject_colors': {
+        'Mathématiques': '#2563eb',
+        'Physique-Chimie': '#0891b2',
+        'Physique': '#0891b2',
+        'Chimie': '#0d9488',
+        'Français': '#9333ea',
+        'Anglais': '#db2777',
+        'SVT': '#16a34a',
+        'Bac Blanc': '#d97706',
+    },
+    'level_colors': {
+        '7ème': '#6366f1',
+        '8ème': '#8b5cf6',
+        '9ème': '#a855f7',
+        '1ère secondaire': '#0284c7',
+        '2ème Sciences': '#0d9488',
+        '3ème Sciences': '#d97706',
+        'Bac Maths': '#dc2626',
+        'Bac Sciences': '#e11d48',
+        'Baccalauréat': '#b91c1c',
+    },
 }
 
 DEFAULT_PRODUCTS = [
@@ -242,6 +263,18 @@ def rm(kind, id):
     db.commit()
 
 
+def sanitize_color_map(raw, fallback):
+    if not isinstance(raw, dict):
+        return dict(fallback)
+    out = {}
+    for k, v in raw.items():
+        kk = clean(k, 60)
+        vv = clean(v, 20)
+        if kk and re.match(r'^#[0-9a-fA-F]{3,8}$', vv):
+            out[kk] = vv
+    return out or dict(fallback)
+
+
 def site():
     s = json.loads(db.execute("SELECT v FROM settings WHERE k='site'").fetchone()['v'])
     for k, v in DEFAULT_SITE.items():
@@ -249,7 +282,46 @@ def site():
     rc, rl = normalize_rooms(s.get('rooms_count', len(s.get('rooms') or []) or 5), s.get('rooms'))
     s['rooms_count'] = rc
     s['rooms'] = rl
+    s['subject_colors'] = sanitize_color_map(s.get('subject_colors'), DEFAULT_SITE['subject_colors'])
+    s['level_colors'] = sanitize_color_map(s.get('level_colors'), DEFAULT_SITE['level_colors'])
     return s
+
+
+def export_snapshot():
+    return {
+        'version': 1,
+        'exported_at': now_iso(),
+        'docs': {k: lst(k) for k in KINDS},
+        'settings': {r['k']: json.loads(r['v']) for r in db.execute('SELECT k, v FROM settings').fetchall()},
+        'users': [dict(r) for r in db.execute('SELECT * FROM users').fetchall()],
+        'notifications': [dict(r) for r in db.execute('SELECT * FROM notifications').fetchall()],
+    }
+
+
+def restore_snapshot(snap):
+    if not isinstance(snap, dict) or not isinstance(snap.get('docs'), dict):
+        raise ValueError('Format de sauvegarde invalide')
+    db.execute('DELETE FROM docs')
+    for k, arr in snap.get('docs', {}).items():
+        if k in KINDS and isinstance(arr, list):
+            for doc in arr:
+                if isinstance(doc, dict):
+                    doc.setdefault('id', uuid.uuid4().hex[:10])
+                    db.execute('INSERT OR REPLACE INTO docs VALUES(?,?,?)', (k, doc['id'], json.dumps(doc)))
+    if isinstance(snap.get('settings'), dict):
+        for k, v in snap['settings'].items():
+            db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (k, json.dumps(v)))
+    if isinstance(snap.get('users'), list) and snap['users']:
+        db.execute('DELETE FROM users')
+        for u in snap['users']:
+            db.execute('INSERT OR REPLACE INTO users VALUES(?,?,?,?,?,?,?)',
+                       (u['id'], u['email'], u['name'], u['role'], u.get('teacher_id'), u['salt'], u['hash']))
+    if isinstance(snap.get('notifications'), list):
+        db.execute('DELETE FROM notifications')
+        for n in snap['notifications']:
+            db.execute('INSERT OR REPLACE INTO notifications VALUES(?,?,?,?,?,?,?,?)',
+                       (n['id'], n.get('user_id'), n.get('role'), n['title'], n['body'], n.get('link', ''), int(n.get('read', 0)), n.get('created_at', now_iso())))
+    db.commit()
 
 
 def num(x, d=0.0):
@@ -1132,13 +1204,19 @@ class H(BaseHTTPRequestHandler):
         if m == 'POST' and path == 'sync-resolved':
             b = self.body()
             read_n = b.get('read_notifs') or []
+            read_sigs = set(b.get('read_sigs') or [])
             del_n = b.get('deleted_notifs') or []
             for nid in read_n[:200]:
                 db.execute('UPDATE notifications SET read=1 WHERE id=? AND (user_id=? OR role=?)', (clean(nid, 60), u['id'], u['role']))
+            if read_sigs:
+                for nr in db.execute('SELECT id, title, body FROM notifications WHERE read=0 AND (user_id=? OR role=?)', (u['id'], u['role'])).fetchall():
+                    if (nr['title'] + '|' + nr['body']) in read_sigs:
+                        db.execute('UPDATE notifications SET read=1 WHERE id=?', (nr['id'],))
             for nid in del_n[:200]:
                 db.execute('DELETE FROM notifications WHERE id=? AND (user_id=? OR role=?)', (clean(nid, 60), u['id'], u['role']))
             if u['role'] == 'admin':
                 res_docs = b.get('resolved_docs') or {}
+                existing_stud_names = {x.get('nom', '').lower() for x in lst('students')}
                 for kind in ('registrations', 'messages', 'orders', 'session_requests'):
                     mp = res_docs.get(kind) or {}
                     for did, st in mp.items():
@@ -1146,6 +1224,11 @@ class H(BaseHTTPRequestHandler):
                         if cur and cur.get('status') in ('attente', 'nouveau') and st in ('acceptée', 'refusée', 'traité', 'payée', 'annulée'):
                             cur['status'] = st
                             put(kind, cur)
+                            if kind == 'registrations' and st == 'acceptée':
+                                full = (cur.get('prenom', '') + ' ' + cur.get('nom', '')).strip()
+                                if full and full.lower() not in existing_stud_names:
+                                    put('students', {'nom': full, 'niveau': cur.get('niveau', ''), 'tel': cur.get('tel', ''), 'fee': 0, 'matieres': cur.get('matieres', ''), 'parent_email': cur.get('email', ''), 'user_id': cur.get('user')})
+                                    existing_stud_names.add(full.lower())
                 del_docs = b.get('deleted_docs') or {}
                 for kind, ids in del_docs.items():
                     if kind in KINDS:
@@ -1200,13 +1283,21 @@ class H(BaseHTTPRequestHandler):
 
         if m == 'GET' and path == 'my':
             all_invs = lst('invoices')
+            all_sess = lst('sessions')
             my_invs = [i for i in all_invs if i.get('user_id') == u['id'] or (i.get('client') or '').lower() == (u['name'] or '').lower()]
             paid_total = sum(num(i['amount']) for i in my_invs if i.get('paid'))
             unpaid_invs = [i for i in my_invs if not i.get('paid')]
             credit = sum(num(i['amount']) for i in unpaid_invs)
             deadlines = sorted([i.get('deadline') or i.get('date') for i in unpaid_invs if i.get('deadline') or i.get('date')])
             next_deadline = deadlines[0] if deadlines else None
+            children = []
+            for st in lst('students'):
+                if st.get('user_id') == u['id'] or (st.get('parent_email') or '').lower() == (u['email'] or '').lower():
+                    ab = sum(1 for x in all_sess if x.get('att') and st['id'] in x['att'] and norm_att(x['att'][st['id']]) == 'absent')
+                    rt = sum(1 for x in all_sess if x.get('att') and st['id'] in x['att'] and norm_att(x['att'][st['id']]) == 'retard')
+                    children.append({**st, 'absences': ab, 'retards': rt})
             return self.send(200, {
+                'children': children,
                 'orders': [o for o in lst('orders') if o.get('user') == u['id']],
                 'registrations': [r for r in lst('registrations') if r.get('user') == u['id']],
                 'invoices': my_invs,
@@ -1220,6 +1311,26 @@ class H(BaseHTTPRequestHandler):
                     'd17': site().get('phone', '+216 71 245 800'),
                 }
             })
+
+        if m == 'POST' and path == 'my/children':
+            b = self.body()
+            nom = clean(b.get('nom'), 80)
+            prenom = clean(b.get('prenom'), 80)
+            tel = clean(b.get('tel'), 30) or site().get('phone', '')
+            if not nom:
+                return self.send(400, {'error': "Nom de l'enfant requis"})
+            rec = put('registrations', {
+                'date': today(), 'status': 'attente', 'user': u['id'],
+                'nom': nom, 'prenom': prenom, 'naissance': clean(b.get('naissance'), 20),
+                'niveau': clean(b.get('niveau'), 40) or '7ème',
+                'matieres': clean(b.get('matieres'), 200),
+                'parent': u['name'], 'tel': tel, 'email': u['email'],
+                'notes': clean(b.get('notes'), 300) or 'Ajouté depuis le compte parent'
+            })
+            full = (prenom + ' ' + nom).strip()
+            notify("Nouvel enfant ajouté (Parent)", f"{u['name']} souhaite inscrire {full} ({rec['niveau']})", '#/admin/reg', role='admin')
+            notify("Demande enregistrée", f"L'inscription de {full} a été envoyée à l'administration.", '#/account', user_id=u['id'])
+            return self.send(200, {'ok': 1, 'registration': rec})
 
         if m == 'POST' and path == 'password':
             b = self.body()
@@ -1251,7 +1362,22 @@ class H(BaseHTTPRequestHandler):
             if not s:
                 return self.send(404, {'error': 'Introuvable'})
             t_nom = s['teacher']['nom']
-            sched = [x for x in lst('timetable') if t_nom.lower() in (x.get('teacher') or '').lower() or x.get('teacher') == 'Équipe Excellence']
+            all_tt = lst('timetable')
+            sched = [x for x in all_tt if t_nom.lower() in (x.get('teacher') or '').lower() or x.get('teacher') == 'Équipe Excellence']
+            # Anonymized room availability timetable for teacher: hide other teachers' subjects/details!
+            availability_slots = []
+            for x in all_tt:
+                is_mine = t_nom.lower() in (x.get('teacher') or '').lower()
+                if is_mine:
+                    availability_slots.append({
+                        'day': x.get('day', ''), 'time': x.get('time', ''), 'room': x.get('room', 'Salle 1'),
+                        'occupied': True, 'mine': True, 'subject': x.get('subject', ''), 'level': x.get('level', '')
+                    })
+                else:
+                    availability_slots.append({
+                        'day': x.get('day', ''), 'time': x.get('time', ''), 'room': x.get('room', 'Salle 1'),
+                        'occupied': True, 'mine': False
+                    })
             now = now_tunis()
             my_sessions = []
             for ses in lst('sessions'):
@@ -1282,6 +1408,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {
                 'summary': s,
                 'schedule': sched,
+                'availability_slots': availability_slots,
                 'my_sessions': my_sessions,
                 'my_requests': my_requests,
                 'rooms': site()['rooms'],
@@ -1537,16 +1664,38 @@ class H(BaseHTTPRequestHandler):
                 rm(kind, parts[2])
                 return self.send(200, {'ok': 1})
 
+        if m == 'GET' and path == 'backup/export':
+            return self.send(200, export_snapshot())
+
+        if m == 'POST' and path == 'backup/restore':
+            try:
+                restore_snapshot(self.body())
+                return self.send(200, {'ok': 1})
+            except Exception as e:
+                return self.send(400, {'error': str(e)})
+
         if m == 'PUT' and path == 'site':
             b = self.body()
             s = site()
             for k in DEFAULT_SITE:
-                if k in b and k not in ('rooms_count', 'rooms'):
+                if k in b and k not in ('rooms_count', 'rooms', 'subject_colors', 'level_colors'):
                     s[k] = clean(b.get(k), 800)
             if 'rooms_count' in b or 'rooms' in b:
-                rc, rl = normalize_rooms(b.get('rooms_count', s.get('rooms_count', 5)), b.get('rooms', s.get('rooms')))
+                rc, rl = normalize_rooms(b.get('rooms_count', len(b.get('rooms')) if isinstance(b.get('rooms'), list) else s.get('rooms_count', 5)), b.get('rooms', s.get('rooms')))
                 s['rooms_count'] = rc
                 s['rooms'] = rl
+            if isinstance(b.get('room_renames'), dict):
+                ren = {clean(k, 60): clean(v, 60) for k, v in b['room_renames'].items() if clean(k, 60) and clean(v, 60) and k != v}
+                if ren:
+                    for kind in ('sessions', 'timetable', 'session_requests'):
+                        for item in lst(kind):
+                            if item.get('room') in ren:
+                                item['room'] = ren[item['room']]
+                                put(kind, item)
+            if 'subject_colors' in b:
+                s['subject_colors'] = sanitize_color_map(b.get('subject_colors'), DEFAULT_SITE['subject_colors'])
+            if 'level_colors' in b:
+                s['level_colors'] = sanitize_color_map(b.get('level_colors'), DEFAULT_SITE['level_colors'])
             db.execute("UPDATE settings SET v=? WHERE k='site'", (json.dumps(s),))
             db.commit()
             return self.send(200, s)

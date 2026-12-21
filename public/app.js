@@ -72,16 +72,25 @@ function getResolvedStore() {
       read_chats: Array.isArray(raw.read_chats) ? raw.read_chats : [],
     };
   } catch {
-    return { read_notifs: [], deleted_notifs: [], resolved_docs: {}, deleted_docs: {}, read_chats: [] };
+    return { read_notifs: [], read_sigs: [], deleted_notifs: [], resolved_docs: {}, deleted_docs: {}, read_chats: [] };
   }
 }
 function saveResolvedStore(st) {
   try { localStorage.setItem('ce_resolved_v1', JSON.stringify(st)); } catch {}
 }
-function rememberReadNotif(ids) {
+function rememberReadNotif(ids, items = []) {
   const st = getResolvedStore();
-  (Array.isArray(ids) ? ids : [ids]).forEach(id => { if (id && !st.read_notifs.includes(id)) st.read_notifs.push(id); });
+  st.read_sigs = st.read_sigs || [];
+  const idList = Array.isArray(ids) ? ids : [ids];
+  idList.forEach(id => { if (id && !st.read_notifs.includes(id)) st.read_notifs.push(id); });
+  (items || []).forEach(n => {
+    if (n && n.title) {
+      const sig = n.title + '|' + (n.body || '');
+      if (!st.read_sigs.includes(sig)) st.read_sigs.push(sig);
+    }
+  });
   st.read_notifs = st.read_notifs.slice(-200);
+  st.read_sigs = st.read_sigs.slice(-200);
   saveResolvedStore(st);
 }
 function rememberDeletedNotif(ids) {
@@ -128,13 +137,15 @@ async function syncResolvedToServer() {
 }
 function reconcileNotifs(data) {
   const st = getResolvedStore();
-  const delSet = new Set(st.deleted_notifs);
-  const readSet = new Set(st.read_notifs);
+  const delSet = new Set(st.deleted_notifs || []);
+  const readSet = new Set(st.read_notifs || []);
+  const sigSet = new Set(st.read_sigs || []);
   let needSync = false;
   const items = [];
   for (const n of (data?.items || [])) {
     if (delSet.has(n.id)) { needSync = true; continue; }
-    if (!n.read && readSet.has(n.id)) {
+    const sig = (n.title || '') + '|' + (n.body || '');
+    if (!n.read && (readSet.has(n.id) || sigSet.has(sig))) {
       needSync = true;
       items.push({ ...n, read: 1 });
     } else {
@@ -568,7 +579,9 @@ const cartCount = () => Object.values(cart).reduce((a, b) => a + b, 0);
 async function refreshNotifs() {
   if (!U) { NOTIFS = { items: [], unread: 0 }; return; }
   try {
-    const raw = await api('notifications');
+    const r = await fetch('/api/notifications', { headers: { 'Accept': 'application/json' } });
+    if (!r.ok) return;
+    const raw = await r.json();
     NOTIFS = reconcileNotifs(raw);
     updateNotifBadge();
     dispatchNewBgNotifs(NOTIFS.items || []);
@@ -624,11 +637,22 @@ document.addEventListener('click', e => {
 });
 
 // ==================== BOOT & ROUTING ====================
+async function fetchPublicWithRetry(retries = 2) {
+  for (let i = 0; i <= retries; i++) {
+    try {
+      const r = await fetch('/api/public', { headers: { 'Accept': 'application/json' } });
+      if (r.ok) return await r.json();
+    } catch {}
+    if (i < retries) await new Promise(res => setTimeout(res, 700 * (i + 1)));
+  }
+  return await api('public');
+}
+
 async function boot() {
   renderInstallGate();
   try {
-    const d = await api('public');
-    S = d.site; P = d.products; PROGS = d.programs || []; TIPS = d.tips || [];
+    const d = await fetchPublicWithRetry(2);
+    S = d.site || {}; P = d.products || []; PROGS = d.programs || []; TIPS = d.tips || [];
     TESTIS = d.testimonials || []; FAQS = d.faq || []; STATS = d.stats || {}; U = d.user;
     if (d.live) LIVE = { ...LIVE, ...d.live };
     // Clamp cart quantities to current stock
@@ -638,14 +662,16 @@ async function boot() {
       else if (cart[id] > p.stock) cart[id] = p.stock;
     });
     saveCart();
-    document.title = S.name;
-    if (U) await syncResolvedToServer();
-    await refreshNotifs();
+    document.title = S.name || "Centre l'Excellence";
     route();
+    (async () => {
+      try { if (U) await syncResolvedToServer(); } catch {}
+      try { await refreshNotifs(); } catch {}
+    })();
     setInterval(refreshNotifs, 20000);
     if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 25000);
   } catch (e) {
-    $('#view').innerHTML = '<div class="wrap" style="padding:80px 20px;text-align:center"><h2>Connexion au serveur impossible</h2><p>Rechargez la page dans quelques instants.</p><button class="btn brand" onclick="location.reload()">Réessayer</button></div>';
+    $('#view').innerHTML = '<div class="wrap" style="padding:80px 20px;text-align:center"><h2>Connexion au serveur impossible</h2><p style="color:var(--muted);margin:10px 0 18px">Le serveur redémarre, veuillez réessayer dans quelques secondes.</p><button class="btn brand" onclick="location.reload()">Réessayer</button></div>';
   }
 }
 addEventListener('hashchange', () => { notifOpen = false; route(); });
@@ -829,7 +855,8 @@ function notifDropdown() {
 }
 async function toggleNotifs(e) { e.stopPropagation(); notifOpen = !notifOpen; if (notifOpen) await refreshNotifs(); renderNav(); }
 async function clickNotif(id, link) {
-  rememberReadNotif(id);
+  const found = (NOTIFS.items || []).find(x => x.id === id);
+  rememberReadNotif(id, found ? [found] : []);
   const d = await api('notifications/read', 'POST', { id });
   if (d.items) NOTIFS = reconcileNotifs(d);
   notifOpen = false;
@@ -837,7 +864,7 @@ async function clickNotif(id, link) {
   if (link) { location.hash = link; route(); }
 }
 async function markAllRead() {
-  rememberReadNotif((NOTIFS.items || []).map(x => x.id));
+  rememberReadNotif((NOTIFS.items || []).map(x => x.id), NOTIFS.items || []);
   const d = await api('notifications/read', 'POST', { all: true });
   if (d.items) NOTIFS = reconcileNotifs(d);
   renderNav();
@@ -1498,6 +1525,23 @@ function ttTimeSortKey(t) {
   return m ? (+m[1]) * 60 + (+(m[2] || 0)) : 9999;
 }
 
+function colorFor(map, text, fallback = '#1e3a8a') {
+  if (!text || !map) return fallback;
+  const low = String(text).trim().toLowerCase();
+  for (const [k, v] of Object.entries(map)) {
+    if (k.toLowerCase() === low) return v;
+  }
+  for (const [k, v] of Object.entries(map)) {
+    const kl = k.toLowerCase();
+    if (low.includes(kl) || kl.includes(low)) return v;
+  }
+  return fallback;
+}
+function subjectColor(subj) { return colorFor(S.subject_colors, subj, '#1e3a8a'); }
+function levelColor(lvl) { return colorFor(S.level_colors, lvl, '#d97706'); }
+function subjBadge(subj) { return `<span class="color-chip" style="background:${subjectColor(subj)}">${esc(subj || '—')}</span>`; }
+function lvlBadge(lvl) { return `<span class="color-chip" style="background:${levelColor(lvl)}">${esc(lvl || '—')}</span>`; }
+
 function timetableTableHtml(rawTt, isAdmin = false) {
   const all = (rawTt || []).map(x => ({ ...x, day: normDayName(x.day) }));
   const levels = ['Tous', ...new Set(all.map(x => x.level).filter(Boolean))];
@@ -1533,9 +1577,9 @@ function timetableTableHtml(rawTt, isAdmin = false) {
         ${sorted.map(s => `<tr>
           <td><b>${esc(s.day)}</b></td>
           <td style="white-space:nowrap;color:var(--brand);font-weight:700">${esc(s.time)}</td>
-          <td><b>${esc(s.subject)}</b></td>
+          <td>${subjBadge(s.subject)}</td>
           <td>${esc(s.teacher)}</td>
-          <td><span class="chip gold">${esc(s.level || '—')}</span></td>
+          <td>${lvlBadge(s.level)}</td>
           <td><span class="chip">${esc(s.room || '—')}</span></td>
           ${isAdmin ? `<td><button class="btn sm bad" onclick="delDoc('timetable',${jse(s.id)})">${IC.x}</button></td>` : ''}
         </tr>`).join('')}
@@ -1561,16 +1605,19 @@ function timetableTableHtml(rawTt, isAdmin = false) {
               ${days.map(d => {
                 const slots = tt.filter(x => x.day === d && x.time === tm);
                 if (!slots.length) return `<td><div class="tt-empty">—</div></td>`;
-                return `<td>${slots.map(s => `
-                  <div class="tt-slot">
-                    <strong>${esc(s.subject)}</strong>
+                return `<td>${slots.map(s => {
+                  const sc = subjectColor(s.subject);
+                  return `
+                  <div class="tt-slot" style="border-left-color:${sc};background:${sc}16">
+                    <strong style="color:${sc}">${esc(s.subject)}</strong>
                     <div class="tt-meta">${esc(s.teacher)}</div>
                     <div class="tt-tags">
-                      <span class="chip gold">${esc(s.level || '—')}</span>
+                      ${lvlBadge(s.level)}
                       <span class="chip">${esc(s.room || '—')}</span>
                       ${isAdmin && s.id ? `<button class="btn sm bad" style="padding:2px 6px;font-size:10px;margin-left:auto" onclick="delDoc('timetable',${jse(s.id)})">✕</button>` : ''}
                     </div>
-                  </div>`).join('')}</td>`;
+                  </div>`;
+                }).join('')}</td>`;
               }).join('')}
             </tr>`).join('')}
         </tbody>
@@ -1860,6 +1907,30 @@ async function accountPage() {
     </div>
 
     <div class="card" style="margin-bottom:22px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+        <div>
+          <h3>Mes enfants inscrits (${(d.children || []).length})</h3>
+          <small style="color:var(--muted)">Suivez l'assiduité de chaque enfant ou ajoutez un autre enfant à votre compte.</small>
+        </div>
+        <button class="btn brand sm" onclick="openAddChildModal()">+ Ajouter un autre enfant</button>
+      </div>
+      <div class="grid-3">
+        ${(d.children || []).map(ch => `
+          <div class="card" style="padding:16px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <strong style="font-size:16px;color:var(--navy)">${esc(ch.nom)}</strong>
+              ${lvlBadge(ch.niveau)}
+            </div>
+            <div style="font-size:13px;color:var(--muted);margin-bottom:10px">Mensualité : <b>${fmt(ch.fee)}</b></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <span class="chip ${ch.absences ? 'bad' : 'ok'}">${ch.absences || 0} abs</span>
+              <span class="chip ${ch.retards ? 'gold' : 'gray'}">${ch.retards || 0} ret</span>
+            </div>
+          </div>`).join('') || '<p style="color:var(--muted);margin:0">Aucun enfant encore lié. Cliquez sur « + Ajouter un autre enfant » pour inscrire votre enfant.</p>'}
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:22px">
       <h3 style="margin-bottom:14px">Mes factures, crédits & échéances</h3>
       <div class="tbl"><table>
         <tr><th>N°</th><th>Date</th><th>Désignation</th><th>Échéance (Deadline)</th><th>Montant</th><th>Statut</th><th></th></tr>
@@ -1889,6 +1960,29 @@ async function accountPage() {
     <div style="margin-top:22px">${pwCard()}</div>
   </section></div>`;
 }
+function openAddChildModal() {
+  openFloatWindow('Ajouter un autre enfant', `
+    <p style="margin:0 0 14px;color:var(--muted);font-size:13.5px">Ajoutez un autre enfant directement depuis votre compte parent (${esc(U?.name || '')}). La demande sera transmise à l'administration.</p>
+    <form class="form-grid" onsubmit="submitAddChild(event)">
+      <div class="field"><label>Nom *</label><input name="nom" required placeholder="Nom de famille"></div>
+      <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Prénom de l'enfant"></div>
+      <div class="field"><label>Date de naissance</label><input type="date" name="naissance"></div>
+      <div class="field"><label>Niveau *</label>
+        <select name="niveau">${['7ème', '8ème', '9ème', '1ère secondaire', '2ème Sciences', '3ème Sciences', 'Bac Maths', 'Bac Sciences'].map(x => `<option>${x}</option>`).join('')}</select>
+      </div>
+      <div class="field full"><label>Matières souhaitées</label><input name="matieres" placeholder="Mathématiques, Physique-Chimie..."></div>
+      <div class="field full"><label>Téléphone</label><input name="tel" placeholder="+216 ..."></div>
+      <div class="field full"><button class="btn brand lg" style="width:100%">Inscrire cet enfant</button></div>
+    </form>`, 'sm');
+}
+async function submitAddChild(e) {
+  const o = fd(e);
+  await api('my/children', 'POST', o);
+  closeModal();
+  toast('Enfant ajouté ! Demande envoyée à l\'administration.');
+  await accountPage();
+}
+
 function printClientInv(no, dt, client, label, amount, paid) {
   const w = window.open('');
   w.document.write(`<!DOCTYPE html><html><head><title>Reçu ${no}</title><style>body{font-family:Segoe UI,sans-serif;max-width:720px;margin:40px auto;color:#0f172a}header{display:flex;justify-content:space-between;border-bottom:2px solid #0b162c;padding-bottom:16px;margin-bottom:24px}table{width:100%;border-collapse:collapse;margin:20px 0}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}</style></head>
@@ -2079,10 +2173,79 @@ function attendanceFormHtml(students, isProf, defaultSubj = '') {
     <button class="btn brand lg">Planifier / Enregistrer la séance</button>`;
 }
 
-let PROF_DATA = null;
+let PROF_DATA = null, profAvailRoom = '';
+function nextDateForWeekday(dayName) {
+  const idx = TT_DAYS.indexOf(normDayName(dayName));
+  if (idx === -1) return today();
+  const now = nowTunisDate();
+  const curIdx = (now.getDay() + 6) % 7;
+  const diff = (idx - curIdx + 7) % 7 || 7;
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff);
+  return target.toISOString().slice(0, 10);
+}
+function extractStartHHMM(timeRange) {
+  const m = /(\d{1,2})\s*[:h]\s*(\d{2})/i.exec(String(timeRange || ''));
+  return m ? (String(+m[1]).padStart(2, '0') + ':' + m[2]) : '17:00';
+}
+function renderProfAvailabilityGrid() {
+  const rooms = PROF_DATA?.rooms || getRooms();
+  if (!profAvailRoom || !rooms.includes(profAvailRoom)) profAvailRoom = rooms[0] || 'Salle 1';
+  const slots = (PROF_DATA?.availability_slots || []).map(x => ({ ...x, day: normDayName(x.day) }));
+  const roomSlots = slots.filter(x => (x.room || '').toLowerCase() === profAvailRoom.toLowerCase());
+  const defaultTimes = ['09h00 – 11h00', '15h00 – 16h30', '16h30 – 18h00', '17h00 – 18h30', '17h30 – 19h00'];
+  const times = [...new Set([...defaultTimes, ...slots.map(x => x.time).filter(Boolean)])].sort((a, b) => ttTimeSortKey(a) - ttTimeSortKey(b));
+  const days = TT_DAYS.slice(0, 6);
+  return `
+    <div class="card" style="margin-bottom:22px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+        <div>
+          <h3>Disponibilité des Salles (Emploi du temps)</h3>
+          <small style="color:var(--muted)">Les créneaux des autres professeurs apparaissent uniquement comme <b>Occupée</b>. Cliquez sur un créneau <b>Libre</b> pour demander une séance.</small>
+        </div>
+        <select onchange="profAvailRoom=this.value;renderProfPageBody()" style="padding:8px 12px;font-weight:700">
+          ${rooms.map(r => `<option value="${esc(r)}" ${r === profAvailRoom ? 'selected' : ''}>${esc(r)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="tbl">
+        <table class="tt-matrix">
+          <thead><tr><th style="width:115px">Horaire</th>${days.map(d => `<th>${d}</th>`).join('')}</tr></thead>
+          <tbody>
+            ${times.map(tm => `
+              <tr>
+                <td class="tt-hour-col">${esc(tm)}</td>
+                ${days.map(d => {
+                  const hit = roomSlots.find(x => x.day === d && x.time === tm);
+                  if (!hit) {
+                    return `<td><button type="button" class="avail-free" onclick="pickProfSlot(${jse(d)},${jse(tm)},${jse(profAvailRoom)})">● Libre<br><small>+ Demander</small></button></td>`;
+                  }
+                  if (hit.mine) {
+                    const sc = subjectColor(hit.subject);
+                    return `<td><div class="avail-mine" style="border-left-color:${sc}"><strong style="color:${sc}">${esc(hit.subject)}</strong><br>${lvlBadge(hit.level)}</div></td>`;
+                  }
+                  return `<td><div class="avail-busy">● Occupée</div></td>`;
+                }).join('')}
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+function pickProfSlot(day, timeRange, room) {
+  const f = $('#prof-req-form');
+  if (!f) return;
+  f.date.value = nextDateForWeekday(day);
+  f.start_time.value = extractStartHHMM(timeRange);
+  f.room.value = room;
+  f.notes.value = `Créneau choisi : ${day} (${timeRange}) — ${room}`;
+  f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  toast(`Créneau sélectionné : ${day} ${timeRange} (${room})`);
+}
 async function profPage() {
   const q = `prof/dashboard?month=${month}` + (U.role === 'admin' && tsel ? '&teacher=' + tsel : '');
   PROF_DATA = await api(q);
+  renderProfPageBody();
+}
+function renderProfPageBody() {
   const s = PROF_DATA.summary;
   const mySes = PROF_DATA.my_sessions || [];
   const myReqs = PROF_DATA.my_requests || [];
@@ -2108,7 +2271,7 @@ async function profPage() {
           return `<tr>
             <td><b>${ses.date}</b><br><small style="color:var(--muted)">${esc(ses.start_time)} – ${esc(ses.end_time)}</small></td>
             <td><span class="chip">${esc(ses.room)}</span></td>
-            <td><b>${esc(ses.subject)}</b></td>
+            <td>${subjBadge(ses.subject)}</td>
             <td>${ses.hours} h</td>
             <td>${actBtn}</td>
           </tr>`;
@@ -2116,11 +2279,13 @@ async function profPage() {
       </table></div>
     </div>
 
+    ${renderProfAvailabilityGrid()}
+
     <div class="grid-2">
       <div class="card">
         <h3 style="margin-bottom:6px">Demander une nouvelle séance</h3>
-        <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Seul l'administrateur peut créer une séance. Envoyez votre demande pour validation.</p>
-        <form class="form-grid" onsubmit="submitProfRequest(event)">
+        <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Sélectionnez un créneau libre dans le tableau ci-dessus ou remplissez ce formulaire. L'administration validera ou refusera votre demande.</p>
+        <form id="prof-req-form" class="form-grid" onsubmit="submitProfRequest(event)">
           <div class="field"><label>Date *</label><input type="date" name="date" value="${today()}" required></div>
           <div class="field"><label>Heure début *</label><input type="time" name="start_time" value="17:00" required></div>
           <div class="field"><label>Durée (h) *</label><input type="number" step="0.25" min="0.5" name="hours" value="1.5" required></div>
@@ -2136,7 +2301,7 @@ async function profPage() {
           <tr><th>Date & Heure</th><th>Matière</th><th>Salle</th><th>Statut</th></tr>
           ${myReqs.map(r => `<tr>
             <td><b>${r.date}</b><br><small style="color:var(--muted)">${esc(r.start_time)} (${r.hours}h)</small></td>
-            <td>${esc(r.subject)}</td>
+            <td>${subjBadge(r.subject)}</td>
             <td>${esc(r.room || '—')}</td>
             <td>${badge(r.status)}</td>
           </tr>`).join('') || '<tr><td colspan="4" style="color:var(--muted)">Aucune demande envoyée.</td></tr>'}
@@ -2880,17 +3045,69 @@ const AV = {
   },
   set() {
     const rooms = getRooms();
+    const sCols = S.subject_colors || {};
+    const lCols = S.level_colors || {};
     return `<div class="main-head"><h2>Paramètres</h2></div>
-      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Salles d'enseignement (${rooms.length})</h3>
-        <form class="form-grid" onsubmit="saveRooms(event)">
-          <div class="field"><label>Nombre de salles</label><input type="number" name="rooms_count" min="1" max="50" value="${S.rooms_count || rooms.length}" required></div>
-          <div class="field full"><label>Noms des salles (séparés par des virgules)</label><input name="rooms" value="${esc(rooms.join(', '))}"></div>
-          <div class="field full" style="flex-direction:row;align-items:center;gap:8px;flex-wrap:wrap">
-            ${rooms.map(r => `<span class="chip">${esc(r)}</span>`).join('')}
-          </div>
-          <div class="field full"><button class="btn brand">Enregistrer les salles</button></div>
-        </form>
+      <div class="card" style="margin-bottom:20px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
+          <h3>Salles d'enseignement (${rooms.length})</h3>
+          <button class="btn sm ok" onclick="addRoomInline()">+ Ajouter une salle</button>
+        </div>
+        <div id="rooms-editor">
+          ${rooms.map((r, idx) => `
+            <div class="room-edit-row">
+              <input id="room-inp-${idx}" value="${esc(r)}" data-old="${esc(r)}">
+              <button type="button" class="btn sm brand" onclick="renameRoomAt(${idx})">Modifier</button>
+              ${rooms.length > 1 ? `<button type="button" class="btn sm bad" onclick="deleteRoomAt(${idx})">${IC.x}</button>` : ''}
+            </div>`).join('')}
+        </div>
       </div>
+
+      <div class="grid-2" style="margin-bottom:20px">
+        <div class="card">
+          <h3 style="margin-bottom:12px">Couleurs des Matières</h3>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
+            ${Object.entries(sCols).map(([k, v]) => `
+              <div class="color-edit-row">
+                <input type="color" value="${esc(v)}" onchange="updateColorEntry('subject_colors',${jse(k)},this.value)">
+                <span class="color-chip" style="background:${esc(v)}">${esc(k)}</span>
+                <button type="button" class="btn sm bad" style="margin-left:auto" onclick="deleteColorEntry('subject_colors',${jse(k)})">${IC.x}</button>
+              </div>`).join('')}
+          </div>
+          <form class="chat-form" onsubmit="addColorEntry(event,'subject_colors')">
+            <input name="name" required placeholder="Nouvelle matière...">
+            <input type="color" name="color" value="#2563eb" style="width:44px;padding:3px">
+            <button class="btn sm brand">+</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-bottom:12px">Couleurs des Niveaux</h3>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
+            ${Object.entries(lCols).map(([k, v]) => `
+              <div class="color-edit-row">
+                <input type="color" value="${esc(v)}" onchange="updateColorEntry('level_colors',${jse(k)},this.value)">
+                <span class="color-chip" style="background:${esc(v)}">${esc(k)}</span>
+                <button type="button" class="btn sm bad" style="margin-left:auto" onclick="deleteColorEntry('level_colors',${jse(k)})">${IC.x}</button>
+              </div>`).join('')}
+          </div>
+          <form class="chat-form" onsubmit="addColorEntry(event,'level_colors')">
+            <input name="name" required placeholder="Nouveau niveau...">
+            <input type="color" name="color" value="#d97706" style="width:44px;padding:3px">
+            <button class="btn sm brand">+</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:20px">
+        <h3 style="margin-bottom:8px">Sauvegarde & Synchronisation (Local ↔ En ligne)</h3>
+        <p style="color:var(--muted);font-size:13.5px;margin:0 0 14px">Exportez toutes vos données (élèves, profs, séances, factures, paiements, emploi du temps) en un fichier JSON, restaurez-les sur votre serveur local ou en ligne, ou utilisez <code>python sync_local.py pull / push</code>.</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <button class="btn brand" onclick="downloadFullBackup()">${IC.dl} Télécharger sauvegarde complète (.json)</button>
+          <label class="btn ghost" style="cursor:pointer;margin:0">Restaurer sauvegarde (.json)<input type="file" accept=".json,application/json" style="display:none" onchange="restoreFullBackup(event)"></label>
+        </div>
+      </div>
+
       <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Informations publiques</h3>
         <form class="form-grid" onsubmit="saveSite(event)">
           ${[['name', 'Nom'], ['slogan', 'Slogan'], ['address', 'Adresse'], ['map', 'Google Maps'], ['phone', 'Téléphone'], ['whatsapp', 'WhatsApp (ex: 21671245800)'], ['email', 'Email'], ['hours', 'Horaires']].map(([k, l]) => `<div class="field"><label>${l}</label><input name="${k}" value="${esc(S[k] || '')}"></div>`).join('')}
@@ -3024,6 +3241,74 @@ async function saveRooms(e) {
   S = await api('site', 'PUT', { rooms_count: +o.rooms_count, rooms: o.rooms });
   toast('Salles enregistrées !');
   renderAdmin();
+}
+async function renameRoomAt(idx) {
+  const inp = $('#room-inp-' + idx);
+  if (!inp) return;
+  const oldName = inp.dataset.old, newName = inp.value.trim();
+  if (!newName) { toast('Nom de salle requis', 'err'); return; }
+  const rooms = [...getRooms()];
+  rooms[idx] = newName;
+  S = await api('site', 'PUT', { rooms_count: rooms.length, rooms, room_renames: { [oldName]: newName } });
+  await loadAll();
+  toast(`Salle modifiée : ${newName}`);
+  renderAdmin();
+}
+async function addRoomInline() {
+  const rooms = [...getRooms()];
+  rooms.push('Salle ' + (rooms.length + 1));
+  S = await api('site', 'PUT', { rooms_count: rooms.length, rooms });
+  toast('Nouvelle salle ajoutée !');
+  renderAdmin();
+}
+async function deleteRoomAt(idx) {
+  const rooms = getRooms().filter((_, i) => i !== idx);
+  if (!rooms.length) return;
+  S = await api('site', 'PUT', { rooms_count: rooms.length, rooms });
+  toast('Salle supprimée');
+  renderAdmin();
+}
+async function updateColorEntry(mapKey, key, hex) {
+  const mp = { ...(S[mapKey] || {}), [key]: hex };
+  S = await api('site', 'PUT', { [mapKey]: mp });
+  toast(`Couleur mise à jour : ${key}`);
+  renderAdmin();
+}
+async function addColorEntry(e, mapKey) {
+  const o = fd(e);
+  const mp = { ...(S[mapKey] || {}), [o.name.trim()]: o.color };
+  S = await api('site', 'PUT', { [mapKey]: mp });
+  toast(`Couleur ajoutée : ${o.name}`);
+  renderAdmin();
+}
+async function deleteColorEntry(mapKey, key) {
+  const mp = { ...(S[mapKey] || {}) };
+  delete mp[key];
+  S = await api('site', 'PUT', { [mapKey]: mp });
+  toast('Couleur supprimée');
+  renderAdmin();
+}
+async function downloadFullBackup() {
+  const snap = await api('backup/export');
+  const blob = new Blob([JSON.stringify(snap, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `centre-excellence-backup-${today()}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast('Sauvegarde complète téléchargée !');
+}
+async function restoreFullBackup(e) {
+  const file = e.target.files[0]; if (!file) return;
+  try {
+    const snap = JSON.parse(await file.text());
+    await api('backup/restore', 'POST', snap);
+    localStorage.removeItem('ce_resolved_v1');
+    await loadAll();
+    toast('Sauvegarde restaurée avec succès !');
+    renderAdmin();
+  } catch { toast('Fichier de sauvegarde invalide', 'err'); }
+  e.target.value = '';
 }
 async function remindInvoice(id) {
   let res;
