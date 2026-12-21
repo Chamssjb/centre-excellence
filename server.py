@@ -742,6 +742,7 @@ def init():
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
     CREATE TABLE IF NOT EXISTS reset_codes(email TEXT PRIMARY KEY, code TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS verify_codes(target TEXT PRIMARY KEY, kind TEXT, code TEXT, exp REAL);
+    CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, thread TEXT, name TEXT, initiator TEXT, status TEXT, offer TEXT, answer TEXT, created REAL, updated REAL);
     CREATE TABLE IF NOT EXISTS presence(sid TEXT PRIMARY KEY, user_id TEXT, name TEXT, email TEXT, role TEXT, page TEXT, device TEXT, last_seen REAL);
     CREATE TABLE IF NOT EXISTS views(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, page TEXT, sid TEXT, target_id TEXT, created_at TEXT);
     ''')
@@ -1274,6 +1275,14 @@ class H(BaseHTTPRequestHandler):
             if u and u['role'] == 'admin' and not q.get('thread'):
                 return self.send(200, {'messages': all_c})
             msgs = [c for c in all_c if c.get('thread') == tid]
+            if u and u['role'] != 'admin' and tid == u['id']:
+                for c_msg in msgs:
+                    if c_msg.get('sender_role') == 'admin' and not c_msg.get('read_client'):
+                        c_msg['read_client'] = True
+                        c_msg['read_client_at'] = now_iso()
+                        put('chats', c_msg)
+                db.execute("UPDATE notifications SET read=1 WHERE user_id=? AND title='Nouveau message du centre' AND read=0", (u['id'],))
+                db.commit()
             return self.send(200, {'messages': msgs})
 
         if m == 'POST' and path == 'chat':
@@ -1297,7 +1306,7 @@ class H(BaseHTTPRequestHandler):
                     mark_admin_notif_read('#/admin/chat')
             msg_doc = {
                 'thread': thread, 'sender_name': sname, 'sender_role': 'admin' if is_adm else 'client',
-                'text': text, 'at': now_iso(), 'read_admin': is_adm
+                'text': text, 'at': now_iso(), 'read_admin': is_adm, 'read_client': False
             }
             if att:
                 msg_doc['attachment'] = att
@@ -1514,6 +1523,79 @@ class H(BaseHTTPRequestHandler):
         # ----- AUTHENTICATED -----
         if not u:
             return self.send(401, {'error': 'Connexion requise'})
+
+        # ----- VOICE CALLS (WebRTC signaling over polling) -----
+        if path.startswith('call/'):
+            now_t = time.time()
+            db.execute("UPDATE calls SET status='ended' WHERE status IN ('ringing','active') AND updated<?", (now_t - 45,))
+            db.commit()
+
+            def _call_view(row):
+                is_init = (u['role'] == 'admin') == (row['initiator'] == 'admin')
+                return {'id': row['id'], 'thread': row['thread'], 'name': row['name'], 'initiator': row['initiator'],
+                        'status': row['status'], 'offer': row['offer'], 'answer': row['answer'], 'is_initiator': is_init}
+
+            def _call_allowed(row):
+                return bool(row) and (u['role'] == 'admin' or row['thread'] == u['id'])
+
+            if m == 'POST' and path == 'call/start':
+                b = self.body()
+                offer = clean(b.get('offer'), 30000)
+                if not offer:
+                    return self.send(400, {'error': 'Offre audio manquante'})
+                if u['role'] == 'admin':
+                    thread = clean(b.get('thread'), 60)
+                    target = db.execute('SELECT name FROM users WHERE id=?', (thread,)).fetchone()
+                    if not thread or not target:
+                        return self.send(400, {'error': 'Destinataire introuvable'})
+                    initiator, name = 'admin', target['name']
+                else:
+                    thread, initiator, name = u['id'], 'client', u['name']
+                db.execute("UPDATE calls SET status='ended', updated=? WHERE thread=? AND status IN ('ringing','active')", (now_t, thread))
+                cid = uuid.uuid4().hex[:10]
+                db.execute('INSERT INTO calls VALUES(?,?,?,?,?,?,?,?,?)', (cid, thread, name, initiator, 'ringing', offer, '', now_t, now_t))
+                db.commit()
+                if initiator == 'client':
+                    notify('Appel vocal entrant', f'{name} vous appelle (Chat en direct).', '#/admin/chat', role='admin')
+                else:
+                    notify('Appel vocal du centre', "Le centre vous appelle. Ouvrez l'application pour répondre.", '#/account', user_id=thread)
+                return self.send(200, {'ok': 1, 'id': cid})
+
+            if m == 'GET' and path == 'call/poll':
+                cid = clean(q.get('id'), 20)
+                if cid:
+                    row = db.execute('SELECT * FROM calls WHERE id=?', (cid,)).fetchone()
+                    if not _call_allowed(row):
+                        return self.send(404, {'error': 'Appel introuvable'})
+                    if row['status'] in ('ringing', 'active'):
+                        db.execute('UPDATE calls SET updated=? WHERE id=?', (now_t, cid))
+                        db.commit()
+                    return self.send(200, {'call': _call_view(row)})
+                if u['role'] == 'admin':
+                    rows = db.execute("SELECT * FROM calls WHERE status='ringing' AND initiator='client' ORDER BY created DESC LIMIT 3").fetchall()
+                else:
+                    rows = db.execute("SELECT * FROM calls WHERE status='ringing' AND initiator='admin' AND thread=? ORDER BY created DESC LIMIT 1", (u['id'],)).fetchall()
+                return self.send(200, {'incoming': [_call_view(r) for r in rows]})
+
+            if m == 'POST' and path == 'call/answer':
+                b = self.body()
+                row = db.execute('SELECT * FROM calls WHERE id=?', (clean(b.get('id'), 20),)).fetchone()
+                if not _call_allowed(row) or row['status'] != 'ringing':
+                    return self.send(400, {'error': 'Appel terminé ou indisponible'})
+                if (u['role'] == 'admin') == (row['initiator'] == 'admin'):
+                    return self.send(400, {'error': 'Vous ne pouvez pas répondre à votre propre appel'})
+                db.execute("UPDATE calls SET answer=?, status='active', updated=? WHERE id=?", (clean(b.get('answer'), 30000), now_t, row['id']))
+                db.commit()
+                return self.send(200, {'ok': 1})
+
+            if m == 'POST' and path == 'call/end':
+                b = self.body()
+                row = db.execute('SELECT * FROM calls WHERE id=?', (clean(b.get('id'), 20),)).fetchone()
+                if not _call_allowed(row):
+                    return self.send(404, {'error': 'Appel introuvable'})
+                db.execute("UPDATE calls SET status='ended', updated=? WHERE id=?", (now_t, row['id']))
+                db.commit()
+                return self.send(200, {'ok': 1})
 
         if m == 'POST' and path == 'sync-resolved':
             b = self.body()

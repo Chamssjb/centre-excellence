@@ -997,6 +997,7 @@ async function openChat() {
   if (U && U.role === 'admin') { location.hash = '#/admin/chat'; return; }
   PENDING_ATT.chat = null;
   openFloatWindow("Chat en direct — Centre l'Excellence", `
+    ${U ? `<button class="btn sm ok" style="margin-bottom:10px;width:100%" onclick="startVoiceCall()">${IC.call} Appel vocal avec le centre</button>` : ''}
     <div class="chat-box">
       <div class="chat-msgs" id="chat-msgs"><p style="color:var(--muted);text-align:center">Chargement…</p></div>
       <div id="chat-att-prev"></div>
@@ -1025,7 +1026,7 @@ async function refreshChatWidget() {
         ${m.sender_role === 'admin' ? '<b>Centre l\'Excellence</b><br>' : ''}
         ${m.text ? `<div>${esc(m.text)}</div>` : ''}
         ${renderAttachmentHtml(m.attachment)}
-        <small>${esc(m.at || '')}</small>
+        <small>${esc(m.at || '')} ${m.sender_role === 'client' && U ? receiptHtml(m.read_admin) : ''}</small>
       </div>`).join('');
     box.scrollTop = box.scrollHeight;
   } catch {}
@@ -3110,10 +3111,10 @@ const AV = {
         <div class="chat-box" style="height:460px">
           ${active ? `
             <div style="padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center">
-              <div><b>${esc(active.name)}</b> <small style="color:var(--muted)">(${active.msgs.length} messages)</small></div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b>${esc(active.name)}</b> <small style="color:var(--muted)">(${active.msgs.length} messages)</small>${(A.chat_contacts || []).some(c => c.id === active.id) ? `<button class="btn sm ok" onclick="startVoiceCall(${jse(active.id)},${jse(active.name)})">${IC.call} Appel vocal</button>` : ''}</div>
               ${active.unread ? `<button class="btn sm ghost" onclick="markChatThreadRead(${jse(active.id)})">Marquer lu</button>` : '<span class="chip ok">Lu</span>'}
             </div>
-            <div class="chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.sender_role === 'admin' ? 'me' : 'them'}">${m.text ? `<div>${esc(m.text)}</div>` : ''}${renderAttachmentHtml(m.attachment)}<small>${esc(m.sender_name)} · ${esc(m.at || '')}</small></div>`).join('')}</div>
+            <div class="chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.sender_role === 'admin' ? 'me' : 'them'}">${m.text ? `<div>${esc(m.text)}</div>` : ''}${renderAttachmentHtml(m.attachment)}<small>${esc(m.sender_name)} · ${esc(m.at || '')} ${m.sender_role === 'admin' ? receiptHtml(m.read_client) : ''}</small></div>`).join('')}</div>
             <div id="adm-chat-att-prev"></div>
             <form class="chat-form" onsubmit="sendAdminChat(event,${jse(active.id)})">
               <label class="icon-btn att-trigger" title="Joindre une image ou PDF">
@@ -4248,3 +4249,174 @@ function runAdminSearch(q) {
 }
 
 boot();
+
+// ==================== VOICE CALL (WebRTC, signaling by polling) ====================
+const RTC_CFG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] };
+let CALL = null;
+const CALL_DISMISSED = new Set();
+
+function receiptHtml(seen) {
+  return `<span class="rcpt ${seen ? 'seen' : ''}">${seen ? '✓✓ Vu' : '✓ Envoyé'}</span>`;
+}
+function callOverlay(html) {
+  let el = document.getElementById('call-overlay');
+  if (!el) { el = document.createElement('div'); el.id = 'call-overlay'; document.body.appendChild(el); }
+  el.innerHTML = html ? `<div class="call-card">${html}</div>` : '';
+}
+function callTimerText() {
+  if (!CALL || !CALL.startedAt) return '';
+  const s = Math.floor((Date.now() - CALL.startedAt) / 1000);
+  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
+function renderCallUi(status) {
+  if (!CALL) { callOverlay(''); return; }
+  const muteBtn = CALL.connected ? `<button class="btn sm soft" onclick="toggleMuteCall()">${CALL.muted ? 'Micro coupé' : 'Couper le micro'}</button>` : '';
+  callOverlay(`
+    <div class="call-ic">${IC.call}</div>
+    <div class="call-name">${esc(CALL.name || 'Centre')}</div>
+    <div class="call-status" id="call-status">${esc(status)}</div>
+    <div style="display:flex;gap:8px;justify-content:center;margin-top:12px">${muteBtn}<button class="btn sm bad" onclick="hangupCall()">Raccrocher</button></div>`);
+}
+function waitIceComplete(pc, ms = 3000) {
+  return new Promise(res => {
+    if (pc.iceGatheringState === 'complete') return res();
+    const done = () => { pc.removeEventListener('icegatheringstatechange', chk); res(); };
+    const chk = () => { if (pc.iceGatheringState === 'complete') done(); };
+    pc.addEventListener('icegatheringstatechange', chk);
+    setTimeout(done, ms);
+  });
+}
+async function newCallPeer() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const pc = new RTCPeerConnection(RTC_CFG);
+  stream.getTracks().forEach(t => pc.addTrack(t, stream));
+  let audio = document.getElementById('call-audio');
+  if (!audio) { audio = document.createElement('audio'); audio.id = 'call-audio'; audio.autoplay = true; document.body.appendChild(audio); }
+  pc.ontrack = ev => { audio.srcObject = ev.streams[0]; audio.play().catch(() => {}); };
+  pc.onconnectionstatechange = () => {
+    if (!CALL) return;
+    if (pc.connectionState === 'connected') { CALL.connected = true; CALL.startedAt = CALL.startedAt || Date.now(); renderCallUi('En communication'); }
+    if (['failed', 'closed'].includes(pc.connectionState)) endCallLocal('Connexion perdue');
+  };
+  return { pc, stream };
+}
+function cleanupCall() {
+  if (!CALL) return;
+  clearInterval(CALL.poll); clearInterval(CALL.tick);
+  try { CALL.stream && CALL.stream.getTracks().forEach(t => t.stop()); } catch {}
+  try { CALL.pc && CALL.pc.close(); } catch {}
+  const a = document.getElementById('call-audio'); if (a) a.srcObject = null;
+  CALL = null;
+}
+function endCallLocal(msg) {
+  const name = CALL?.name;
+  cleanupCall();
+  callOverlay(`<div class="call-ic">${IC.call}</div><div class="call-name">${esc(name || '')}</div><div class="call-status">${esc(msg || 'Appel terminé')}</div>`);
+  setTimeout(() => callOverlay(''), 2200);
+}
+async function hangupCall() {
+  if (!CALL) return;
+  const id = CALL.id;
+  if (id) { try { await fetch('/api/call/end', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }); } catch {} }
+  endCallLocal('Appel terminé');
+}
+function toggleMuteCall() {
+  if (!CALL || !CALL.stream) return;
+  CALL.muted = !CALL.muted;
+  CALL.stream.getAudioTracks().forEach(t => { t.enabled = !CALL.muted; });
+  renderCallUi('En communication');
+}
+function startCallTimers() {
+  CALL.tick = setInterval(() => {
+    const el = document.getElementById('call-status');
+    if (el && CALL && CALL.connected) el.textContent = 'En communication · ' + callTimerText();
+  }, 1000);
+}
+async function startVoiceCall(threadId = '', name = '') {
+  if (!U) { toast('Connectez-vous pour passer un appel vocal', 'err'); return; }
+  if (CALL) { toast('Un appel est déjà en cours', 'err'); return; }
+  if (!navigator.mediaDevices || !window.RTCPeerConnection) { toast("Appel vocal non supporté par ce navigateur", 'err'); return; }
+  try {
+    closeModal();
+    const { pc, stream } = await newCallPeer();
+    CALL = { pc, stream, name: name || (U.role === 'admin' ? 'Client' : "Centre l'Excellence"), role: 'caller', startedAt: 0, connected: false, muted: false };
+    renderCallUi('Appel en cours…');
+    await pc.setLocalDescription(await pc.createOffer());
+    await waitIceComplete(pc);
+    const res = await api('call/start', 'POST', { offer: JSON.stringify(pc.localDescription), thread: threadId });
+    CALL.id = res.id;
+    startCallTimers();
+    const t0 = Date.now();
+    CALL.poll = setInterval(async () => {
+      if (!CALL) return;
+      if (!CALL.connected && Date.now() - t0 > 45000) { await hangupCall(); toast("Pas de réponse", 'err'); return; }
+      try {
+        const r = await fetch('/api/call/poll?id=' + CALL.id).then(x => x.json());
+        const c = r.call;
+        if (!c || c.status === 'ended') { if (CALL) endCallLocal(CALL.connected ? 'Appel terminé' : 'Appel refusé / sans réponse'); return; }
+        if (c.answer && CALL.pc.signalingState === 'have-local-offer') {
+          await CALL.pc.setRemoteDescription(JSON.parse(c.answer));
+          renderCallUi('Connexion…');
+        }
+      } catch {}
+    }, 1500);
+  } catch (e) {
+    cleanupCall(); callOverlay('');
+    toast("Impossible d'accéder au micro (autorisez-le dans le navigateur)", 'err');
+  }
+}
+async function acceptIncomingCall(id, name, offerStr) {
+  if (CALL) return;
+  try {
+    const { pc, stream } = await newCallPeer();
+    CALL = { id, pc, stream, name, role: 'callee', startedAt: 0, connected: false, muted: false };
+    renderCallUi('Connexion…');
+    await pc.setRemoteDescription(JSON.parse(offerStr));
+    await pc.setLocalDescription(await pc.createAnswer());
+    await waitIceComplete(pc);
+    await api('call/answer', 'POST', { id, answer: JSON.stringify(pc.localDescription) });
+    startCallTimers();
+    CALL.poll = setInterval(async () => {
+      if (!CALL) return;
+      try {
+        const r = await fetch('/api/call/poll?id=' + CALL.id).then(x => x.json());
+        if (!r.call || r.call.status === 'ended') endCallLocal('Appel terminé');
+      } catch {}
+    }, 2000);
+  } catch (e) {
+    cleanupCall(); callOverlay('');
+    toast("Impossible de répondre à l'appel (micro requis)", 'err');
+  }
+}
+async function declineIncomingCall(id) {
+  CALL_DISMISSED.add(id);
+  callOverlay('');
+  try { await fetch('/api/call/end', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }); } catch {}
+}
+async function pollIncomingCall() {
+  if (!U || CALL || document.hidden) return;
+  try {
+    const r = await fetch('/api/call/poll').then(x => x.ok ? x.json() : null);
+    window.__incomingOffers = window.__incomingOffers || {};
+    (r?.incoming || []).forEach(c => { window.__incomingOffers[c.id] = c.offer; });
+    const inc = (r?.incoming || []).find(c => !CALL_DISMISSED.has(c.id));
+    if (!inc) { if (!CALL && document.querySelector('#call-overlay .call-incoming')) callOverlay(''); return; }
+    callOverlay(`
+      <div class="call-incoming"></div>
+      <div class="call-ic ring">${IC.call}</div>
+      <div class="call-name">${esc(inc.name || 'Appel entrant')}</div>
+      <div class="call-status">Appel vocal entrant…</div>
+      <div style="display:flex;gap:8px;justify-content:center;margin-top:12px">
+        <button class="btn sm ok" onclick="acceptIncomingCall(${jse(inc.id)},${jse(inc.name || '')},window.__incomingOffers[${jse(inc.id)}])">Répondre</button>
+        <button class="btn sm bad" onclick="declineIncomingCall(${jse(inc.id)})">Refuser</button>
+      </div>`);
+  } catch {}
+}
+setInterval(pollIncomingCall, 4000);
+
+// Admin chat tab: live refresh (without wiping what is being typed)
+setInterval(async () => {
+  if (!U || U.role !== 'admin' || atab !== 'chat' || document.hidden) return;
+  if (document.activeElement && document.activeElement.closest && document.activeElement.closest('#am')) return;
+  try { await loadAll(); await renderAdmin(); } catch {}
+}, 6000);
