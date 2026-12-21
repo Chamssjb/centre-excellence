@@ -263,11 +263,76 @@ def clean(s, n=600):
     return str(s or '').strip()[:n]
 
 
-def notify(title, body, link='', role=None, user_id=None):
-    nid = uuid.uuid4().hex[:10]
-    db.execute('INSERT INTO notifications VALUES(?,?,?,?,?,?,0,?)',
+def notify(title, body, link='', role=None, user_id=None, nid=None):
+    nid = nid or uuid.uuid4().hex[:10]
+    db.execute('INSERT OR IGNORE INTO notifications VALUES(?,?,?,?,?,?,0,?)',
                (nid, user_id, role, title, body, link, now_iso()))
     db.commit()
+
+
+def sanitize_attachment(att):
+    if not isinstance(att, dict):
+        return None
+    data = str(att.get('data') or '')
+    if not data or len(data) > 4_800_000:
+        return None
+    if not re.match(r'^data:(image/(png|jpeg|jpg|webp|gif)|application/pdf);base64,[A-Za-z0-9+/=\s]+$', data):
+        return None
+    return {
+        'name': clean(att.get('name'), 120) or 'piece-jointe',
+        'type': clean(att.get('type'), 60) or ('application/pdf' if data.startswith('data:application/pdf') else 'image/jpeg'),
+        'data': data
+    }
+
+
+def mark_admin_notif_read(link):
+    db.execute("UPDATE notifications SET read=1 WHERE role='admin' AND link=? AND read=0", (link,))
+    db.commit()
+
+
+def get_live_analytics(include_users=False):
+    now_ts = time.time()
+    cutoff = now_ts - 90
+    db.execute('DELETE FROM presence WHERE last_seen < ?', (now_ts - 600,))
+    online_rows = db.execute(
+        'SELECT sid, user_id, name, email, role, page, device, last_seen FROM presence WHERE last_seen >= ? ORDER BY last_seen DESC',
+        (cutoff,)
+    ).fetchall()
+    tday = today()
+    total_views = db.execute('SELECT COUNT(*) AS c FROM views').fetchone()['c']
+    today_views = db.execute('SELECT COUNT(*) AS c FROM views WHERE day=?', (tday,)).fetchone()['c']
+    unique_today = db.execute('SELECT COUNT(DISTINCT sid) AS c FROM views WHERE day=?', (tday,)).fetchone()['c']
+    pviews = {
+        r['target_id']: r['c']
+        for r in db.execute("SELECT target_id, COUNT(*) AS c FROM views WHERE page='product' AND target_id != '' GROUP BY target_id").fetchall()
+    }
+    res = {
+        'online_count': len(online_rows),
+        'views_total': total_views,
+        'views_today': today_views,
+        'unique_today': unique_today,
+        'product_views': pviews,
+    }
+    if include_users:
+        res['online_users'] = [{
+            'sid': r['sid'],
+            'user_id': r['user_id'],
+            'name': r['name'] or 'Visiteur',
+            'email': r['email'] or '',
+            'role': r['role'] or 'visiteur',
+            'page': r['page'] or 'Accueil',
+            'device': r['device'] or 'PC',
+            'seconds_ago': max(0, int(now_ts - r['last_seen'])),
+        } for r in online_rows]
+        page_rows = db.execute("SELECT page, COUNT(*) AS c FROM views WHERE page != 'product' GROUP BY page ORDER BY c DESC LIMIT 12").fetchall()
+        res['by_page'] = [{'page': r['page'], 'count': r['c']} for r in page_rows]
+        by_day = []
+        for i in range(6, -1, -1):
+            d_str = day_offset(i)
+            row = db.execute('SELECT COUNT(*) AS c, COUNT(DISTINCT sid) AS u FROM views WHERE day=?', (d_str,)).fetchone()
+            by_day.append({'day': d_str, 'count': row['c'], 'unique': row['u']})
+        res['by_day'] = by_day
+    return res
 
 
 def next_no():
@@ -316,7 +381,7 @@ def seed_demo_data():
             tuid = add_user(email, nom, 'prof', t['id'], 'prof123')
             notify("Bienvenue dans votre Espace Professeur",
                    "Retrouvez ici vos séances, le suivi des présences et votre relevé mensuel.",
-                   '#/prof', user_id=tuid)
+                   '#/prof', user_id=tuid, nid=f'notif-demo-prof-{tid}')
 
     # Demo students (deterministic IDs, link Youssef & Mehdi to parent@excellence.tn)
     s_defs = [
@@ -436,12 +501,12 @@ def seed_demo_data():
         'message': "Bonjour, je souhaite savoir si le Pack Révision Bac est disponible dès aujourd'hui à la bibliothèque du centre."
     })
 
-    # Demo notifications
-    notify("2 nouveaux messages clients", "Mme Leila Haddad et Ahmed Chaabane attendent une réponse.", '#/admin/msg', role='admin')
-    notify("2 nouvelles inscriptions en attente", "Rania Sassi (3ème) et Oussama Ayari (Bac) attendent validation.", '#/admin/reg', role='admin')
-    notify("Nouvelle commande bibliothèque", "Mehdi Gharbi — 2 articles (30.500 DT) à encaisser au centre.", '#/admin/lib', role='admin')
-    notify("Factures impayées ce mois", "2 mensualités restent à encaisser (250.000 DT).", '#/admin/fin', role='admin')
-    notify("Commande validée & payée", "Votre Pack Révision Bac a été facturé. Merci de votre confiance !", '#/account', user_id=client_uid)
+    # Demo notifications (deterministic IDs so they never duplicate or resurrect)
+    notify("2 nouveaux messages clients", "Mme Leila Haddad et Ahmed Chaabane attendent une réponse.", '#/admin/msg', role='admin', nid='notif-demo-msg')
+    notify("2 nouvelles inscriptions en attente", "Rania Sassi (3ème) et Oussama Ayari (Bac) attendent validation.", '#/admin/reg', role='admin', nid='notif-demo-reg')
+    notify("Nouvelle commande bibliothèque", "Mehdi Gharbi — 2 articles (30.500 DT) à encaisser au centre.", '#/admin/lib', role='admin', nid='notif-demo-ord')
+    notify("Factures impayées ce mois", "2 mensualités restent à encaisser (250.000 DT).", '#/admin/fin', role='admin', nid='notif-demo-fin')
+    notify("Commande validée & payée", "Votre Pack Révision Bac a été facturé. Merci de votre confiance !", '#/account', user_id=client_uid, nid='notif-demo-client')
 
 
 def init():
@@ -452,6 +517,8 @@ def init():
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
     CREATE TABLE IF NOT EXISTS reset_codes(email TEXT PRIMARY KEY, code TEXT, exp REAL);
+    CREATE TABLE IF NOT EXISTS presence(sid TEXT PRIMARY KEY, user_id TEXT, name TEXT, email TEXT, role TEXT, page TEXT, device TEXT, last_seen REAL);
+    CREATE TABLE IF NOT EXISTS views(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, page TEXT, sid TEXT, target_id TEXT, created_at TEXT);
     ''')
     if not db.execute("SELECT 1 FROM users WHERE role='admin'").fetchone():
         add_user('admin@excellence.tn', 'Administrateur', 'admin', None, 'admin123')
@@ -789,8 +856,34 @@ class H(BaseHTTPRequestHandler):
                 'testimonials': DEFAULT_TESTIMONIALS,
                 'faq': DEFAULT_FAQ,
                 'stats': {'products': len(prods), 'teachers': len(lst('teachers')), 'students': len(lst('students'))},
+                'live': get_live_analytics(include_users=False),
                 'user': self.pub(u) if u else None
             })
+
+        if m == 'POST' and path == 'ping':
+            b = self.body()
+            sid = clean(b.get('sid'), 60) or (u['id'] if u else 'anon-' + uuid.uuid4().hex[:8])
+            page = clean(b.get('page'), 80) or 'Accueil'
+            device = clean(b.get('device'), 20) or 'PC'
+            uname = u['name'] if u else (clean(b.get('name'), 60) or 'Visiteur')
+            uemail = u['email'] if u else ''
+            urole = u['role'] if u else 'visiteur'
+            uid = u['id'] if u else None
+            db.execute(
+                'INSERT OR REPLACE INTO presence(sid, user_id, name, email, role, page, device, last_seen) VALUES(?,?,?,?,?,?,?,?)',
+                (sid, uid, uname, uemail, urole, page, device, time.time())
+            )
+            if b.get('is_view'):
+                target_id = clean(b.get('target_id'), 60)
+                db.execute(
+                    'INSERT INTO views(day, page, sid, target_id, created_at) VALUES(?,?,?,?,?)',
+                    (today(), page, sid, target_id, now_iso())
+                )
+            db.commit()
+            return self.send(200, {'ok': 1, **get_live_analytics(include_users=bool(u and u['role'] == 'admin'))})
+
+        if m == 'GET' and path == 'stats/live':
+            return self.send(200, get_live_analytics(include_users=bool(u and u['role'] == 'admin')))
 
         if m == 'GET' and path == 'me':
             return self.send(200, {'user': self.pub(u) if u else None})
@@ -883,8 +976,9 @@ class H(BaseHTTPRequestHandler):
         if m == 'POST' and path == 'chat':
             b = self.body()
             text = clean(b.get('text'), 800)
-            if not text:
-                return self.send(400, {'error': 'Message vide'})
+            att = sanitize_attachment(b.get('attachment'))
+            if not text and not att:
+                return self.send(400, {'error': 'Message ou pièce jointe requis'})
             is_adm = bool(u and u['role'] == 'admin')
             thread = clean(b.get('thread'), 60) if is_adm else (u['id'] if u else clean(b.get('guest'), 40) or 'guest')
             if is_adm and not thread:
@@ -896,14 +990,20 @@ class H(BaseHTTPRequestHandler):
                     if c_msg.get('thread') == thread and not c_msg.get('read_admin'):
                         c_msg['read_admin'] = True
                         put('chats', c_msg)
-            msg = put('chats', {
+                if not any(c.get('sender_role') == 'client' and not c.get('read_admin') for c in lst('chats')):
+                    mark_admin_notif_read('#/admin/chat')
+            msg_doc = {
                 'thread': thread, 'sender_name': sname, 'sender_role': 'admin' if is_adm else 'client',
                 'text': text, 'at': now_iso(), 'read_admin': is_adm
-            })
+            }
+            if att:
+                msg_doc['attachment'] = att
+            msg = put('chats', msg_doc)
+            preview = text[:80] if text else f"📎 {att['name']}"
             if is_adm:
-                notify("Nouveau message du centre", text[:100], '#/account', user_id=thread)
+                notify("Nouveau message du centre", preview, '#/account', user_id=thread)
             else:
-                notify("Message Chat en direct", f"{sname} : {text[:80]}", '#/admin/chat', role='admin')
+                notify("Message Chat en direct", f"{sname} : {preview}", '#/admin/chat', role='admin')
             return self.send(200, {'ok': 1, 'message': msg})
 
         if m == 'POST' and path == 'chat/read':
@@ -914,6 +1014,8 @@ class H(BaseHTTPRequestHandler):
                 if c_msg.get('thread') == thread and not c_msg.get('read_admin'):
                     c_msg['read_admin'] = True
                     put('chats', c_msg)
+            if not any(c.get('sender_role') == 'client' and not c.get('read_admin') for c in lst('chats')):
+                mark_admin_notif_read('#/admin/chat')
             return self.send(200, {'ok': 1})
 
         if m == 'GET' and path == 'student/portal':
@@ -950,27 +1052,35 @@ class H(BaseHTTPRequestHandler):
             nom = clean(b.get('nom'), 80)
             tel = clean(b.get('tel'), 30)
             msg = clean(b.get('message'), 1000)
-            if not nom or not tel or not msg:
+            att = sanitize_attachment(b.get('attachment'))
+            if not nom or not tel or (not msg and not att):
                 return self.send(400, {'error': 'Nom, téléphone et message requis'})
-            rec = put('messages', {
+            doc_msg = {
                 'date': today(), 'status': 'nouveau', 'user': u['id'] if u else None,
                 'nom': nom, 'tel': tel, 'email': clean(b.get('email'), 120),
                 'sujet': clean(b.get('sujet'), 120) or 'Demande d’information', 'message': msg
-            })
-            notify("Nouveau message client", f"{nom} ({tel}) — {rec['sujet']}", '#/admin/msg', role='admin')
+            }
+            if att:
+                doc_msg['attachment'] = att
+            rec = put('messages', doc_msg)
+            notify("Nouveau message client", f"{nom} ({tel}) — {rec['sujet']}" + (" 📎" if att else ""), '#/admin/msg', role='admin')
             return self.send(200, {'ok': 1})
 
         if m == 'POST' and path == 'inscription':
             b = self.body()
             nom = clean(b.get('nom'), 80)
             tel = clean(b.get('tel'), 30)
+            att = sanitize_attachment(b.get('attachment'))
             if not nom or not tel:
                 return self.send(400, {'error': 'Nom et téléphone requis'})
             is_admin = bool(u and u['role'] == 'admin')
-            rec = put('registrations', {
+            reg_doc = {
                 'date': today(), 'status': 'acceptée' if is_admin else 'attente', 'user': u['id'] if u else None,
                 **{k: clean(b.get(k)) for k in ['nom', 'prenom', 'naissance', 'niveau', 'matieres', 'parent', 'tel', 'email', 'notes']}
-            })
+            }
+            if att:
+                reg_doc['attachment'] = att
+            rec = put('registrations', reg_doc)
             full = (rec.get('prenom', '') + ' ' + rec['nom']).strip()
             if is_admin:
                 puid = None
@@ -1018,6 +1128,36 @@ class H(BaseHTTPRequestHandler):
         # ----- AUTHENTICATED -----
         if not u:
             return self.send(401, {'error': 'Connexion requise'})
+
+        if m == 'POST' and path == 'sync-resolved':
+            b = self.body()
+            read_n = b.get('read_notifs') or []
+            del_n = b.get('deleted_notifs') or []
+            for nid in read_n[:200]:
+                db.execute('UPDATE notifications SET read=1 WHERE id=? AND (user_id=? OR role=?)', (clean(nid, 60), u['id'], u['role']))
+            for nid in del_n[:200]:
+                db.execute('DELETE FROM notifications WHERE id=? AND (user_id=? OR role=?)', (clean(nid, 60), u['id'], u['role']))
+            if u['role'] == 'admin':
+                res_docs = b.get('resolved_docs') or {}
+                for kind in ('registrations', 'messages', 'orders', 'session_requests'):
+                    mp = res_docs.get(kind) or {}
+                    for did, st in mp.items():
+                        cur = get(kind, did)
+                        if cur and cur.get('status') in ('attente', 'nouveau') and st in ('acceptée', 'refusée', 'traité', 'payée', 'annulée'):
+                            cur['status'] = st
+                            put(kind, cur)
+                del_docs = b.get('deleted_docs') or {}
+                for kind, ids in del_docs.items():
+                    if kind in KINDS:
+                        for did in (ids or [])[:100]:
+                            rm(kind, did)
+                for th in (b.get('read_chats') or [])[:100]:
+                    for c_msg in lst('chats'):
+                        if c_msg.get('thread') == th and not c_msg.get('read_admin'):
+                            c_msg['read_admin'] = True
+                            put('chats', c_msg)
+            db.commit()
+            return self.send(200, {'ok': 1})
 
         if m == 'GET' and path == 'notifications':
             rows = db.execute(
@@ -1230,6 +1370,7 @@ class H(BaseHTTPRequestHandler):
             ).fetchall()
             nitems = [dict(r) for r in rows]
             out['notifications'] = {'items': nitems, 'unread': sum(1 for x in nitems if not x['read'])}
+            out['analytics'] = get_live_analytics(include_users=True)
             return self.send(200, out)
 
         # Bulk CSV/Sheet Import (Students & Finance/Invoices)
@@ -1467,6 +1608,8 @@ class H(BaseHTTPRequestHandler):
                 if msg:
                     msg['status'] = 'traité'
                     put('messages', msg)
+                if not any(x.get('status') == 'nouveau' for x in lst('messages')):
+                    mark_admin_notif_read('#/admin/msg')
                 return self.send(200, {'ok': 1})
             if a == 'accept_reg':
                 r = get('registrations', b.get('id'))
@@ -1477,6 +1620,8 @@ class H(BaseHTTPRequestHandler):
                     put('students', {'nom': full, 'niveau': r.get('niveau', ''), 'tel': r['tel'], 'fee': 0, 'matieres': r.get('matieres', '')})
                     if r.get('user'):
                         notify("Inscription acceptée", f"L'inscription de {full} a été validée par le centre.", '#/account', user_id=r['user'])
+                if not any(x.get('status') == 'attente' for x in lst('registrations')):
+                    mark_admin_notif_read('#/admin/reg')
                 return self.send(200, {'ok': 1})
             if a == 'reject_reg':
                 r = get('registrations', b.get('id'))
@@ -1485,6 +1630,8 @@ class H(BaseHTTPRequestHandler):
                     put('registrations', r)
                     if r.get('user'):
                         notify("Inscription mise à jour", "Votre demande d'inscription a été refusée. Contactez le centre pour plus d'infos.", '#/account', user_id=r['user'])
+                if not any(x.get('status') == 'attente' for x in lst('registrations')):
+                    mark_admin_notif_read('#/admin/reg')
                 return self.send(200, {'ok': 1})
             if a == 'pay_order':
                 o = get('orders', b.get('id'))
@@ -1512,6 +1659,8 @@ class H(BaseHTTPRequestHandler):
                 put('orders', o)
                 if o.get('user'):
                     notify("Commande validée & payée", f"Facture {inv['no']} émise pour votre commande bibliothèque.", '#/account', user_id=o['user'])
+                if not any(x.get('status') == 'attente' for x in lst('orders')):
+                    mark_admin_notif_read('#/admin/lib')
                 return self.send(200, {'ok': 1})
             if a == 'cancel_order':
                 o = get('orders', b.get('id'))
@@ -1520,6 +1669,8 @@ class H(BaseHTTPRequestHandler):
                     put('orders', o)
                     if o.get('user'):
                         notify("Commande annulée", "Votre commande bibliothèque a été annulée.", '#/account', user_id=o['user'])
+                if not any(x.get('status') == 'attente' for x in lst('orders')):
+                    mark_admin_notif_read('#/admin/lib')
                 return self.send(200, {'ok': 1})
             if a == 'invoice':
                 make_invoice(clean(b.get('client'), 80), clean(b.get('label')), num(b.get('amount')), False,
