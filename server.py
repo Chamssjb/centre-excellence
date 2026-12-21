@@ -88,14 +88,16 @@ DEFAULT_PRODUCTS = [
 ]
 
 DEFAULT_PROGRAMS = [
-    {'id': 'prog-maths', 'title': 'Mathématiques & Logique', 'level': 'Collège & Lycée', 'matiere': 'Mathématiques',
-     'desc': 'Maîtrise des bases, résolution de problèmes complexes et préparation intensive aux devoirs de contrôle et de synthèse.', 'schedule': '2 séances / semaine (3h)'},
-    {'id': 'prog-phys', 'title': 'Physique & Chimie', 'level': '1ère à Bac', 'matiere': 'Physique-Chimie',
-     'desc': 'Compréhension concrète des lois physiques, méthodologie de rédaction et entraînement sur sujets d’examens nationaux.', 'schedule': '2 séances / semaine (3h)'},
-    {'id': 'prog-bac', 'title': 'Préparation Intensive Bac', 'level': 'Baccalauréat', 'matiere': 'Pack Bac (Maths, Physique, Sciences)',
-     'desc': 'Suivi personnalisé, examens blancs mensuels corrigés et coaching méthodologique jusqu’au jour de l’épreuve.', 'schedule': '6h / semaine + Bac Blanc'},
-    {'id': 'prog-lang', 'title': 'Langues & Communication', 'level': 'Tous niveaux', 'matiere': 'Français & Anglais',
-     'desc': 'Expression écrite, grammaire avancée, compréhension de texte et prise de parole en petits groupes dynamiques.', 'schedule': '1 séance / semaine (2h)'},
+    {'id': 'prog-ecole', 'title': 'École Primaire (1ère à 6ème)', 'level': 'École', 'matiere': 'Éveil / Soutien Primaire, Mathématiques, Arabe, Français',
+     'desc': 'Bases solides en lecture, calcul, rédaction et méthodologie pour réussir brillamment tout le cycle primaire.', 'schedule': '2 séances / semaine (3h)'},
+    {'id': 'prog-college', 'title': 'Collège (7ème, 8ème & 9ème)', 'level': 'Collège', 'matiere': 'Mathématiques, Physique-Chimie, Sciences (SVT)',
+     'desc': 'Consolidation des acquis, exercices types et préparation intensive au concours de la 9ème année.', 'schedule': '2 séances / semaine (3h)'},
+    {'id': 'prog-lycee', 'title': 'Lycée (1ère, 2ème & 3ème)', 'level': 'Lycée', 'matiere': 'Mathématiques, Physique-Chimie, Informatique',
+     'desc': 'Maîtrise des programmes scientifiques et littéraires et entraînement aux devoirs de contrôle et de synthèse.', 'schedule': '2 séances / semaine (3h)'},
+    {'id': 'prog-bac', 'title': 'Préparation Intensive Bac', 'level': 'Baccalauréat', 'matiere': 'Mathématiques, Physique-Chimie, Sciences (SVT)',
+     'desc': 'Suivi personnalisé, examens blancs mensuels corrigés et coaching méthodologique jusqu’au jour du Bac.', 'schedule': '6h / semaine + Bac Blanc'},
+    {'id': 'prog-lang', 'title': 'Langues & Communication', 'level': 'Langues', 'matiere': 'Français, Anglais, Allemand, Espagnol, Italien, Arabe',
+     'desc': 'Expression écrite et orale, grammaire avancée et ateliers de conversation en petits groupes pour tous les âges.', 'schedule': '1 à 2 séances / semaine'},
 ]
 
 DEFAULT_TIPS = [
@@ -1160,12 +1162,16 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': 1})
 
         if m == 'POST' and path == 'inscription':
+            if not u:
+                return self.send(401, {'error': "Veuillez d'abord créer un compte ou vous connecter pour inscrire un élève."})
             b = self.body()
             nom = clean(b.get('nom'), 80)
             tel = clean(b.get('tel'), 30)
+            niveau = clean(b.get('niveau'), 60)
+            matieres = clean(b.get('matieres'), 260)
             att = sanitize_attachment(b.get('attachment'))
-            if not nom or not tel:
-                return self.send(400, {'error': 'Nom et téléphone requis'})
+            if not nom or not tel or not niveau or not matieres:
+                return self.send(400, {'error': 'Nom, téléphone, niveau et au moins une matière sont obligatoires'})
             is_admin = bool(u and u['role'] == 'admin')
             reg_doc = {
                 'date': today(), 'status': 'acceptée' if is_admin else 'attente', 'user': u['id'] if u else None,
@@ -1362,14 +1368,16 @@ class H(BaseHTTPRequestHandler):
             b = self.body()
             nom = clean(b.get('nom'), 80)
             prenom = clean(b.get('prenom'), 80)
+            niveau = clean(b.get('niveau'), 60)
+            matieres = clean(b.get('matieres'), 260)
             tel = clean(b.get('tel'), 30) or site().get('phone', '')
-            if not nom:
-                return self.send(400, {'error': "Nom de l'enfant requis"})
+            if not nom or not niveau or not matieres:
+                return self.send(400, {'error': "Nom, niveau et au moins une matière sont obligatoires"})
             rec = put('registrations', {
                 'date': today(), 'status': 'attente', 'user': u['id'],
                 'nom': nom, 'prenom': prenom, 'naissance': clean(b.get('naissance'), 20),
-                'niveau': clean(b.get('niveau'), 40) or '7ème',
-                'matieres': clean(b.get('matieres'), 200),
+                'niveau': niveau,
+                'matieres': matieres,
                 'parent': u['name'], 'tel': tel, 'email': u['email'],
                 'notes': clean(b.get('notes'), 300) or 'Ajouté depuis le compte parent'
             })
@@ -1464,6 +1472,8 @@ class H(BaseHTTPRequestHandler):
         if m == 'POST' and path == 'prof/request_session':
             if u['role'] != 'prof':
                 return self.send(403, {'error': 'Réservé aux professeurs'})
+            if any(r.get('teacher') == u['teacher_id'] and r.get('status') == 'attente' for r in lst('session_requests')):
+                return self.send(400, {'error': "Vous avez déjà une demande en attente. Attendez la réponse de l'administration avant d'en envoyer une autre."})
             b = self.body()
             s_date = clean(b.get('date'), 10) or today()
             start_time = clean(b.get('start_time'), 5) or '17:00'

@@ -59,7 +59,35 @@ let PORTAL = null, stab = 'emp', chatTimer = null, adminChatThread = '', presenc
 let sesTab = 'live', sesFilter = 'month', absEleveFilter = 'all', absEleveQ = '';
 let finFilter = 'all', finQ = '';
 let ttView = 'grid', ttLevel = 'Tous', ttWeekOffset = 0, ttMonthStr = today().slice(0, 7);
-let usrQ = '', tutoStep = 0, _actBusy = {};
+let usrQ = '', tutoStep = 0, _actBusy = {}, pendingInscription = false, inscAuthMode = 'signup';
+
+const LEVEL_GROUPS = [
+  { group: 'École (Primaire)', items: ['1ère Primaire', '2ème Primaire', '3ème Primaire', '4ème Primaire', '5ème Primaire', '6ème Primaire'] },
+  { group: 'Collège', items: ['7ème Année', '8ème Année', '9ème Année'] },
+  { group: 'Lycée', items: ['1ère Secondaire', '2ème Secondaire', '3ème Secondaire'] },
+  { group: 'Baccalauréat', items: ['Bac Maths', 'Bac Sciences Exp.', 'Bac Technique', 'Bac Éco & Gestion', 'Bac Informatique', 'Bac Lettres'] },
+  { group: 'Langues', items: ['Langues — Débutant', 'Langues — Intermédiaire', 'Langues — Avancé'] },
+];
+const SUBJECT_CHOICES = [
+  'Mathématiques', 'Physique-Chimie', 'Sciences (SVT)', 'Informatique',
+  'Économie & Gestion', 'Technique', 'Éveil / Soutien Primaire', 'Histoire-Géo', 'Philosophie',
+  'Français', 'Anglais', 'Arabe', 'Allemand', 'Espagnol', 'Italien',
+];
+function levelSelectOptionsHtml(selected = '') {
+  return `<option value="">— Choisir un niveau (obligatoire) —</option>` + LEVEL_GROUPS.map(g =>
+    `<optgroup label="${esc(g.group)}">${g.items.map(it => `<option value="${esc(it)}" ${it === selected ? 'selected' : ''}>${esc(it)}</option>`).join('')}</optgroup>`
+  ).join('');
+}
+function subjectCheckboxesHtml(preselected = '') {
+  const pre = String(preselected || '').toLowerCase();
+  return `<div class="subj-checks">${SUBJECT_CHOICES.map(s => {
+    const chk = pre && pre.includes(s.toLowerCase().split(' ')[0]) ? 'checked' : '';
+    return `<label class="subj-pill"><input type="checkbox" name="matiere_opt" value="${esc(s)}" ${chk}><span>${esc(s)}</span></label>`;
+  }).join('')}</div>`;
+}
+function collectCheckedSubjects(form) {
+  return [...form.querySelectorAll('input[name="matiere_opt"]:checked')].map(el => el.value).join(', ');
+}
 let guestId = localStorage.getItem('ce_guest') || ('g-' + Math.random().toString(36).slice(2, 8));
 localStorage.setItem('ce_guest', guestId);
 
@@ -716,7 +744,6 @@ async function boot() {
       try { if (U) await syncResolvedToServer(); } catch {}
       try { await refreshNotifs(); } catch {}
     })();
-    if (U) setTimeout(() => maybeStartTutorial(), 750);
     setInterval(refreshNotifs, 20000);
     if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 25000);
   } catch (e) {
@@ -977,16 +1004,24 @@ async function logout() {
 
 /* ==================== FLOATING QUICK WINDOWS ==================== */
 function openQuickInscription(matiere = '') {
+  prefillProg = matiere ? { matiere } : null;
+  if (!U) {
+    pendingInscription = true;
+    inscAuthMode = 'signup';
+    location.hash = '#/inscription';
+    route();
+    return;
+  }
   PENDING_ATT.reg = null;
-  openFloatWindow("Inscription rapide — Centre l'Excellence", `
+  openFloatWindow("Ajouter un élève — Centre l'Excellence", `
     <form class="form-grid" onsubmit="sendReg(event, true)">
       <div class="field"><label>Nom de l'élève *</label><input name="nom" required placeholder="Ex: Ben Ali"></div>
       <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Ex: Youssef"></div>
-      <div class="field"><label>Niveau scolaire</label>
-        <select name="niveau">${['7ème', '8ème', '9ème', '1ère secondaire', '2ème', '3ème', 'Bac'].map(x => `<option>${x}</option>`).join('')}</select>
+      <div class="field full"><label>Cycle & Niveau scolaire *</label>
+        <select name="niveau" required>${levelSelectOptionsHtml()}</select>
       </div>
-      <div class="field"><label>Matières souhaitées</label><input name="matieres" value="${esc(matiere)}" placeholder="Maths, Physique..."></div>
-      <div class="field"><label>Nom du parent *</label><input name="parent" required></div>
+      <div class="field full"><label>Matières & Langues souhaitées * (au moins 1 choix)</label>${subjectCheckboxesHtml(matiere)}</div>
+      <div class="field"><label>Nom du parent *</label><input name="parent" required value="${esc(U?.name || '')}"></div>
       <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
       <div class="field full"><label>Remarques</label><textarea name="notes" placeholder="Disponibilités..."></textarea></div>
       <div class="field full">
@@ -994,7 +1029,7 @@ function openQuickInscription(matiere = '') {
         <label class="att-dropzone">${IC.img} <span>Choisir une image ou PDF</span><input type="file" accept="image/*,application/pdf" style="display:none" onchange="pickAttachment(event,'reg','reg-modal-att-prev')"></label>
         <div id="reg-modal-att-prev"></div>
       </div>
-      <div class="field full"><button class="btn brand lg" style="width:100%">Envoyer la demande ${IC.arrow}</button></div>
+      <div class="field full"><button class="btn brand lg" style="width:100%">Ajouter l'élève ${IC.arrow}</button></div>
     </form>`);
 }
 
@@ -1352,12 +1387,49 @@ async function submitOrder(e) {
 /* ==================== INSCRIPTION & LOCATION ==================== */
 function inscriptionPage() {
   const preM = prefillProg?.matiere || '';
+  if (!U) {
+    pendingInscription = true;
+    return `
+      <div class="wrap"><section class="sec">
+        <div class="sec-head">
+          <div><div class="eyebrow">Inscription · Étape 1 / 2</div><h2>Créez votre compte pour inscrire un élève</h2>
+          <p class="sec-sub">Toute inscription commence par la création de votre compte Parent/Client, puis vous ajoutez votre élève (École, Collège, Lycée, Bac ou Langues).</p></div>
+        </div>
+        <div class="loc-grid">
+          <div class="card">
+            <div class="pills" style="margin-bottom:16px">
+              <button class="${inscAuthMode === 'signup' ? 'on' : ''}" onclick="inscAuthMode='signup';route()">1. Créer un compte</button>
+              <button class="${inscAuthMode === 'login' ? 'on' : ''}" onclick="inscAuthMode='login';route()">J'ai déjà un compte</button>
+            </div>
+            ${inscAuthMode === 'signup' ? `
+              <form class="form-grid" style="grid-template-columns:1fr" onsubmit="doSignup(event)">
+                <div class="field"><label>Nom complet du parent *</label><input name="name" required placeholder="Ex: Mme Sonia Ben Ali"></div>
+                <div class="field"><label>Email *</label><input type="email" name="email" required placeholder="parent@email.com"></div>
+                <div class="field"><label>Mot de passe * (6 caractères min.)</label><input type="password" name="password" minlength="6" required placeholder="••••••••"></div>
+                <button class="btn brand lg" style="width:100%">Créer mon compte & Ajouter un élève ${IC.arrow}</button>
+              </form>` : `
+              <form class="form-grid" style="grid-template-columns:1fr" onsubmit="doLogin(event)">
+                <div class="field"><label>Email *</label><input type="email" name="email" required placeholder="parent@email.com"></div>
+                <div class="field"><label>Mot de passe *</label><input type="password" name="password" required placeholder="••••••••"></div>
+                <button class="btn brand lg" style="width:100%">Se connecter & Ajouter un élève ${IC.arrow}</button>
+              </form>`}
+          </div>
+          <div class="card" style="background:var(--navy);color:#fff;align-self:start">
+            <h3 style="color:var(--gold-bright);margin-bottom:12px">Parcours d'inscription en 2 étapes</h3>
+            <p style="color:#cbd5e1;font-size:14px">1. Créez votre compte Parent en 20 secondes.</p>
+            <p style="color:#cbd5e1;font-size:14px">2. Ajoutez votre élève en choisissant obligatoirement son <b>Niveau</b> (École, Collège, Lycée, Bac, Langues) et ses <b>Matières</b>.</p>
+            <p style="color:#cbd5e1;font-size:14px">3. Suivez son emploi du temps de la semaine, ses absences et ses paiements depuis votre compte.</p>
+          </div>
+        </div>
+      </section></div>`;
+  }
   prefillProg = null;
+  pendingInscription = false;
   return `
     <div class="wrap"><section class="sec">
       <div class="sec-head">
-        <div><div class="eyebrow">Admission</div><h2>Inscription en ligne</h2>
-        <p class="sec-sub">Remplissez ce formulaire en 1 minute. Notre équipe vous contactera rapidement.</p></div>
+        <div><div class="eyebrow">Inscription · Étape 2 / 2</div><h2>Ajouter un élève</h2>
+        <p class="sec-sub">Connecté en tant que <b>${esc(U.name)}</b>. Choisissez obligatoirement le niveau et les matières souhaitées.</p></div>
       </div>
       <div class="loc-grid">
         <div class="card">
@@ -1365,40 +1437,48 @@ function inscriptionPage() {
             <div class="field"><label>Nom de l'élève *</label><input name="nom" required placeholder="Ex: Ben Ali"></div>
             <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Ex: Youssef"></div>
             <div class="field"><label>Date de naissance</label><input type="date" name="naissance"></div>
-            <div class="field"><label>Niveau scolaire</label>
-              <select name="niveau">${['7ème', '8ème', '9ème', '1ère secondaire', '2ème', '3ème', 'Bac'].map(x => `<option>${x}</option>`).join('')}</select>
+            <div class="field"><label>Cycle & Niveau scolaire *</label>
+              <select name="niveau" required>${levelSelectOptionsHtml()}</select>
             </div>
-            <div class="field full"><label>Matières souhaitées</label><input name="matieres" value="${esc(preM)}" placeholder="Maths, Physique-Chimie, Français..."></div>
-            <div class="field"><label>Nom du parent *</label><input name="parent" required></div>
+            <div class="field full"><label>Matières & Langues souhaitées * (au moins 1 choix)</label>${subjectCheckboxesHtml(preM)}</div>
+            <div class="field"><label>Nom du parent *</label><input name="parent" required value="${esc(U.name || '')}"></div>
             <div class="field"><label>Téléphone *</label><input name="tel" required placeholder="+216 ..."></div>
-            <div class="field full"><label>Email (facultatif)</label><input type="email" name="email" value="${esc(U?.email || '')}"></div>
+            <div class="field full"><label>Email</label><input type="email" name="email" value="${esc(U?.email || '')}"></div>
             <div class="field full"><label>Remarques / disponibilités</label><textarea name="notes"></textarea></div>
             <div class="field full">
               <label>Pièce jointe (photo élève, bulletin, justificatif — optionnel)</label>
               <label class="att-dropzone">${IC.img} <span>Joindre une image ou PDF</span><input type="file" accept="image/*,application/pdf" style="display:none" onchange="pickAttachment(event,'reg','reg-page-att-prev')"></label>
               <div id="reg-page-att-prev"></div>
             </div>
-            <div class="field full"><button class="btn brand lg">Envoyer la demande d'inscription ${IC.arrow}</button></div>
+            <div class="field full"><button class="btn brand lg">Ajouter l'élève ${IC.arrow}</button></div>
           </form>
         </div>
         <div class="card" style="background:var(--navy);color:#fff;align-self:start">
-          <h3 style="color:var(--gold-bright);margin-bottom:12px">Étapes d'admission</h3>
-          <p style="color:#cbd5e1;font-size:14px">1. Envoyez votre demande (connexion facultative).</p>
-          <p style="color:#cbd5e1;font-size:14px">2. L'administration reçoit une notification immédiate et vous appelle.</p>
-          <p style="color:#cbd5e1;font-size:14px">3. Votre groupe et votre suivi des absences sont activés.</p>
+          <h3 style="color:var(--gold-bright);margin-bottom:12px">Tous les cycles disponibles</h3>
+          <p style="color:#cbd5e1;font-size:14px">✓ <b>École Primaire</b> (1ère à 6ème année)</p>
+          <p style="color:#cbd5e1;font-size:14px">✓ <b>Collège</b> (7ème, 8ème & 9ème année)</p>
+          <p style="color:#cbd5e1;font-size:14px">✓ <b>Lycée</b> (1ère, 2ème & 3ème secondaire)</p>
+          <p style="color:#cbd5e1;font-size:14px">✓ <b>Baccalauréat</b> (Toutes sections)</p>
+          <p style="color:#cbd5e1;font-size:14px">✓ <b>Langues</b> (Français, Anglais, Allemand, Espagnol, Italien, Arabe)</p>
         </div>
       </div>
     </section></div>`;
 }
 async function sendReg(e, isModal = false) {
+  e.preventDefault();
   const f = e.target;
-  const payload = { ...fd(e), attachment: PENDING_ATT.reg || undefined };
+  const matieres = collectCheckedSubjects(f);
+  const o = Object.fromEntries(new FormData(f));
+  if (!o.niveau) { toast('Veuillez choisir un niveau scolaire', 'err'); return; }
+  if (!matieres) { toast('Veuillez sélectionner au moins une matière', 'err'); return; }
+  const payload = { ...o, matieres, attachment: PENDING_ATT.reg || undefined };
   await api('inscription', 'POST', payload);
   f.reset();
   clearAttachment('reg', isModal ? 'reg-modal-att-prev' : 'reg-page-att-prev');
   if (isModal) closeModal();
   await refreshNotifs();
-  toast('Inscription envoyée ! Nous vous contacterons très vite.');
+  toast('Élève inscrit ! Demande envoyée à l\'administration.');
+  if (!isModal && U && U.role === 'client') { location.hash = '#/account'; route(); }
 }
 
 function locationSection() {
@@ -1477,15 +1557,20 @@ function loginInnerHtml(inModal = false) {
       </div>` : ''}`;
 }
 function loginPage() { return `<div class="auth-wrap"><div class="card">${loginInnerHtml(false)}</div></div>`; }
-async function doLogin(e) { const d = await api('login', 'POST', fd(e)); finishLogin(d.user); }
-async function doSignup(e) { const o = fd(e); await api('signup', 'POST', o); const d = await api('login', 'POST', o); finishLogin(d.user); }
-async function quickLogin(email, password) { const d = await api('login', 'POST', { email, password }); finishLogin(d.user); }
-async function finishLogin(user) {
+async function doLogin(e) { const d = await api('login', 'POST', fd(e)); finishLogin(d.user, false); }
+async function doSignup(e) { const o = fd(e); await api('signup', 'POST', o); const d = await api('login', 'POST', o); finishLogin(d.user, true); }
+async function quickLogin(email, password) { const d = await api('login', 'POST', { email, password }); finishLogin(d.user, false); }
+async function finishLogin(user, isNewAccount = false) {
   U = user; closeModal(); await refreshNotifs();
   toast('Bienvenue ' + U.name);
-  location.hash = U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
+  if (pendingInscription && U.role === 'client') {
+    pendingInscription = false;
+    location.hash = '#/inscription';
+  } else {
+    location.hash = U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
+  }
   route();
-  setTimeout(() => maybeStartTutorial(), 650);
+  if (isNewAccount) setTimeout(() => maybeStartTutorial(), 550);
 }
 async function reqReset(e, inModal) {
   const o = fd(e); const d = await api('reset/request', 'POST', o);
@@ -1667,20 +1752,21 @@ function timetableTableHtml(rawTt, isAdmin = false) {
   const tt = ttLevel === 'Tous' ? all : all.filter(x => x.level === ttLevel);
 
   const rerender = isAdmin ? 'renderAdmin()' : 'renderStudentHub()';
+  const effView = isAdmin ? ttView : 'grid';
   const controls = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <div class="pills">
-          <button class="${ttView === 'grid' ? 'on' : ''}" onclick="ttView='grid';${rerender}">Semaine</button>
-          <button class="${ttView === 'month' ? 'on' : ''}" onclick="ttView='month';${rerender}">Mois</button>
-          <button class="${ttView === 'list' ? 'on' : ''}" onclick="ttView='list';${rerender}">Liste</button>
-        </div>
+        ${isAdmin ? `<div class="pills">
+          <button class="${effView === 'grid' ? 'on' : ''}" onclick="ttView='grid';${rerender}">Semaine</button>
+          <button class="${effView === 'month' ? 'on' : ''}" onclick="ttView='month';${rerender}">Mois</button>
+          <button class="${effView === 'list' ? 'on' : ''}" onclick="ttView='list';${rerender}">Liste</button>
+        </div>` : '<span class="chip brand">Emploi de cette semaine uniquement</span>'}
         ${levels.length > 1 ? `<select onchange="ttLevel=this.value;${rerender}" style="padding:7px 10px;font-size:13px">${levels.map(lv => `<option value="${esc(lv)}" ${lv === ttLevel ? 'selected' : ''}>${esc(lv)}</option>`).join('')}</select>` : ''}
       </div>
       <button class="btn sm ghost" onclick="printTimetable(${isAdmin ? 'true' : 'false'})">${IC.print} Imprimer</button>
     </div>`;
 
-  if (ttView === 'month') {
+  if (effView === 'month') {
     const [yr, mo] = ttMonthStr.split('-').map(Number);
     const first = new Date(yr, mo - 1, 1);
     const daysInMonth = new Date(yr, mo, 0).getDate();
@@ -1728,7 +1814,7 @@ function timetableTableHtml(rawTt, isAdmin = false) {
     return `<div class="card">${controls}<p style="color:var(--muted);margin:8px 0">Aucun créneau dans l'emploi du temps.</p></div>`;
   }
 
-  if (ttView === 'list') {
+  if (effView === 'list') {
     const sorted = [...tt].sort((a, b) => {
       const da = TT_DAYS.indexOf(a.day), db = TT_DAYS.indexOf(b.day);
       if (da !== db) return (da === -1 ? 99 : da) - (db === -1 ? 99 : db);
@@ -1751,7 +1837,7 @@ function timetableTableHtml(rawTt, isAdmin = false) {
   }
 
   // Weekly Matrix Table (Rows = Time Slots, Columns = Days of selected week)
-  const weekDays = getWeekDates(ttWeekOffset);
+  const weekDays = getWeekDates(isAdmin ? ttWeekOffset : 0);
   const weekIsos = new Set(weekDays.map(w => w.iso));
   const weekTt = tt.filter(x => !x.date || weekIsos.has(x.date));
   const hasSunday = weekTt.some(s => s.day === 'Dimanche');
@@ -1760,12 +1846,12 @@ function timetableTableHtml(rawTt, isAdmin = false) {
 
   return `<div class="card">${controls}
     <div class="cal-nav">
-      <button class="btn sm ghost" onclick="ttWeekOffset--;${rerender}">‹ Semaine préc.</button>
-      <strong>Semaine du ${weekDays[0].lbl} au ${weekDays[6].lbl}</strong>
-      <div style="display:flex;gap:6px">
+      ${isAdmin ? `<button class="btn sm ghost" onclick="ttWeekOffset--;${rerender}">‹ Semaine préc.</button>` : '<span></span>'}
+      <strong>Cette semaine : du ${weekDays[0].lbl} au ${weekDays[6].lbl}</strong>
+      ${isAdmin ? `<div style="display:flex;gap:6px">
         ${ttWeekOffset !== 0 ? `<button class="btn sm soft" onclick="ttWeekOffset=0;${rerender}">Cette semaine</button>` : ''}
         <button class="btn sm ghost" onclick="ttWeekOffset++;${rerender}">Semaine suiv. ›</button>
-      </div>
+      </div>` : '<span></span>'}
     </div>
     <div class="tbl">
       <table class="tt-matrix">
@@ -2137,22 +2223,27 @@ async function accountPage() {
 }
 function openAddChildModal() {
   openFloatWindow('Ajouter un autre enfant', `
-    <p style="margin:0 0 14px;color:var(--muted);font-size:13.5px">Ajoutez un autre enfant directement depuis votre compte parent (${esc(U?.name || '')}). La demande sera transmise à l'administration.</p>
+    <p style="margin:0 0 14px;color:var(--muted);font-size:13.5px">Ajoutez un autre enfant directement depuis votre compte parent (${esc(U?.name || '')}). Choisissez obligatoirement le niveau et les matières.</p>
     <form class="form-grid" onsubmit="submitAddChild(event)">
       <div class="field"><label>Nom *</label><input name="nom" required placeholder="Nom de famille"></div>
       <div class="field"><label>Prénom *</label><input name="prenom" required placeholder="Prénom de l'enfant"></div>
       <div class="field"><label>Date de naissance</label><input type="date" name="naissance"></div>
-      <div class="field"><label>Niveau *</label>
-        <select name="niveau">${['7ème', '8ème', '9ème', '1ère secondaire', '2ème Sciences', '3ème Sciences', 'Bac Maths', 'Bac Sciences'].map(x => `<option>${x}</option>`).join('')}</select>
+      <div class="field"><label>Cycle & Niveau *</label>
+        <select name="niveau" required>${levelSelectOptionsHtml()}</select>
       </div>
-      <div class="field full"><label>Matières souhaitées</label><input name="matieres" placeholder="Mathématiques, Physique-Chimie..."></div>
+      <div class="field full"><label>Matières & Langues * (au moins 1 choix)</label>${subjectCheckboxesHtml()}</div>
       <div class="field full"><label>Téléphone</label><input name="tel" placeholder="+216 ..."></div>
       <div class="field full"><button class="btn brand lg" style="width:100%">Inscrire cet enfant</button></div>
-    </form>`, 'sm');
+    </form>`);
 }
 async function submitAddChild(e) {
-  const o = fd(e);
-  await api('my/children', 'POST', o);
+  e.preventDefault();
+  const f = e.target;
+  const matieres = collectCheckedSubjects(f);
+  const o = Object.fromEntries(new FormData(f));
+  if (!o.niveau) { toast('Veuillez choisir un niveau scolaire', 'err'); return; }
+  if (!matieres) { toast('Veuillez sélectionner au moins une matière', 'err'); return; }
+  await api('my/children', 'POST', { ...o, matieres });
   closeModal();
   toast('Enfant ajouté ! Demande envoyée à l\'administration.');
   await accountPage();
@@ -2459,7 +2550,8 @@ function renderProfPageBody() {
     <div class="grid-2">
       <div class="card">
         <h3 style="margin-bottom:6px">Demander une nouvelle séance</h3>
-        <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Sélectionnez un créneau libre dans le tableau ci-dessus ou remplissez ce formulaire. L'administration validera ou refusera votre demande.</p>
+        <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Sélectionnez un créneau libre dans le tableau ci-dessus ou remplissez ce formulaire. L'administration validera ou refusera votre demande (1 seule demande en attente à la fois).</p>
+        ${myReqs.some(r => r.status === 'attente') ? `<div style="background:#fef3c7;border:1px solid #f59e0b;color:#92400e;padding:12px 14px;border-radius:10px;font-size:13.5px;margin-bottom:14px"><b>Demande en cours :</b> Vous avez déjà une demande en attente de validation. Vous pourrez en envoyer une nouvelle dès que l'administration aura accepté ou refusé celle-ci.</div>` : ''}
         <form id="prof-req-form" class="form-grid" onsubmit="submitProfRequest(event)">
           <div class="field"><label>Date *</label><input type="date" name="date" value="${today()}" required></div>
           <div class="field"><label>Heure début *</label><input type="time" name="start_time" value="17:00" required></div>
@@ -2467,7 +2559,7 @@ function renderProfPageBody() {
           <div class="field"><label>Salle souhaitée</label><select name="room">${rooms.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select></div>
           <div class="field full"><label>Matière / Groupe *</label><input name="subject" required value="${esc(s.teacher.matiere || '')}"></div>
           <div class="field full"><label>Remarques</label><textarea name="notes" placeholder="Motif ou niveau du groupe..."></textarea></div>
-          <div class="field full"><button class="btn brand lg" style="width:100%">Envoyer la demande à l'Admin</button></div>
+          <div class="field full"><button class="btn brand lg" ${myReqs.some(r => r.status === 'attente') ? 'disabled style="width:100%;opacity:.55;cursor:not-allowed"' : 'style="width:100%"'}>${myReqs.some(r => r.status === 'attente') ? 'Demande déjà en attente' : "Envoyer la demande à l'Admin"}</button></div>
         </form>
       </div>
       <div class="card">
