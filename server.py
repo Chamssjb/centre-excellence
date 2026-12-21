@@ -584,7 +584,7 @@ def seed_demo_data():
 def init():
     db.executescript('''
     CREATE TABLE IF NOT EXISTS docs(kind TEXT, id TEXT, json TEXT, PRIMARY KEY(kind,id));
-    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT);
+    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
@@ -592,6 +592,12 @@ def init():
     CREATE TABLE IF NOT EXISTS presence(sid TEXT PRIMARY KEY, user_id TEXT, name TEXT, email TEXT, role TEXT, page TEXT, device TEXT, last_seen REAL);
     CREATE TABLE IF NOT EXISTS views(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, page TEXT, sid TEXT, target_id TEXT, created_at TEXT);
     ''')
+    try:
+        cols = [r['name'] for r in db.execute('PRAGMA table_info(users)').fetchall()]
+        if 'blocked' not in cols:
+            db.execute('ALTER TABLE users ADD COLUMN blocked INTEGER DEFAULT 0')
+    except Exception:
+        pass
     if not db.execute("SELECT 1 FROM users WHERE role='admin'").fetchone():
         add_user('admin@excellence.tn', 'Administrateur', 'admin', None, 'admin123')
     if not db.execute("SELECT 1 FROM settings WHERE k='site'").fetchone():
@@ -852,15 +858,25 @@ class H(BaseHTTPRequestHandler):
         if data:
             r = db.execute('SELECT * FROM users WHERE email=?', (data.get('email', ''),)).fetchone()
             if r:
-                return dict(r)
+                d = dict(r)
+                if d.get('blocked'):
+                    self._blocked_user = True
+                    return None
+                return d
             return data
         # Fallback to DB session table
         r = db.execute('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.exp>?',
                        (tok, time.time())).fetchone()
-        return dict(r) if r else None
+        if r:
+            d = dict(r)
+            if d.get('blocked'):
+                self._blocked_user = True
+                return None
+            return d
+        return None
 
     def pub(self, u):
-        return {'id': u['id'], 'email': u['email'], 'name': u['name'], 'role': u['role'], 'teacher_id': u['teacher_id']}
+        return {'id': u['id'], 'email': u['email'], 'name': u['name'], 'role': u['role'], 'teacher_id': u['teacher_id'], 'blocked': bool(u.get('blocked'))}
 
     def do_GET(self):
         p = urlparse(self.path)
@@ -915,11 +931,13 @@ class H(BaseHTTPRequestHandler):
     def route(self, m, p):
         q = {k: v[0] for k, v in parse_qs(p.query).items()}
         path = q.pop('_p', '').lstrip('/') if '_p' in q else p.path[5:]
+        self._blocked_user = False
         u = self.user()
 
         # ----- PUBLIC -----
         if m == 'GET' and path == 'public':
             prods = lst('products')
+            hdrs = {'Set-Cookie': 'sid=; Path=/; Max-Age=0'} if self._blocked_user else {}
             return self.send(200, {
                 'site': site(),
                 'products': prods,
@@ -929,8 +947,9 @@ class H(BaseHTTPRequestHandler):
                 'faq': DEFAULT_FAQ,
                 'stats': {'products': len(prods), 'teachers': len(lst('teachers')), 'students': len(lst('students'))},
                 'live': get_live_analytics(include_users=False),
-                'user': self.pub(u) if u else None
-            })
+                'user': self.pub(u) if u else None,
+                'blocked_notice': bool(self._blocked_user),
+            }, hdrs)
 
         if m == 'POST' and path == 'ping':
             b = self.body()
@@ -970,6 +989,8 @@ class H(BaseHTTPRequestHandler):
             if not r or not secrets.compare_digest(hash_pw(str(b.get('password', '')), r['salt']), r['hash']):
                 self.fails[ip] = (n + 1, time.time())
                 return self.send(401, {'error': 'Email ou mot de passe incorrect'})
+            if dict(r).get('blocked'):
+                return self.send(403, {'error': "Votre compte a été bloqué par l'administration."})
             self.fails.pop(ip, None)
             u_pub = self.pub(dict(r))
             tok = sign_token({**u_pub, 'exp': time.time() + 7 * 86400})
@@ -1234,11 +1255,36 @@ class H(BaseHTTPRequestHandler):
                     if kind in KINDS:
                         for did in (ids or [])[:100]:
                             rm(kind, did)
-                for th in (b.get('read_chats') or [])[:100]:
+                # Chat messages read state (by message IDs and/or thread timestamps)
+                read_chat_ids = set(b.get('read_chat_ids') or [])
+                rc_raw = b.get('read_chats') or {}
+                rc_map = {th: '9999-99-99' for th in rc_raw} if isinstance(rc_raw, list) else (rc_raw if isinstance(rc_raw, dict) else {})
+                if read_chat_ids or rc_map:
                     for c_msg in lst('chats'):
-                        if c_msg.get('thread') == th and not c_msg.get('read_admin'):
+                        if c_msg.get('read_admin'):
+                            continue
+                        th = c_msg.get('thread')
+                        if c_msg.get('id') in read_chat_ids or (th in rc_map and (c_msg.get('at') or '') <= str(rc_map[th])):
                             c_msg['read_admin'] = True
                             put('chats', c_msg)
+                # Upsert any chat messages sent by admin that may be missing on a cold container
+                existing_chat_ids = {c.get('id') for c in lst('chats')}
+                for sc in (b.get('sent_chats') or [])[:60]:
+                    if isinstance(sc, dict) and sc.get('id') and sc.get('id') not in existing_chat_ids and sc.get('thread'):
+                        put('chats', sc)
+                        existing_chat_ids.add(sc['id'])
+                # Persist blocked users map across cold starts
+                blk_map = b.get('blocked_users') or {}
+                if isinstance(blk_map, dict):
+                    for buid, bval in list(blk_map.items())[:200]:
+                        db.execute("UPDATE users SET blocked=? WHERE id=? AND role != 'admin'", (1 if bval else 0, clean(buid, 60)))
+                # Auto-clear admin notifications if all items in that category are now handled
+                if not any(c.get('sender_role') == 'client' and not c.get('read_admin') for c in lst('chats')):
+                    mark_admin_notif_read('#/admin/chat')
+                if not any(x.get('status') == 'nouveau' for x in lst('messages')):
+                    mark_admin_notif_read('#/admin/msg')
+                if not any(x.get('status') == 'attente' for x in lst('registrations')):
+                    mark_admin_notif_read('#/admin/reg')
             db.commit()
             return self.send(200, {'ok': 1})
 
@@ -1490,7 +1536,8 @@ class H(BaseHTTPRequestHandler):
             sync_auto_teacher_absences()
             out = {k: lst(k) for k in KINDS}
             out['site'] = site()
-            out['chat_contacts'] = [dict(r) for r in db.execute("SELECT id, name, email, role FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
+            out['chat_contacts'] = [dict(r) for r in db.execute("SELECT id, name, email, role, blocked FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
+            out['users'] = [dict(r) for r in db.execute("SELECT id, email, name, role, teacher_id, blocked FROM users ORDER BY role, name").fetchall()]
             rows = db.execute(
                 'SELECT * FROM notifications WHERE user_id=? OR role=? ORDER BY created_at DESC, rowid DESC LIMIT 40',
                 (u['id'], u['role'])
@@ -1499,6 +1546,21 @@ class H(BaseHTTPRequestHandler):
             out['notifications'] = {'items': nitems, 'unread': sum(1 for x in nitems if not x['read'])}
             out['analytics'] = get_live_analytics(include_users=True)
             return self.send(200, out)
+
+        if m == 'POST' and path.startswith('admin/users/') and path.endswith('/block'):
+            uid = path.split('/')[2]
+            target = db.execute('SELECT id, email, name, role, blocked FROM users WHERE id=?', (uid,)).fetchone()
+            if not target:
+                return self.send(404, {'error': 'Utilisateur introuvable'})
+            if target['role'] == 'admin' or target['id'] == u['id']:
+                return self.send(400, {'error': 'Impossible de bloquer un compte administrateur'})
+            b = self.body()
+            new_val = (1 if b['blocked'] else 0) if 'blocked' in b else (0 if target['blocked'] else 1)
+            db.execute('UPDATE users SET blocked=? WHERE id=?', (new_val, uid))
+            if new_val:
+                db.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
+            db.commit()
+            return self.send(200, {'ok': 1, 'id': uid, 'blocked': bool(new_val)})
 
         # Bulk CSV/Sheet Import (Students & Finance/Invoices)
         if m == 'POST' and path == 'import/students':

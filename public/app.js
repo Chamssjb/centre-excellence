@@ -44,6 +44,8 @@ const IC = {
   clip: '<svg class="ic" viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>',
   img: '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>',
   activity: '<svg class="ic" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+  shield: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/></svg>',
+  help: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
 };
 
 // App State
@@ -56,7 +58,8 @@ let A = {}, atab = 'dash', tsel = '', month = today().slice(0, 7);
 let PORTAL = null, stab = 'emp', chatTimer = null, adminChatThread = '', presenceTimer = null;
 let sesTab = 'live', sesFilter = 'month', absEleveFilter = 'all', absEleveQ = '';
 let finFilter = 'all', finQ = '';
-let ttView = 'grid', ttLevel = 'Tous';
+let ttView = 'grid', ttLevel = 'Tous', ttWeekOffset = 0, ttMonthStr = today().slice(0, 7);
+let usrQ = '', tutoStep = 0, _actBusy = {};
 let guestId = localStorage.getItem('ce_guest') || ('g-' + Math.random().toString(36).slice(2, 8));
 localStorage.setItem('ce_guest', guestId);
 
@@ -69,10 +72,13 @@ function getResolvedStore() {
       deleted_notifs: Array.isArray(raw.deleted_notifs) ? raw.deleted_notifs : [],
       resolved_docs: raw.resolved_docs && typeof raw.resolved_docs === 'object' ? raw.resolved_docs : {},
       deleted_docs: raw.deleted_docs && typeof raw.deleted_docs === 'object' ? raw.deleted_docs : {},
-      read_chats: Array.isArray(raw.read_chats) ? raw.read_chats : [],
+      read_chats: raw.read_chats && typeof raw.read_chats === 'object' && !Array.isArray(raw.read_chats) ? raw.read_chats : {},
+      read_chat_ids: Array.isArray(raw.read_chat_ids) ? raw.read_chat_ids : [],
+      sent_chats: Array.isArray(raw.sent_chats) ? raw.sent_chats : [],
+      blocked_users: raw.blocked_users && typeof raw.blocked_users === 'object' ? raw.blocked_users : {},
     };
   } catch {
-    return { read_notifs: [], read_sigs: [], deleted_notifs: [], resolved_docs: {}, deleted_docs: {}, read_chats: [] };
+    return { read_notifs: [], read_sigs: [], deleted_notifs: [], resolved_docs: {}, deleted_docs: {}, read_chats: {}, read_chat_ids: [], sent_chats: [], blocked_users: {} };
   }
 }
 function saveResolvedStore(st) {
@@ -113,17 +119,36 @@ function rememberDeletedDoc(kind, id) {
   if (!st.deleted_docs[kind].includes(id)) st.deleted_docs[kind].push(id);
   saveResolvedStore(st);
 }
-function rememberReadChat(threadId) {
+function rememberReadChat(threadId, msgIds = []) {
   if (!threadId) return;
   const st = getResolvedStore();
-  if (!st.read_chats.includes(threadId)) st.read_chats.push(threadId);
+  st.read_chats = st.read_chats && !Array.isArray(st.read_chats) ? st.read_chats : {};
+  st.read_chats[threadId] = new Date(Date.now() + 60000).toISOString().slice(0, 19).replace('T', ' ');
+  st.read_chat_ids = Array.isArray(st.read_chat_ids) ? st.read_chat_ids : [];
+  (msgIds || []).forEach(id => { if (id && !st.read_chat_ids.includes(id)) st.read_chat_ids.push(id); });
+  st.read_chat_ids = st.read_chat_ids.slice(-300);
+  saveResolvedStore(st);
+}
+function rememberSentChat(msg) {
+  if (!msg || !msg.id) return;
+  const st = getResolvedStore();
+  st.sent_chats = Array.isArray(st.sent_chats) ? st.sent_chats : [];
+  if (!st.sent_chats.some(x => x.id === msg.id)) st.sent_chats.push(msg);
+  st.sent_chats = st.sent_chats.slice(-60);
+  saveResolvedStore(st);
+}
+function rememberBlockedUser(uid, blocked) {
+  if (!uid) return;
+  const st = getResolvedStore();
+  st.blocked_users = st.blocked_users || {};
+  st.blocked_users[uid] = blocked ? 1 : 0;
   saveResolvedStore(st);
 }
 let _syncingResolved = false;
 async function syncResolvedToServer() {
   if (!U || _syncingResolved) return;
   const st = getResolvedStore();
-  const hasAny = st.read_notifs.length || st.deleted_notifs.length || st.read_chats.length || Object.keys(st.resolved_docs).length || Object.keys(st.deleted_docs).length;
+  const hasAny = st.read_notifs.length || (st.read_sigs || []).length || st.deleted_notifs.length || Object.keys(st.read_chats || {}).length || (st.read_chat_ids || []).length || (st.sent_chats || []).length || Object.keys(st.resolved_docs).length || Object.keys(st.deleted_docs).length || Object.keys(st.blocked_users || {}).length;
   if (!hasAny) return;
   _syncingResolved = true;
   try {
@@ -181,14 +206,36 @@ function reconcileAdminData(d) {
       if (d[kind].length !== before) needSync = true;
     }
   }
-  const readChats = new Set(st.read_chats || []);
-  if (readChats.size && Array.isArray(d.chats)) {
-    d.chats = d.chats.map(c => {
-      if (c.sender_role === 'client' && !c.read_admin && readChats.has(c.thread)) {
+  const readChatMap = (st.read_chats && !Array.isArray(st.read_chats)) ? st.read_chats : {};
+  const readChatIds = new Set(st.read_chat_ids || []);
+  if (Array.isArray(d.chats)) {
+    const existingIds = new Set(d.chats.map(c => c.id));
+    for (const sc of (st.sent_chats || [])) {
+      if (sc && sc.id && !existingIds.has(sc.id)) {
+        d.chats.push(sc);
+        existingIds.add(sc.id);
         needSync = true;
-        return { ...c, read_admin: true };
+      }
+    }
+    d.chats = d.chats.map(c => {
+      if (c.sender_role === 'client' && !c.read_admin) {
+        const readAt = readChatMap[c.thread];
+        if (readChatIds.has(c.id) || (readAt && (c.at || '') <= readAt)) {
+          needSync = true;
+          return { ...c, read_admin: true };
+        }
       }
       return c;
+    });
+  }
+  const blkMap = st.blocked_users || {};
+  if (Array.isArray(d.users) && Object.keys(blkMap).length) {
+    d.users = d.users.map(u => {
+      if (u.id in blkMap && !!u.blocked !== !!blkMap[u.id]) {
+        needSync = true;
+        return { ...u, blocked: blkMap[u.id] ? 1 : 0 };
+      }
+      return u;
     });
   }
   if (needSync) syncResolvedToServer();
@@ -663,11 +710,13 @@ async function boot() {
     });
     saveCart();
     document.title = S.name || "Centre l'Excellence";
+    if (d.blocked_notice) toast("Votre compte a été bloqué par l'administration.", 'err');
     route();
     (async () => {
       try { if (U) await syncResolvedToServer(); } catch {}
       try { await refreshNotifs(); } catch {}
     })();
+    if (U) setTimeout(() => maybeStartTutorial(), 750);
     setInterval(refreshNotifs, 20000);
     if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 25000);
   } catch (e) {
@@ -773,6 +822,7 @@ function renderDock() {
       <button class="dock-btn" onclick="openQuickInscription()" title="Inscription rapide">${IC.file}<span class="lbl">Inscription</span></button>
       <button class="dock-btn" onclick="openCart()" title="Panier">${IC.cart}<span class="lbl">Panier${cnt ? ' (' + cnt + ')' : ''}</span></button>
       <button class="dock-btn" onclick="openQuickContact()" title="Contact">${IC.pin}<span class="lbl">Contact</span></button>
+      <button class="dock-btn" onclick="startTutorial(true)" title="Tutoriel d'utilisation">${IC.help}<span class="lbl">Guide</span></button>
       ${!isStandalone() ? `<button class="dock-btn" onclick="renderInstallGate(true)" title="Installer l'app">${IC.dl}<span class="lbl">App</span></button>` : ''}
     </div>`;
 }
@@ -1435,6 +1485,7 @@ async function finishLogin(user) {
   toast('Bienvenue ' + U.name);
   location.hash = U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
   route();
+  setTimeout(() => maybeStartTutorial(), 650);
 }
 async function reqReset(e, inModal) {
   const o = fd(e); const d = await api('reset/request', 'POST', o);
@@ -1542,6 +1593,73 @@ function levelColor(lvl) { return colorFor(S.level_colors, lvl, '#d97706'); }
 function subjBadge(subj) { return `<span class="color-chip" style="background:${subjectColor(subj)}">${esc(subj || '—')}</span>`; }
 function lvlBadge(lvl) { return `<span class="color-chip" style="background:${levelColor(lvl)}">${esc(lvl || '—')}</span>`; }
 
+function getWeekDates(offsetWeeks = 0) {
+  const now = new Date();
+  const dow = (now.getDay() + 6) % 7; // 0 = Mon
+  const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dow + offsetWeeks * 7);
+  return Array.from({ length: 7 }, (_, i) => {
+    const dt = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + i);
+    const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    const lbl = `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`;
+    return { day: TT_DAYS[i], iso, lbl, isToday: iso === today() };
+  });
+}
+
+function timetableSlotsForDate(tt, isoDate, sessions = []) {
+  const dt = new Date(isoDate + 'T12:00:00');
+  const dayName = TT_DAYS[(dt.getDay() + 6) % 7];
+  const fromTt = (tt || []).filter(x => x.date ? x.date === isoDate : normDayName(x.day) === dayName);
+  const fromSes = (sessions || []).filter(s => s.date === isoDate).map(s => ({
+    id: s.id, day: dayName, date: s.date,
+    time: `${s.start_time || '17:00'} – ${s.end_time || calcEndTimeClient(s.start_time, s.hours)}`,
+    subject: s.subject || 'Séance',
+    teacher: nameOf(A.teachers || [], s.teacher),
+    level: s.level || 'Séance',
+    room: s.room || 'Salle 1',
+    isSession: true,
+  }));
+  return [...fromTt, ...fromSes].sort((a, b) => ttTimeSortKey(a.time) - ttTimeSortKey(b.time));
+}
+
+function openTimetableDayModal(isoDate, isAdmin = false) {
+  const raw = isAdmin ? (A.timetable || []) : (PORTAL?.timetable || []);
+  const tt = ttLevel === 'Tous' ? raw : raw.filter(x => x.level === ttLevel);
+  const slots = timetableSlotsForDate(tt, isoDate, isAdmin ? (A.sessions || []) : []);
+  const dt = new Date(isoDate + 'T12:00:00');
+  const dayName = TT_DAYS[(dt.getDay() + 6) % 7];
+  openFloatWindow(`Emploi du temps — ${dayName} ${isoDate}`, `
+    ${slots.length ? slots.map(s => {
+      const sc = subjectColor(s.subject);
+      return `<div class="tt-slot" style="border-left-color:${sc};background:${sc}16;margin-bottom:10px;padding:10px 12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <strong style="color:${sc};font-size:14px">${esc(s.subject)}</strong>
+          <span class="chip">${esc(s.time)}</span>
+        </div>
+        <div class="tt-meta" style="margin:4px 0">${esc(s.teacher)}</div>
+        <div class="tt-tags">
+          ${lvlBadge(s.level)}
+          <span class="chip">${esc(s.room || '—')}</span>
+          ${s.date ? '<span class="chip gold">Date précise</span>' : '<span class="chip gray">Hebdomadaire</span>'}
+          ${isAdmin && s.id && !s.isSession ? `<button class="btn sm bad" style="margin-left:auto" onclick="closeModal();delDoc('timetable',${jse(s.id)})">Supprimer</button>` : ''}
+        </div>
+      </div>`;
+    }).join('') : '<p style="color:var(--muted)">Aucun cours prévu ce jour.</p>'}
+    ${isAdmin ? `<div style="margin-top:14px;display:flex;justify-content:flex-end"><button class="btn brand sm" onclick="quickAddTimetableForDate(${jse(isoDate)})">+ Ajouter un créneau ce jour</button></div>` : ''}
+  `, 'sm');
+}
+
+function quickAddTimetableForDate(isoDate) {
+  closeModal();
+  const dt = new Date(isoDate + 'T12:00:00');
+  const dayName = TT_DAYS[(dt.getDay() + 6) % 7];
+  const f = document.getElementById('adm-tt-form');
+  if (!f) return;
+  if (f.day) f.day.value = dayName;
+  if (f.date) f.date.value = isoDate;
+  f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  toast(`Formulaire pré-rempli pour le ${dayName} ${isoDate}`);
+}
+
 function timetableTableHtml(rawTt, isAdmin = false) {
   const all = (rawTt || []).map(x => ({ ...x, day: normDayName(x.day) }));
   const levels = ['Tous', ...new Set(all.map(x => x.level).filter(Boolean))];
@@ -1553,13 +1671,58 @@ function timetableTableHtml(rawTt, isAdmin = false) {
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <div class="pills">
-          <button class="${ttView === 'grid' ? 'on' : ''}" onclick="ttView='grid';${rerender}">Grille Semaine</button>
-          <button class="${ttView === 'list' ? 'on' : ''}" onclick="ttView='list';${rerender}">Liste Tableau</button>
+          <button class="${ttView === 'grid' ? 'on' : ''}" onclick="ttView='grid';${rerender}">Semaine</button>
+          <button class="${ttView === 'month' ? 'on' : ''}" onclick="ttView='month';${rerender}">Mois</button>
+          <button class="${ttView === 'list' ? 'on' : ''}" onclick="ttView='list';${rerender}">Liste</button>
         </div>
         ${levels.length > 1 ? `<select onchange="ttLevel=this.value;${rerender}" style="padding:7px 10px;font-size:13px">${levels.map(lv => `<option value="${esc(lv)}" ${lv === ttLevel ? 'selected' : ''}>${esc(lv)}</option>`).join('')}</select>` : ''}
       </div>
       <button class="btn sm ghost" onclick="printTimetable(${isAdmin ? 'true' : 'false'})">${IC.print} Imprimer</button>
     </div>`;
+
+  if (ttView === 'month') {
+    const [yr, mo] = ttMonthStr.split('-').map(Number);
+    const first = new Date(yr, mo - 1, 1);
+    const daysInMonth = new Date(yr, mo, 0).getDate();
+    const startPad = (first.getDay() + 6) % 7; // Mon=0
+    const monthNames = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
+    const shiftM = delta => {
+      const d = new Date(yr, mo - 1 + delta, 1);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    };
+    const cells = [];
+    for (let i = 0; i < startPad; i++) cells.push('<div class="cal-cell empty"></div>');
+    for (let dayNum = 1; dayNum <= daysInMonth; dayNum++) {
+      const iso = `${yr}-${String(mo).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+      const slots = timetableSlotsForDate(tt, iso, isAdmin ? (A.sessions || []) : []);
+      const isT = iso === today();
+      cells.push(`
+        <div class="cal-cell ${isT ? 'today' : ''}" onclick="openTimetableDayModal(${jse(iso)},${isAdmin ? 'true' : 'false'})">
+          <div class="cal-day-num"><span>${dayNum}</span>${slots.length ? `<small>${slots.length}</small>` : ''}</div>
+          <div class="cal-pills">
+            ${slots.slice(0, 3).map(s => {
+              const sc = subjectColor(s.subject);
+              return `<div class="cal-pill" style="background:${sc}20;border-left:3px solid ${sc};color:${sc}"><b>${esc((s.time || '').slice(0, 5))}</b> ${esc(s.subject)}</div>`;
+            }).join('')}
+            ${slots.length > 3 ? `<div class="cal-more">+${slots.length - 3} autre(s)</div>` : ''}
+          </div>
+        </div>`);
+    }
+    return `<div class="card">${controls}
+      <div class="cal-nav">
+        <button class="btn sm ghost" onclick="ttMonthStr=${jse(shiftM(-1))};${rerender}">‹ Mois préc.</button>
+        <strong>${monthNames[mo - 1]} ${yr}</strong>
+        <div style="display:flex;gap:6px">
+          <button class="btn sm soft" onclick="ttMonthStr=today().slice(0,7);${rerender}">Aujourd'hui</button>
+          <button class="btn sm ghost" onclick="ttMonthStr=${jse(shiftM(1))};${rerender}">Mois suiv. ›</button>
+        </div>
+      </div>
+      <div class="cal-grid-wrap">
+        <div class="cal-head">${TT_DAYS.map(d => `<div>${d.slice(0, 3)}</div>`).join('')}</div>
+        <div class="cal-grid">${cells.join('')}</div>
+      </div>
+    </div>`;
+  }
 
   if (!tt.length) {
     return `<div class="card">${controls}<p style="color:var(--muted);margin:8px 0">Aucun créneau dans l'emploi du temps.</p></div>`;
@@ -1573,9 +1736,9 @@ function timetableTableHtml(rawTt, isAdmin = false) {
     });
     return `<div class="card">${controls}
       <div class="tbl"><table>
-        <tr><th>Jour</th><th>Horaire</th><th>Matière</th><th>Professeur</th><th>Niveau</th><th>Salle</th>${isAdmin ? '<th></th>' : ''}</tr>
+        <tr><th>Jour / Date</th><th>Horaire</th><th>Matière</th><th>Professeur</th><th>Niveau</th><th>Salle</th>${isAdmin ? '<th></th>' : ''}</tr>
         ${sorted.map(s => `<tr>
-          <td><b>${esc(s.day)}</b></td>
+          <td><b>${esc(s.day)}</b>${s.date ? `<br><small style="color:var(--brand)">${esc(s.date)}</small>` : ''}</td>
           <td style="white-space:nowrap;color:var(--brand);font-weight:700">${esc(s.time)}</td>
           <td>${subjBadge(s.subject)}</td>
           <td>${esc(s.teacher)}</td>
@@ -1587,23 +1750,34 @@ function timetableTableHtml(rawTt, isAdmin = false) {
     </div>`;
   }
 
-  // Weekly Matrix Table (Rows = Time Slots, Columns = Days)
-  const hasSunday = tt.some(s => s.day === 'Dimanche');
-  const days = hasSunday ? TT_DAYS : TT_DAYS.slice(0, 6);
-  const times = [...new Set(tt.map(s => s.time))].sort((a, b) => ttTimeSortKey(a) - ttTimeSortKey(b));
+  // Weekly Matrix Table (Rows = Time Slots, Columns = Days of selected week)
+  const weekDays = getWeekDates(ttWeekOffset);
+  const weekIsos = new Set(weekDays.map(w => w.iso));
+  const weekTt = tt.filter(x => !x.date || weekIsos.has(x.date));
+  const hasSunday = weekTt.some(s => s.day === 'Dimanche');
+  const days = hasSunday ? weekDays : weekDays.slice(0, 6);
+  const times = [...new Set(weekTt.map(s => s.time))].sort((a, b) => ttTimeSortKey(a) - ttTimeSortKey(b));
 
   return `<div class="card">${controls}
+    <div class="cal-nav">
+      <button class="btn sm ghost" onclick="ttWeekOffset--;${rerender}">‹ Semaine préc.</button>
+      <strong>Semaine du ${weekDays[0].lbl} au ${weekDays[6].lbl}</strong>
+      <div style="display:flex;gap:6px">
+        ${ttWeekOffset !== 0 ? `<button class="btn sm soft" onclick="ttWeekOffset=0;${rerender}">Cette semaine</button>` : ''}
+        <button class="btn sm ghost" onclick="ttWeekOffset++;${rerender}">Semaine suiv. ›</button>
+      </div>
+    </div>
     <div class="tbl">
       <table class="tt-matrix">
         <thead>
-          <tr><th style="width:115px">Horaire</th>${days.map(d => `<th>${d}</th>`).join('')}</tr>
+          <tr><th style="width:115px">Horaire</th>${days.map(d => `<th class="${d.isToday ? 'tt-today-th' : ''}">${d.day}<br><small style="font-weight:600;opacity:.8">${d.lbl}</small></th>`).join('')}</tr>
         </thead>
         <tbody>
           ${times.map(tm => `
             <tr>
               <td class="tt-hour-col">${esc(tm)}</td>
               ${days.map(d => {
-                const slots = tt.filter(x => x.day === d && x.time === tm);
+                const slots = weekTt.filter(x => (x.date ? x.date === d.iso : x.day === d.day) && x.time === tm);
                 if (!slots.length) return `<td><div class="tt-empty">—</div></td>`;
                 return `<td>${slots.map(s => {
                   const sc = subjectColor(s.subject);
@@ -1614,12 +1788,13 @@ function timetableTableHtml(rawTt, isAdmin = false) {
                     <div class="tt-tags">
                       ${lvlBadge(s.level)}
                       <span class="chip">${esc(s.room || '—')}</span>
+                      ${s.date ? '<span class="chip gold" style="font-size:10px">Ponctuel</span>' : ''}
                       ${isAdmin && s.id ? `<button class="btn sm bad" style="padding:2px 6px;font-size:10px;margin-left:auto" onclick="delDoc('timetable',${jse(s.id)})">✕</button>` : ''}
                     </div>
                   </div>`;
                 }).join('')}</td>`;
               }).join('')}
-            </tr>`).join('')}
+            </tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted);padding:18px;text-align:center">Aucun créneau sur cette semaine.</td></tr>'}
         </tbody>
       </table>
     </div>
@@ -2377,6 +2552,7 @@ async function loadAll() {
   const d = reconcileAdminData(raw);
   ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests'].forEach(k => { A[k] = d[k] || []; });
   A.chat_contacts = d.chat_contacts || [];
+  A.users = d.users || [];
   if (d.analytics) { A.analytics = d.analytics; LIVE = { ...LIVE, ...d.analytics }; }
   if (d.site) S = d.site;
   P = A.products;
@@ -2390,6 +2566,7 @@ async function renderAdmin() {
   const pOrd = A.orders.filter(o => o.status === 'attente').length;
   const pMsg = A.messages.filter(m => m.status === 'nouveau').length;
   const pChat = A.chats.filter(c => c.sender_role === 'client' && !c.read_admin).length;
+  const pBlk = (A.users || []).filter(u => u.blocked).length;
   const groups = [
     {
       label: 'Général & Contacts',
@@ -2399,6 +2576,7 @@ async function renderAdmin() {
         ['chat', IC.msg, 'Chat en direct', pChat],
         ['msg', IC.mail, 'Messages clients', pMsg],
         ['reg', IC.file, 'Inscriptions', pReg],
+        ['usr', IC.shield, 'Utilisateurs & Blocage', pBlk],
       ],
     },
     {
@@ -2605,9 +2783,13 @@ const AV = {
     const list = Object.values(threads);
     if (!adminChatThread || !threads[adminChatThread]) adminChatThread = list[0]?.id || '';
     const active = threads[adminChatThread];
-    // Automatically mark active thread read once opened!
+    // Mark active thread read silently without causing a re-render loop
     if (active && active.unread > 0) {
-      setTimeout(() => markChatThreadRead(active.id), 150);
+      const unreadIds = active.msgs.filter(c => c.sender_role === 'client' && !c.read_admin).map(c => c.id);
+      rememberReadChat(active.id, unreadIds);
+      active.msgs.forEach(c => { c.read_admin = true; });
+      active.unread = 0;
+      fetch('/api/chat/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread: active.id }) }).catch(() => {});
     }
     return `<div class="main-head"><h2>Chat en direct avec les clients</h2><button class="btn sm brand" onclick="openNewAdminChat()">+ Nouvelle conversation</button></div>
       <div class="card"><div class="chat-split">
@@ -2704,9 +2886,34 @@ const AV = {
           <td>${esc(r.niveau)}<br><small style="color:var(--muted)">${esc(r.matieres || '')}</small></td>
           <td>${esc(r.parent)}<br><small style="color:var(--muted)">${esc(r.tel)}</small></td>
           <td>${badge(r.status)}</td>
-          <td>${r.status === 'attente' ? `<button class="btn sm ok" onclick="act('accept_reg',${jse(r.id)})">Accepter</button> <button class="btn sm bad" onclick="act('reject_reg',${jse(r.id)})">Refuser</button>` : '—'}</td>
+          <td>${r.status === 'attente' ? `<button class="btn sm ok" onclick="act('accept_reg',${jse(r.id)})">Accepter</button> <button class="btn sm bad" onclick="act('reject_reg',${jse(r.id)})">Refuser</button>` : '—'} <button class="btn sm ghost" title="Supprimer" onclick="delDoc('registrations',${jse(r.id)})">${IC.x}</button></td>
         </tr>`).join('') || '<tr><td colspan="6">Aucune demande</td></tr>'}
       </table></div></div>`;
+  },
+  usr() {
+    const q = usrQ.toLowerCase();
+    const users = (A.users || []).filter(u => !q || (u.name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q) || (u.role || '').toLowerCase().includes(q));
+    const roleChip = r => r === 'admin' ? '<span class="chip brand">Admin</span>' : r === 'prof' ? '<span class="chip gold">Professeur</span>' : '<span class="chip">Parent / Client</span>';
+    return `<div class="main-head"><h2>Gestion des Utilisateurs & Blocage (Admin)</h2></div>
+      <div class="card">
+        <div class="filter-bar">
+          <input placeholder="Rechercher par nom, email ou rôle..." value="${esc(usrQ)}" oninput="usrQ=this.value;renderAdmin()">
+        </div>
+        <div class="tbl"><table>
+          <tr><th>Utilisateur</th><th>Email</th><th>Rôle</th><th>Statut</th><th>Action (Admin uniquement)</th></tr>
+          ${users.map(u => `<tr>
+            <td><b>${esc(u.name)}</b></td>
+            <td style="color:var(--muted)">${esc(u.email)}</td>
+            <td>${roleChip(u.role)}</td>
+            <td>${u.blocked ? '<span class="chip bad">Bloqué</span>' : '<span class="chip ok">Actif</span>'}</td>
+            <td>${u.role === 'admin'
+              ? '<span style="color:var(--muted);font-size:12px">Protégé</span>'
+              : u.blocked
+                ? `<button class="btn sm ok" onclick="toggleBlockUser(${jse(u.id)},false)">Débloquer</button>`
+                : `<button class="btn sm bad" onclick="toggleBlockUser(${jse(u.id)},true)">Bloquer</button>`}</td>
+          </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">Aucun utilisateur trouvé.</td></tr>'}
+        </table></div>
+      </div>`;
   },
   stu() {
     return `<div class="main-head"><h2>Élèves</h2><button class="btn gold sm" onclick="monthly()">Générer factures du mois</button></div>
@@ -2771,9 +2978,10 @@ const AV = {
     if (sesTab === 'emploi') {
       const rooms = getRooms();
       return `<div class="main-head"><h2>Emploi du temps (Tableau)</h2></div>${subtabs}
-        <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un créneau à l'emploi du temps</h3>
-          <form class="form-grid" onsubmit="addDoc(event,'timetable')">
+        <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un créneau à l'emploi du temps (Semaine / Mois)</h3>
+          <form id="adm-tt-form" class="form-grid" onsubmit="addDoc(event,'timetable')">
             <div class="field"><label>Jour *</label><select name="day" required>${TT_DAYS.map(d => `<option>${d}</option>`).join('')}</select></div>
+            <div class="field"><label>Date précise (optionnel · sinon chaque semaine)</label><input type="date" name="date" onchange="if(this.value){const d=new Date(this.value+'T12:00:00');this.form.day.value=TT_DAYS[(d.getDay()+6)%7];}"></div>
             <div class="field"><label>Horaire *</label><input name="time" required placeholder="Ex: 17h00 – 18h30"></div>
             <div class="field"><label>Matière *</label><input name="subject" required placeholder="Ex: Mathématiques"></div>
             <div class="field"><label>Professeur *</label><input name="teacher" list="tt-profs" required placeholder="Prof..."><datalist id="tt-profs">${A.teachers.map(t => `<option value="${esc(t.nom)}">`).join('')}</datalist></div>
@@ -3156,10 +3364,31 @@ const ACT_STATUS_MAP = {
   accept_session_req: ['session_requests', 'acceptée'],
   reject_session_req: ['session_requests', 'refusée'],
 };
-const act = (a, id) => {
-  if (ACT_STATUS_MAP[a]) rememberResolvedDoc(ACT_STATUS_MAP[a][0], id, ACT_STATUS_MAP[a][1]);
-  return mut(() => api('act/' + a, 'POST', { id }), 'Action effectuée');
+const act = async (a, id) => {
+  const key = a + ':' + id;
+  if (_actBusy[key]) return;
+  _actBusy[key] = true;
+  try {
+    if (ACT_STATUS_MAP[a]) {
+      const [kind, st] = ACT_STATUS_MAP[a];
+      rememberResolvedDoc(kind, id, st);
+      if (Array.isArray(A[kind])) {
+        const it = A[kind].find(x => x.id === id);
+        if (it) it.status = st;
+      }
+    }
+    await mut(() => api('act/' + a, 'POST', { id }), 'Action effectuée');
+  } finally {
+    delete _actBusy[key];
+  }
 };
+async function toggleBlockUser(uid, blocked) {
+  if (!U || U.role !== 'admin') return;
+  rememberBlockedUser(uid, blocked);
+  const uObj = (A.users || []).find(x => x.id === uid);
+  if (uObj) uObj.blocked = blocked ? 1 : 0;
+  await mut(() => api('admin/users/' + uid + '/block', 'POST', { blocked }), blocked ? 'Utilisateur bloqué' : 'Utilisateur débloqué');
+}
 const addDoc = async (e, k) => { const o = fd(e); await mut(() => api('c/' + k, 'POST', o), 'Ajouté avec succès'); };
 async function addProduct(e) { const o = fd(e); if (uploadedImg) o.image = uploadedImg; uploadedImg = ''; await mut(() => api('c/products', 'POST', o), 'Produit ajouté'); }
 function delDoc(k, id) {
@@ -3400,11 +3629,13 @@ async function selectAdminChat(threadId) {
   await markChatThreadRead(threadId);
 }
 async function markChatThreadRead(threadId) {
+  const msgIds = (A.chats || []).filter(c => c.thread === threadId && c.sender_role === 'client').map(c => c.id);
+  rememberReadChat(threadId, msgIds);
   const hasUnread = A.chats.some(c => c.thread === threadId && c.sender_role === 'client' && !c.read_admin);
-  if (!hasUnread) { renderAdmin(); return; }
-  rememberReadChat(threadId);
-  await api('chat/read', 'POST', { thread: threadId });
   A.chats.forEach(c => { if (c.thread === threadId) c.read_admin = true; });
+  if (hasUnread) {
+    await fetch('/api/chat/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread: threadId }) }).catch(() => {});
+  }
   renderAdmin();
 }
 function openNewAdminChat() {
@@ -3432,9 +3663,83 @@ async function sendAdminChat(e, threadId) {
   const o = fd(e);
   const att = PENDING_ATT.adminChat;
   if (!o.text && !att) { toast('Écrivez un message ou joignez une image', 'err'); return; }
-  rememberReadChat(threadId);
+  const msgIds = (A.chats || []).filter(c => c.thread === threadId && c.sender_role === 'client').map(c => c.id);
+  rememberReadChat(threadId, msgIds);
   clearAttachment('adminChat', 'adm-chat-att-prev');
-  await mut(() => api('chat', 'POST', { thread: threadId, text: o.text || '', attachment: att || undefined }), 'Réponse envoyée');
+  await mut(async () => {
+    const res = await api('chat', 'POST', { thread: threadId, text: o.text || '', attachment: att || undefined });
+    if (res && res.message) rememberSentChat(res.message);
+  }, 'Réponse envoyée');
+}
+
+// ==================== FIRST-LOGIN INTERACTIVE TUTORIAL ====================
+function getTutorialSteps() {
+  const role = U ? U.role : 'guest';
+  if (role === 'admin') {
+    return [
+      { title: "Bienvenue dans l'Espace Admin", desc: "Pilotez tout Centre l'Excellence depuis un seul tableau de bord moderne.", tips: ["Suivez les connectés en direct, recettes, impayés et absences.", "Utilisez le bouton ☰ Menu Admin sur mobile pour naviguer en 1 clic."] },
+      { title: "Inscriptions, Messages & Chat direct", desc: "Répondez aux parents en temps réel et validez les demandes.", tips: ["Acceptez ou refusez les inscriptions : l'élève est ajouté automatiquement.", "Le Chat en direct marque les conversations lues automatiquement et supporte images/PDF."] },
+      { title: "Emploi du temps (Semaine & Mois) & Salles", desc: "Organisez vos cours par semaine ou par mois avec vos couleurs.", tips: ["Basculez entre Semaine, Mois et Liste dans Séances → Emploi du temps.", "Les profs voient uniquement les salles Libres/Occupées pour demander des séances."] },
+      { title: "Financement & Sheets Excel/CSV", desc: "Facturation mensuelle, dépenses, graphiques et import/export CSV.", tips: ["Générez toutes les factures du mois en 1 clic.", "Exportez ou importez vos élèves, finances et emplois du temps en CSV."] },
+      { title: "Sécurité, Couleurs & Sauvegarde", desc: "Personnalisez votre centre et protégez les accès.", tips: ["Bloquez ou débloquez un utilisateur dans Utilisateurs & Blocage.", "Modifiez les salles, les couleurs Matières/Niveaux et sauvegardez la base dans Paramètres."] },
+    ];
+  }
+  if (role === 'prof') {
+    return [
+      { title: "Bienvenue dans votre Espace Professeur", desc: "Consultez vos heures, vos élèves et vos prochaines séances.", tips: ["Retrouvez votre récapitulatif mensuel d'heures et de séances."] },
+      { title: "Appel & Absences (Règle des 15 min)", desc: "Faites l'appel en 1 clic dès le début de votre séance.", tips: ["Valider l'appel enregistre automatiquement votre présence.", "Les parents reçoivent immédiatement une alerte en cas d'absence ou de retard."] },
+      { title: "Disponibilité des Salles & Demandes", desc: "Proposez de nouvelles séances sur les créneaux libres.", tips: ["La grille affiche les salles Libres (vert) et Occupées sans exposer les autres cours.", "Cliquez sur une case Libre pour pré-remplir et envoyer votre demande à l'Admin."] },
+      { title: "Notifications & Chat direct", desc: "Restez connecté avec l'administration en temps réel.", tips: ["Cliquez sur la cloche en haut pour voir vos alertes et validations de séances."] },
+    ];
+  }
+  return [
+    { title: "Bienvenue sur Centre l'Excellence !", desc: "Votre espace Parent & Élève pour tout suivre en temps réel.", tips: ["Consultez l'état des paiements, crédits et échéances dans Mon Compte.", "Ajoutez un autre enfant directement depuis Mon Compte (+ Ajouter un autre enfant)."] },
+    { title: "Emploi du temps (Semaine & Mois) & Examens", desc: "Ne ratez plus aucun cours ni devoir.", tips: ["Affichez l'emploi du temps par Semaine, par Mois ou en Liste dans Espace Parent & Jeux.", "Suivez les notes et dates d'examens de vos enfants."] },
+    { title: "Jeux Éducatifs (3 Niveaux) & Cadeaux", desc: "Apprenez en vous amusant et gagnez des récompenses !", tips: ["3 niveaux de 30 questions chacun : terminez un niveau pour débloquer un cadeau.", "Réclamez vos bons cadeaux directement dans l'onglet Cadeaux."] },
+    { title: "Chat en direct & Bibliothèque", desc: "Échangez avec le centre et commandez vos manuels.", tips: ["Utilisez le bouton Chat en bas pour envoyer un message ou un justificatif (photo/PDF).", "Commandez des livres et packs de révision dans la Bibliothèque."] },
+  ];
+}
+
+function maybeStartTutorial() {
+  if (!U) return;
+  const key = 'ce_tuto_v1_' + U.id;
+  if (localStorage.getItem(key)) return;
+  startTutorial(false);
+}
+
+function startTutorial(force = false) {
+  tutoStep = 0;
+  renderTutorialModal();
+}
+
+function renderTutorialModal() {
+  const steps = getTutorialSteps();
+  const s = steps[tutoStep] || steps[0];
+  const pct = Math.round(((tutoStep + 1) / steps.length) * 100);
+  openFloatWindow(`Tutoriel — Étape ${tutoStep + 1} / ${steps.length}`, `
+    <div class="tuto-card">
+      <div class="tuto-prog"><div style="width:${pct}%"></div></div>
+      <div class="tuto-dots">${steps.map((_, i) => `<span class="${i === tutoStep ? 'on' : i < tutoStep ? 'done' : ''}"></span>`).join('')}</div>
+      <h3 class="serif" style="font-size:21px;color:var(--navy);margin:12px 0 8px">${esc(s.title)}</h3>
+      <p style="color:var(--muted);font-size:14px;margin:0 0 14px">${esc(s.desc)}</p>
+      <ul class="tuto-list">${s.tips.map(t => `<li>${IC.check} <span>${esc(t)}</span></li>`).join('')}</ul>
+      <div class="tuto-foot">
+        <button class="btn sm ghost" onclick="finishTutorial()">Passer</button>
+        <div style="display:flex;gap:8px">
+          ${tutoStep > 0 ? `<button class="btn sm soft" onclick="prevTutoStep()">‹ Précédent</button>` : ''}
+          ${tutoStep < steps.length - 1
+            ? `<button class="btn sm brand" onclick="nextTutoStep()">Suivant ›</button>`
+            : `<button class="btn sm ok" onclick="finishTutorial()">${IC.check} Commencer</button>`}
+        </div>
+      </div>
+    </div>`, 'sm');
+}
+function nextTutoStep() { tutoStep++; renderTutorialModal(); }
+function prevTutoStep() { if (tutoStep > 0) tutoStep--; renderTutorialModal(); }
+function finishTutorial() {
+  if (U) localStorage.setItem('ce_tuto_v1_' + U.id, '1');
+  closeModal();
+  toast('Tutoriel terminé ! Vous pouvez le revoir à tout moment via le bouton Guide.');
 }
 
 function downloadCsv(filename, headers, rows) {
