@@ -233,11 +233,11 @@ def verify_token(tok):
         return None
 
 
-def add_user(email, name, role, teacher_id, pw):
+def add_user(email, name, role, teacher_id, pw, blocked=0):
     salt = secrets.token_hex(16)
     uid = uuid.uuid4().hex[:10]
-    db.execute('INSERT INTO users VALUES(?,?,?,?,?,?,?)',
-               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt)))
+    db.execute('INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked) VALUES(?,?,?,?,?,?,?,?)',
+               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), int(blocked)))
     db.commit()
     return uid
 
@@ -314,8 +314,8 @@ def restore_snapshot(snap):
     if isinstance(snap.get('users'), list) and snap['users']:
         db.execute('DELETE FROM users')
         for u in snap['users']:
-            db.execute('INSERT OR REPLACE INTO users VALUES(?,?,?,?,?,?,?)',
-                       (u['id'], u['email'], u['name'], u['role'], u.get('teacher_id'), u['salt'], u['hash']))
+            db.execute('INSERT OR REPLACE INTO users(id, email, name, role, teacher_id, salt, hash, blocked) VALUES(?,?,?,?,?,?,?,?)',
+                       (u['id'], u['email'], u['name'], u['role'], u.get('teacher_id'), u['salt'], u['hash'], int(u.get('blocked', 0))))
     if isinstance(snap.get('notifications'), list):
         db.execute('DELETE FROM notifications')
         for n in snap['notifications']:
