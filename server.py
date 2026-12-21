@@ -1,6 +1,7 @@
 """Centre l'Excellence - Modern Web App Server (Python stdlib + SQLite, local & Vercel ready)."""
-import base64, hashlib, hmac, json, mimetypes, os, re, secrets, sqlite3, threading, time, uuid
+import base64, hashlib, hmac, json, mimetypes, os, re, secrets, smtplib, sqlite3, ssl, threading, time, urllib.parse, urllib.request, uuid
 from datetime import date, datetime, timedelta, timezone
+from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -407,6 +408,83 @@ def check_verify_token(tok, kind, value):
         return False
     expected = clean(value, 120).lower() if kind == 'email' else norm_phone(value)
     return data.get('value') == expected
+
+
+def get_messaging_cfg():
+    saved = {}
+    try:
+        r = db.execute("SELECT v FROM settings WHERE k='messaging'").fetchone()
+        if r:
+            saved = json.loads(r['v'])
+    except Exception:
+        saved = {}
+    def _v(env_k, key, default=''):
+        return (os.environ.get(env_k) or saved.get(key) or default).strip()
+    return {
+        'smtp_host': _v('SMTP_HOST', 'smtp_host', 'smtp.gmail.com'),
+        'smtp_port': int(_v('SMTP_PORT', 'smtp_port', '587') or '587'),
+        'smtp_user': _v('SMTP_USER', 'smtp_user', ''),
+        'smtp_pass': _v('SMTP_PASS', 'smtp_pass', ''),
+        'smtp_from': _v('SMTP_FROM', 'smtp_from', ''),
+        'resend_key': _v('RESEND_API_KEY', 'resend_key', ''),
+        'twilio_sid': _v('TWILIO_SID', 'twilio_sid', ''),
+        'twilio_token': _v('TWILIO_TOKEN', 'twilio_token', ''),
+        'twilio_from': _v('TWILIO_FROM', 'twilio_from', ''),
+    }
+
+
+def send_real_email(to_email, subject, text_body):
+    cfg = get_messaging_cfg()
+    sender = cfg['smtp_from'] or cfg['smtp_user'] or site().get('email', 'contact@excellence.tn')
+    if cfg['resend_key']:
+        try:
+            payload = json.dumps({'from': sender, 'to': [to_email], 'subject': subject, 'text': text_body}).encode()
+            req = urllib.request.Request(
+                'https://api.resend.com/emails', data=payload,
+                headers={'Authorization': f"Bearer {cfg['resend_key']}", 'Content-Type': 'application/json'}
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if 200 <= resp.status < 300:
+                    return True, ''
+        except Exception as e:
+            return False, f'Erreur Resend: {e}'
+    if cfg['smtp_user'] and cfg['smtp_pass']:
+        try:
+            msg = EmailMessage()
+            msg['Subject'] = subject
+            msg['From'] = sender
+            msg['To'] = to_email
+            msg.set_content(text_body)
+            port = cfg['smtp_port']
+            if port == 465:
+                with smtplib.SMTP_SSL(cfg['smtp_host'], port, timeout=10, context=ssl.create_default_context()) as s:
+                    s.login(cfg['smtp_user'], cfg['smtp_pass'])
+                    s.send_message(msg)
+            else:
+                with smtplib.SMTP(cfg['smtp_host'], port, timeout=10) as s:
+                    s.starttls(context=ssl.create_default_context())
+                    s.login(cfg['smtp_user'], cfg['smtp_pass'])
+                    s.send_message(msg)
+            return True, ''
+        except Exception as e:
+            return False, f'Erreur SMTP: {e}'
+    return False, 'SMTP / Resend non configuré'
+
+
+def send_real_sms(to_phone, text_body):
+    cfg = get_messaging_cfg()
+    if cfg['twilio_sid'] and cfg['twilio_token'] and cfg['twilio_from']:
+        try:
+            url = f"https://api.twilio.com/2010-04-01/Accounts/{cfg['twilio_sid']}/Messages.json"
+            data = urllib.parse.urlencode({'To': to_phone, 'From': cfg['twilio_from'], 'Body': text_body}).encode()
+            auth = base64.b64encode(f"{cfg['twilio_sid']}:{cfg['twilio_token']}".encode()).decode()
+            req = urllib.request.Request(url, data=data, headers={'Authorization': f'Basic {auth}'})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if 200 <= resp.status < 300:
+                    return True, ''
+        except Exception as e:
+            return False, f'Erreur SMS Twilio: {e}'
+    return False, 'Fournisseur SMS (Twilio) non configuré'
 
 
 def notify(title, body, link='', role=None, user_id=None, nid=None):
@@ -1152,7 +1230,20 @@ class H(BaseHTTPRequestHandler):
             db.execute('INSERT OR REPLACE INTO verify_codes VALUES(?,?,?,?)', (f'{kind}:{norm_val}', kind, code, exp))
             db.commit()
             challenge = sign_token({'kind': kind, 'value': norm_val, 'code': code, 'exp': exp})
-            return self.send(200, {'ok': 1, 'demo_code': code, 'challenge': challenge, 'normalized': norm_val, 'expires_min': 15})
+            cname = site().get('name', "Centre l'Excellence")
+            if kind == 'email':
+                sent, err = send_real_email(
+                    norm_val,
+                    f"{cname} — Code de vérification : {code}",
+                    f"Bonjour,\n\nVotre code de vérification {cname} est : {code}\nCe code est valable pendant 15 minutes.\n\nL'équipe {cname}"
+                )
+            else:
+                sent, err = send_real_sms(norm_val, f"{cname} — Votre code de vérification : {code} (valable 15 min)")
+            res = {'ok': 1, 'sent': sent, 'challenge': challenge, 'normalized': norm_val, 'expires_min': 15}
+            if not sent:
+                res['demo_code'] = code
+                res['reason'] = err
+            return self.send(200, res)
 
         if m == 'POST' and path == 'verify/check':
             b = self.body()
@@ -1765,7 +1856,39 @@ class H(BaseHTTPRequestHandler):
             nitems = [dict(r) for r in rows]
             out['notifications'] = {'items': nitems, 'unread': sum(1 for x in nitems if not x['read'])}
             out['analytics'] = get_live_analytics(include_users=True)
+            mcfg = get_messaging_cfg()
+            out['messaging_status'] = {
+                'email_ready': bool(mcfg['resend_key'] or (mcfg['smtp_user'] and mcfg['smtp_pass'])),
+                'sms_ready': bool(mcfg['twilio_sid'] and mcfg['twilio_token'] and mcfg['twilio_from']),
+                'smtp_host': mcfg['smtp_host'],
+                'smtp_port': mcfg['smtp_port'],
+                'smtp_user': mcfg['smtp_user'],
+                'smtp_from': mcfg['smtp_from'],
+                'twilio_sid': mcfg['twilio_sid'],
+                'twilio_from': mcfg['twilio_from'],
+            }
             return self.send(200, out)
+
+        if m == 'PUT' and path == 'admin/messaging':
+            b = self.body()
+            cur = {}
+            try:
+                r = db.execute("SELECT v FROM settings WHERE k='messaging'").fetchone()
+                if r:
+                    cur = json.loads(r['v'])
+            except Exception:
+                cur = {}
+            for k in ('smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_from', 'resend_key', 'twilio_sid', 'twilio_token', 'twilio_from'):
+                if k in b and str(b.get(k) or '').strip() != '':
+                    cur[k] = clean(b.get(k), 200)
+            db.execute("INSERT OR REPLACE INTO settings VALUES('messaging',?)", (json.dumps(cur),))
+            db.commit()
+            mcfg = get_messaging_cfg()
+            return self.send(200, {
+                'ok': 1,
+                'email_ready': bool(mcfg['resend_key'] or (mcfg['smtp_user'] and mcfg['smtp_pass'])),
+                'sms_ready': bool(mcfg['twilio_sid'] and mcfg['twilio_token'] and mcfg['twilio_from']),
+            })
 
         if m == 'POST' and path.startswith('admin/users/') and path.endswith('/block'):
             uid = path.split('/')[2]

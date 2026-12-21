@@ -102,7 +102,9 @@ function renderVerifyBox(kind, prefix) {
   if (st.pending && st.val === (kind === 'email' ? val.toLowerCase() : normPhoneClient(val))) {
     box.innerHTML = `
       <div class="verify-otp-box">
-        <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Code envoyé (15 min) : <b style="color:var(--brand);letter-spacing:2px;font-size:14px">${esc(st.demoCode)}</b></div>
+        ${st.sent
+          ? `<div style="font-size:12.5px;color:var(--ok);font-weight:700;margin-bottom:6px">✓ Code envoyé ${kind === 'email' ? 'à votre adresse email' : 'par SMS sur votre numéro'} ! Vérifiez votre ${kind === 'email' ? 'boîte de réception (ou spams)' : 'téléphone'}.</div>`
+          : `<div style="font-size:12px;color:var(--muted);margin-bottom:6px">Mode démo (${kind === 'email' ? 'SMTP' : 'SMS'} non configuré) — Code : <b style="color:var(--brand);letter-spacing:2px;font-size:14px">${esc(st.demoCode)}</b> <button type="button" class="btn sm ghost" style="padding:2px 7px;font-size:11px;margin-left:4px" onclick="document.getElementById('${prefix}-${kind}-code').value=${jse(st.demoCode)}">Remplir</button></div>`}
         <div style="display:flex;gap:6px">
           <input id="${prefix}-${kind}-code" maxlength="6" placeholder="Code à 6 chiffres" style="flex:1;padding:7px 10px">
           <button type="button" class="btn sm ok" onclick="confirmVerifyCode(${jse(kind)},${jse(prefix)})">Confirmer</button>
@@ -126,9 +128,9 @@ async function sendVerifyCode(kind, prefix) {
   if (kind === 'email' && !isValidEmailClient(val)) { toast('Adresse email invalide (ex: nom@domaine.com)', 'err'); inp.focus(); return; }
   if (kind === 'phone' && !isValidPhoneClient(val)) { toast('Numéro invalide (ex: 22 123 456 ou +216 55 123 456)', 'err'); inp.focus(); return; }
   const res = await api('verify/send', 'POST', { kind, value: val });
-  VERIFY_STATE[kind] = { val: res.normalized, token: '', challenge: res.challenge, demoCode: res.demo_code, pending: true };
+  VERIFY_STATE[kind] = { val: res.normalized, token: '', challenge: res.challenge, demoCode: res.demo_code || '', sent: !!res.sent, pending: true };
   renderVerifyBox(kind, prefix);
-  toast(`Code de vérification ${kind === 'email' ? 'email' : 'téléphone'} généré !`);
+  toast(res.sent ? `Code envoyé ${kind === 'email' ? 'sur votre email' : 'par SMS'} !` : `Code généré en mode démo (${kind === 'email' ? 'SMTP' : 'SMS'} non configuré)`);
 }
 async function confirmVerifyCode(kind, prefix) {
   const inp = document.getElementById(`${prefix}-${kind}-inp`);
@@ -2857,6 +2859,7 @@ async function loadAll() {
   ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests'].forEach(k => { A[k] = d[k] || []; });
   A.chat_contacts = d.chat_contacts || [];
   A.users = d.users || [];
+  A.messaging_status = d.messaging_status || {};
   if (d.analytics) { A.analytics = d.analytics; LIVE = { ...LIVE, ...d.analytics }; }
   if (d.site) S = d.site;
   P = A.products;
@@ -3645,6 +3648,29 @@ const AV = {
       </div>
 
       <div class="card" style="margin-bottom:20px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <div>
+            <h3>Envoi réel des codes de vérification (Email SMTP & SMS)</h3>
+            <p style="color:var(--muted);font-size:13px;margin:4px 0 0">Configurez Gmail SMTP (avec mot de passe d'application) et/ou Twilio SMS (ou ajoutez-les dans Vercel Environment Variables) pour envoyer les vrais codes par email et SMS.</p>
+          </div>
+          <div style="display:flex;gap:6px">
+            <span class="chip ${A.messaging_status?.email_ready ? 'ok' : 'gold'}">Email : ${A.messaging_status?.email_ready ? 'Actif' : 'Mode démo'}</span>
+            <span class="chip ${A.messaging_status?.sms_ready ? 'ok' : 'gold'}">SMS : ${A.messaging_status?.sms_ready ? 'Actif' : 'Mode démo'}</span>
+          </div>
+        </div>
+        <form class="form-grid" onsubmit="saveMessagingConfig(event)">
+          <div class="field"><label>Serveur SMTP (ex: smtp.gmail.com)</label><input name="smtp_host" value="${esc(A.messaging_status?.smtp_host || 'smtp.gmail.com')}"></div>
+          <div class="field"><label>Port SMTP (587 ou 465)</label><input name="smtp_port" value="${esc(A.messaging_status?.smtp_port || '587')}"></div>
+          <div class="field"><label>Email SMTP (ex: centre@gmail.com)</label><input name="smtp_user" value="${esc(A.messaging_status?.smtp_user || '')}" placeholder="votre-email@gmail.com"></div>
+          <div class="field"><label>Mot de passe d'application SMTP</label><input type="password" name="smtp_pass" placeholder="Laisser vide pour ne pas modifier"></div>
+          <div class="field"><label>Twilio Account SID (SMS)</label><input name="twilio_sid" value="${esc(A.messaging_status?.twilio_sid || '')}" placeholder="ACxxxxxxxx..."></div>
+          <div class="field"><label>Twilio Auth Token (SMS)</label><input type="password" name="twilio_token" placeholder="Laisser vide pour ne pas modifier"></div>
+          <div class="field"><label>Numéro expéditeur Twilio (SMS)</label><input name="twilio_from" value="${esc(A.messaging_status?.twilio_from || '')}" placeholder="+1xxxxxxxxxx"></div>
+          <div class="field" style="justify-content:end"><button class="btn brand">Enregistrer Email / SMS</button></div>
+        </form>
+      </div>
+
+      <div class="card" style="margin-bottom:20px">
         <h3 style="margin-bottom:8px">Sauvegarde & Synchronisation (Local ↔ En ligne)</h3>
         <p style="color:var(--muted);font-size:13.5px;margin:0 0 14px">Exportez toutes vos données (élèves, profs, séances, factures, paiements, emploi du temps) en un fichier JSON, restaurez-les sur votre serveur local ou en ligne, ou utilisez <code>python sync_local.py pull / push</code>.</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
@@ -3885,6 +3911,10 @@ async function addNewBranch(e) {
   S = await api('site', 'PUT', { branch_subjects: cur });
   toast(`Branche "${b}" ajoutée`);
   renderAdmin();
+}
+async function saveMessagingConfig(e) {
+  const o = fd(e);
+  await mut(() => api('admin/messaging', 'PUT', o), 'Configuration Email / SMS enregistrée !');
 }
 async function downloadFullBackup() {
   const snap = await api('backup/export');
