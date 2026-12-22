@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+import http.client
 try:
     from pywebpush import webpush, WebPushException
     from py_vapid import Vapid
@@ -53,7 +54,7 @@ class _PgCursor:
 
 
 class SupabaseDB:
-    """Drop-in sqlite3-compatible adapter backed by Supabase Postgres (via authenticated ce_exec RPC)."""
+    """Drop-in sqlite3-compatible adapter backed by Supabase Postgres (keep-alive HTTPS + ce_exec RPC)."""
 
     _UPSERT_META = {
         'docs': ('kind,id', ['kind', 'id', 'json']),
@@ -65,6 +66,16 @@ class SupabaseDB:
         'verify_codes': ('target', ['target', 'kind', 'code', 'exp']),
         'push_subs': ('endpoint', ['user_id', 'role', 'endpoint', 'sub_json', 'updated']),
     }
+
+    def __init__(self):
+        p = urlparse(SUPABASE_URL)
+        self._host = p.netloc
+        self._conn = None
+
+    def _get_conn(self):
+        if self._conn is None:
+            self._conn = http.client.HTTPSConnection(self._host, timeout=15)
+        return self._conn
 
     def _translate(self, sql, params):
         s = sql.strip()
@@ -113,24 +124,32 @@ class SupabaseDB:
     def execute(self, sql, params=()):
         pg_sql, pg_params = self._translate(sql, params)
         body = json.dumps({'p_secret': SUPABASE_RPC_SECRET, 'p_sql': pg_sql, 'p_params': pg_params}).encode()
-        req = urllib.request.Request(
-            f'{SUPABASE_URL}/rest/v1/rpc/ce_exec',
-            data=body,
-            headers={
-                'apikey': SUPABASE_KEY,
-                'Authorization': f'Bearer {SUPABASE_KEY}',
-                'Content-Type': 'application/json',
-            },
-            method='POST',
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                rows = json.loads(resp.read().decode('utf-8') or '[]')
+        hdrs = {
+            'apikey': SUPABASE_KEY,
+            'Authorization': f'Bearer {SUPABASE_KEY}',
+            'Content-Type': 'application/json',
+            'Connection': 'keep-alive',
+        }
+        for attempt in range(2):
+            try:
+                conn = self._get_conn()
+                conn.request('POST', '/rest/v1/rpc/ce_exec', body=body, headers=hdrs)
+                resp = conn.getresponse()
+                raw = resp.read().decode('utf-8', 'ignore')
+                if resp.status >= 400:
+                    print('SUPABASE SQL ERR:', resp.status, pg_sql[:120], raw[:300])
+                    raise RuntimeError(f'Supabase SQL error {resp.status}: {raw[:300]}')
+                rows = json.loads(raw or '[]')
                 return _PgCursor(rows if isinstance(rows, list) else [])
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode('utf-8', 'ignore')[:400]
-            print('SUPABASE SQL ERR:', e.code, pg_sql[:120], err_body)
-            raise RuntimeError(f'Supabase SQL error {e.code}: {err_body}')
+            except (http.client.HTTPException, OSError):
+                try:
+                    if self._conn:
+                        self._conn.close()
+                except Exception:
+                    pass
+                self._conn = None
+                if attempt == 1:
+                    raise
 
     def executescript(self, _script):
         return None
@@ -404,6 +423,15 @@ def put(kind, doc):
 
 def lst(kind):
     return [json.loads(r['json']) for r in db.execute('SELECT json FROM docs WHERE kind=? ORDER BY rowid', (kind,))]
+
+
+def lst_all():
+    out = {k: [] for k in KINDS}
+    for r in db.execute('SELECT kind, json FROM docs ORDER BY rowid').fetchall():
+        k = r['kind']
+        if k in out:
+            out[k].append(json.loads(r['json']))
+    return out
 
 
 def get(kind, id):
@@ -1278,7 +1306,8 @@ class H(BaseHTTPRequestHandler):
 
         # ----- PUBLIC -----
         if m == 'GET' and path == 'public':
-            prods = lst('products')
+            all_d = lst_all()
+            prods = all_d['products']
             hdrs = {'Set-Cookie': 'sid=; Path=/; Max-Age=0'} if self._blocked_user else {}
             return self.send(200, {
                 'site': site(),
@@ -1287,7 +1316,7 @@ class H(BaseHTTPRequestHandler):
                 'tips': DEFAULT_TIPS,
                 'testimonials': DEFAULT_TESTIMONIALS,
                 'faq': DEFAULT_FAQ,
-                'stats': {'products': len(prods), 'teachers': len(lst('teachers')), 'students': len(lst('students'))},
+                'stats': {'products': len(prods), 'teachers': len(all_d['teachers']), 'students': len(all_d['students'])},
                 'live': get_live_analytics(include_users=False),
                 'user': self.pub(u) if u else None,
                 'blocked_notice': bool(self._blocked_user),
@@ -2152,7 +2181,7 @@ class H(BaseHTTPRequestHandler):
         # Single batched endpoint so Admin never spawns 9 concurrent serverless containers
         if m == 'GET' and path == 'admin/all':
             sync_auto_teacher_absences()
-            out = {k: lst(k) for k in KINDS}
+            out = lst_all()
             out['site'] = site()
             online_uids = {r['user_id'] for r in db.execute('SELECT DISTINCT user_id FROM presence WHERE user_id IS NOT NULL AND last_seen>?', (time.time() - 95,)).fetchall()}
             out['online_user_ids'] = list(online_uids)
