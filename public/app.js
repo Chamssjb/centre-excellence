@@ -1065,7 +1065,7 @@ function notifDropdown() {
   const hasRead = NOTIFS.items.some(n => n.read);
   const bgPerm = ('Notification' in window) ? Notification.permission : 'unsupported';
   const bgBar = bgPerm === 'granted'
-    ? `<div class="bg-notif-bar"><span style="color:var(--ok);font-weight:700">● Notifications arrière-plan actives</span></div>`
+    ? `<div class="bg-notif-bar"><span style="color:var(--ok);font-weight:700">● Push arrière-plan actif</span><button class="btn sm ghost" onclick="testWebPushNow()">Tester</button></div>`
     : bgPerm !== 'unsupported'
       ? `<div class="bg-notif-bar"><span style="color:var(--muted)">Recevoir en arrière-plan</span><button class="btn sm brand" onclick="requestBgNotifs()">Autoriser</button></div>`
       : '';
@@ -4717,6 +4717,12 @@ async function unsubscribeWebPush() {
     const sub = await reg.pushManager.getSubscription();
     if (sub) await sub.unsubscribe();
   } catch {}
+}
+async function testWebPushNow() {
+  await registerWebPush();
+  const r = await api('push/test', 'POST', {});
+  if (r.sent > 0) toast('Push envoyé sur votre téléphone !');
+  else toast('Aucun appareil abonné (autorisez les notifications puis réessayez)', 'err');
 }
 
 setInterval(pollIncomingCall, 1500);

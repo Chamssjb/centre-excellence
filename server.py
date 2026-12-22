@@ -6,12 +6,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 try:
     from pywebpush import webpush, WebPushException
+    from py_vapid import Vapid
     HAS_WEBPUSH = True
 except Exception:
     HAS_WEBPUSH = False
 
 VAPID_PUBLIC_KEY = os.environ.get('VAPID_PUBLIC_KEY', 'BGjZ_0rJZ78q7Doj82EoYlHFPLACe8F1Vugy7Oy70YW2HCRW2Np7wjxVoZo-MeIb8p2EmKS2drpQtqPiM0GYK6w')
 VAPID_PRIVATE_KEY = os.environ.get('VAPID_PRIVATE_KEY', 'U9yUE5PoZOILh0H603btLN3ogfcrDoO8f27YxC2Ew_M')
+_VAPID_OBJ = None
+if HAS_WEBPUSH and VAPID_PRIVATE_KEY:
+    try:
+        _VAPID_OBJ = Vapid.from_raw(VAPID_PRIVATE_KEY.encode())
+    except Exception as _ve:
+        print('VAPID INIT ERR:', _ve)
+        _VAPID_OBJ = None
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 IS_VERCEL = bool(os.environ.get('VERCEL'))
@@ -497,31 +505,35 @@ def send_real_sms(to_phone, text_body):
 
 
 def send_web_push(title, body, link='#/', user_id=None, role=None, extra=None):
-    if not HAS_WEBPUSH or not VAPID_PRIVATE_KEY:
-        return
+    if not HAS_WEBPUSH or not _VAPID_OBJ:
+        return 0
     try:
         if user_id:
             rows = db.execute('SELECT endpoint, sub_json FROM push_subs WHERE user_id=?', (user_id,)).fetchall()
         elif role:
             rows = db.execute('SELECT endpoint, sub_json FROM push_subs WHERE role=?', (role,)).fetchall()
         else:
-            return
+            return 0
         if not rows:
-            return
+            return 0
         payload = json.dumps({'title': title, 'body': body, 'link': link, **(extra or {})})
         subs = [(r['endpoint'], json.loads(r['sub_json'])) for r in rows]
+        sent_cnt = [0]
         def _send_all():
             for ep, sub in subs:
                 try:
                     webpush(
                         subscription_info=sub,
                         data=payload,
-                        vapid_private_key=VAPID_PRIVATE_KEY,
+                        vapid_private_key=_VAPID_OBJ,
                         vapid_claims={'sub': 'mailto:contact@excellence.tn'},
-                        ttl=60,
-                        timeout=4,
+                        headers={'Urgency': 'high'},
+                        ttl=120,
+                        timeout=5,
                     )
+                    sent_cnt[0] += 1
                 except Exception as e:
+                    print('WEBPUSH ERR:', type(e).__name__, str(e)[:180])
                     code = getattr(getattr(e, 'response', None), 'status_code', 0)
                     if code in (404, 410):
                         with lock:
@@ -534,8 +546,10 @@ def send_web_push(title, body, link='#/', user_id=None, role=None, extra=None):
             _send_all()
         else:
             threading.Thread(target=_send_all, daemon=True).start()
-    except Exception:
-        pass
+        return sent_cnt[0]
+    except Exception as e:
+        print('WEBPUSH OUTER ERR:', e)
+        return 0
 
 
 def notify(title, body, link='', role=None, user_id=None, nid=None):
@@ -1603,6 +1617,10 @@ class H(BaseHTTPRequestHandler):
             db.execute('DELETE FROM push_subs WHERE user_id=?', (u['id'],))
             db.commit()
             return self.send(200, {'ok': 1})
+
+        if m == 'POST' and path == 'push/test':
+            cnt = send_web_push("Centre l'Excellence", "Test Push réussi ! Les notifications fonctionnent même app fermée.", '#/', user_id=u['id'])
+            return self.send(200, {'ok': 1, 'sent': cnt})
 
         # ----- VOICE CALLS (WebRTC signaling over polling + Online-only ring enforcement) -----
         if path.startswith('call/'):
