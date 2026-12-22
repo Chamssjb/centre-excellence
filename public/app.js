@@ -49,7 +49,7 @@ const IC = {
 };
 
 // App State
-let S = {}, P = [], PROGS = [], TIPS = [], TESTIS = [], FAQS = [], STATS = {}, U = null;
+let S = {}, P = [], PROGS = [], TIPS = [], TESTIS = [], FAQS = [], STATS = {}, U = null, VAPID_PUB = '';
 let LIVE = { online_count: 1, views_total: 0, views_today: 0, unique_today: 0, product_views: {}, online_users: [], by_page: [], by_day: [] };
 let PENDING_ATT = { chat: null, adminChat: null, contact: null, reg: null };
 let NOTIFS = { items: [], unread: 0 }, notifOpen = false, cartOpen = false;
@@ -610,6 +610,7 @@ async function requestBgNotifs() {
   const perm = await Notification.requestPermission();
   if (perm === 'granted') {
     toast('Notifications en arrière-plan activées !');
+    registerWebPush().catch(() => {});
     showSystemNotification("Centre l'Excellence", "Les notifications en arrière-plan sont maintenant actives.", '#/');
   } else {
     toast('Permission refusée dans les paramètres du navigateur', 'err');
@@ -736,6 +737,7 @@ async function allowMandatoryNotifs() {
     localStorage.setItem('notif_gate_done', '1');
     $('#install-root').innerHTML = '';
     toast('Notifications autorisées !');
+    registerWebPush().catch(() => {});
     showSystemNotification("Centre l'Excellence", "Notifications activées avec succès !", '#/');
   } else if (perm === 'denied') {
     localStorage.setItem('notif_gate_done', '1');
@@ -867,6 +869,7 @@ async function boot() {
     const d = await fetchPublicWithRetry(2);
     S = d.site || {}; P = d.products || []; PROGS = d.programs || []; TIPS = d.tips || [];
     TESTIS = d.testimonials || []; FAQS = d.faq || []; STATS = d.stats || {}; U = d.user;
+    VAPID_PUB = d.vapid_public_key || '';
     if (d.live) LIVE = { ...LIVE, ...d.live };
     // Clamp cart quantities to current stock
     Object.keys(cart).forEach(id => {
@@ -881,9 +884,10 @@ async function boot() {
     (async () => {
       try { if (U) await syncResolvedToServer(); } catch {}
       try { await refreshNotifs(); } catch {}
+      try { if (U) await registerWebPush(); } catch {}
     })();
-    setInterval(refreshNotifs, 20000);
-    if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 25000);
+    setInterval(refreshNotifs, 5000);
+    if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 18000);
   } catch (e) {
     $('#view').innerHTML = '<div class="wrap" style="padding:80px 20px;text-align:center"><h2>Connexion au serveur impossible</h2><p style="color:var(--muted);margin:10px 0 18px">Le serveur redémarre, veuillez réessayer dans quelques secondes.</p><button class="btn brand" onclick="location.reload()">Réessayer</button></div>';
   }
@@ -1015,7 +1019,7 @@ async function openChat() {
       </form>
     </div>`, 'sm');
   await refreshChatWidget();
-  chatTimer = setInterval(refreshChatWidget, 6000);
+  chatTimer = setInterval(refreshChatWidget, 2500);
 }
 async function refreshChatWidget() {
   const box = $('#chat-msgs'); if (!box) return;
@@ -1152,6 +1156,7 @@ async function logout() {
   stopRingtone();
   if (typeof stopCallVibration === 'function') stopCallVibration();
   if (typeof clearSwCallNotif === 'function') clearSwCallNotif();
+  try { await unsubscribeWebPush(); } catch {}
   await api('logout', 'POST');
   U = null; A = {}; PORTAL = null; NOTIFS = { items: [], unread: 0 };
   toast('Déconnecté');
@@ -1726,6 +1731,7 @@ async function doSignup(e) { const o = fd(e); await api('signup', 'POST', o); co
 async function quickLogin(email, password) { const d = await api('login', 'POST', { email, password }); finishLogin(d.user, false); }
 async function finishLogin(user, isNewAccount = false) {
   U = user; PORTAL = null; closeModal(); await refreshNotifs();
+  registerWebPush().catch(() => {});
   toast('Bienvenue ' + U.name);
   if (pendingInscription && U.role === 'client') {
     pendingInscription = false;
@@ -4677,11 +4683,47 @@ async function pollIncomingCall() {
       </div>`, 'Appel entrant');
   } catch {}
 }
-setInterval(pollIncomingCall, 3500);
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - base64String.length % 4) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = atob(base64);
+  return Uint8Array.from([...rawData].map(c => c.charCodeAt(0)));
+}
+async function registerWebPush() {
+  if (!U || !VAPID_PUB || !('serviceWorker' in navigator) || !('PushManager' in window)) return;
+  if ('Notification' in window && Notification.permission !== 'granted') return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUB),
+      });
+    }
+    if (sub) {
+      await fetch('/api/push/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(sub.toJSON()),
+      });
+    }
+  } catch {}
+}
+async function unsubscribeWebPush() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) await sub.unsubscribe();
+  } catch {}
+}
+
+setInterval(pollIncomingCall, 1500);
 
 // Admin chat tab: live refresh (without wiping what is being typed)
 setInterval(async () => {
   if (!U || U.role !== 'admin' || atab !== 'chat' || document.hidden) return;
   if (document.activeElement && document.activeElement.closest && document.activeElement.closest('#am')) return;
   try { await loadAll(); await renderAdmin(); } catch {}
-}, 6000);
+}, 2500);

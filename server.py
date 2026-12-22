@@ -4,6 +4,14 @@ from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+try:
+    from pywebpush import webpush, WebPushException
+    HAS_WEBPUSH = True
+except Exception:
+    HAS_WEBPUSH = False
+
+VAPID_PUBLIC_KEY = os.environ.get('VAPID_PUBLIC_KEY', 'BGjZ_0rJZ78q7Doj82EoYlHFPLACe8F1Vugy7Oy70YW2HCRW2Np7wjxVoZo-MeIb8p2EmKS2drpQtqPiM0GYK6w')
+VAPID_PRIVATE_KEY = os.environ.get('VAPID_PRIVATE_KEY', 'U9yUE5PoZOILh0H603btLN3ogfcrDoO8f27YxC2Ew_M')
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 IS_VERCEL = bool(os.environ.get('VERCEL'))
@@ -488,11 +496,56 @@ def send_real_sms(to_phone, text_body):
     return False, 'Fournisseur SMS (Twilio) non configuré'
 
 
+def send_web_push(title, body, link='#/', user_id=None, role=None, extra=None):
+    if not HAS_WEBPUSH or not VAPID_PRIVATE_KEY:
+        return
+    try:
+        if user_id:
+            rows = db.execute('SELECT endpoint, sub_json FROM push_subs WHERE user_id=?', (user_id,)).fetchall()
+        elif role:
+            rows = db.execute('SELECT endpoint, sub_json FROM push_subs WHERE role=?', (role,)).fetchall()
+        else:
+            return
+        if not rows:
+            return
+        payload = json.dumps({'title': title, 'body': body, 'link': link, **(extra or {})})
+        subs = [(r['endpoint'], json.loads(r['sub_json'])) for r in rows]
+        def _send_all():
+            for ep, sub in subs:
+                try:
+                    webpush(
+                        subscription_info=sub,
+                        data=payload,
+                        vapid_private_key=VAPID_PRIVATE_KEY,
+                        vapid_claims={'sub': 'mailto:contact@excellence.tn'},
+                        ttl=60,
+                        timeout=4,
+                    )
+                except Exception as e:
+                    code = getattr(getattr(e, 'response', None), 'status_code', 0)
+                    if code in (404, 410):
+                        with lock:
+                            try:
+                                db.execute('DELETE FROM push_subs WHERE endpoint=?', (ep,))
+                                db.commit()
+                            except Exception:
+                                pass
+        if IS_VERCEL:
+            _send_all()
+        else:
+            threading.Thread(target=_send_all, daemon=True).start()
+    except Exception:
+        pass
+
+
 def notify(title, body, link='', role=None, user_id=None, nid=None):
+    is_demo = bool(nid)
     nid = nid or uuid.uuid4().hex[:10]
     db.execute('INSERT OR IGNORE INTO notifications VALUES(?,?,?,?,?,?,0,?)',
                (nid, user_id, role, title, body, link, now_iso()))
     db.commit()
+    if not is_demo:
+        send_web_push(title, body, link or '#/', user_id=user_id, role=role)
 
 
 def sanitize_attachment(att):
@@ -744,10 +797,16 @@ def init():
     CREATE TABLE IF NOT EXISTS reset_codes(email TEXT PRIMARY KEY, code TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS verify_codes(target TEXT PRIMARY KEY, kind TEXT, code TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, thread TEXT, name TEXT, initiator TEXT, status TEXT, offer TEXT, answer TEXT, created REAL, updated REAL);
-    CREATE TABLE IF NOT EXISTS push_subs(user_id TEXT, endpoint TEXT PRIMARY KEY, sub_json TEXT, updated REAL);
+    CREATE TABLE IF NOT EXISTS push_subs(user_id TEXT, role TEXT, endpoint TEXT PRIMARY KEY, sub_json TEXT, updated REAL);
     CREATE TABLE IF NOT EXISTS presence(sid TEXT PRIMARY KEY, user_id TEXT, name TEXT, email TEXT, role TEXT, page TEXT, device TEXT, last_seen REAL);
     CREATE TABLE IF NOT EXISTS views(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, page TEXT, sid TEXT, target_id TEXT, created_at TEXT);
     ''')
+    try:
+        pcols = [r['name'] for r in db.execute('PRAGMA table_info(push_subs)').fetchall()]
+        if 'role' not in pcols:
+            db.execute("ALTER TABLE push_subs ADD COLUMN role TEXT DEFAULT 'client'")
+    except Exception:
+        pass
     try:
         cols = [r['name'] for r in db.execute('PRAGMA table_info(users)').fetchall()]
         if 'blocked' not in cols:
@@ -1105,6 +1164,7 @@ class H(BaseHTTPRequestHandler):
                 'live': get_live_analytics(include_users=False),
                 'user': self.pub(u) if u else None,
                 'blocked_notice': bool(self._blocked_user),
+                'vapid_public_key': VAPID_PUBLIC_KEY if HAS_WEBPUSH else '',
             }, hdrs)
 
         if m == 'POST' and path == 'ping':
@@ -1534,7 +1594,8 @@ class H(BaseHTTPRequestHandler):
             b = self.body()
             ep = clean(b.get('endpoint'), 500)
             if ep:
-                db.execute('INSERT OR REPLACE INTO push_subs VALUES(?,?,?,?)', (u['id'], ep, json.dumps(b), time.time()))
+                db.execute('INSERT OR REPLACE INTO push_subs(user_id, role, endpoint, sub_json, updated) VALUES(?,?,?,?,?)',
+                           (u['id'], u['role'], ep, json.dumps(b), time.time()))
                 db.commit()
             return self.send(200, {'ok': 1})
 
@@ -1560,8 +1621,10 @@ class H(BaseHTTPRequestHandler):
             def _is_online_user(uid=None, role=None):
                 cutoff = now_t - 95
                 if role:
-                    return bool(db.execute('SELECT 1 FROM presence WHERE role=? AND last_seen>?', (role, cutoff)).fetchone())
-                return bool(db.execute('SELECT 1 FROM presence WHERE user_id=? AND last_seen>?', (uid, cutoff)).fetchone())
+                    return bool(db.execute('SELECT 1 FROM presence WHERE role=? AND last_seen>?', (role, cutoff)).fetchone()
+                                or db.execute('SELECT 1 FROM push_subs WHERE role=?', (role,)).fetchone())
+                return bool(db.execute('SELECT 1 FROM presence WHERE user_id=? AND last_seen>?', (uid, cutoff)).fetchone()
+                            or db.execute('SELECT 1 FROM push_subs WHERE user_id=?', (uid,)).fetchone())
 
             if m == 'POST' and path == 'call/start':
                 b = self.body()
@@ -1586,8 +1649,10 @@ class H(BaseHTTPRequestHandler):
                 db.commit()
                 if initiator == 'client':
                     notify('Appel vocal entrant', f'{name} vous appelle (Chat en direct).', '#/admin/chat', role='admin')
+                    send_web_push(f'📞 Appel vocal — {name}', 'Appel vocal entrant — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': cid})
                 else:
                     notify('Appel vocal du centre', "Le centre vous appelle. Ouvrez l'application pour répondre.", '#/account', user_id=thread)
+                    send_web_push("📞 Appel vocal — Centre l'Excellence", 'Le centre vous appelle — Appuyez pour répondre', '#/account', user_id=thread, extra={'type': 'incoming_call', 'call_id': cid})
                 return self.send(200, {'ok': 1, 'id': cid})
 
             if m == 'GET' and path == 'call/poll':
