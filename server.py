@@ -159,6 +159,29 @@ class SupabaseDB:
                 if attempt == 1:
                     raise
 
+    def rpc(self, fn_name, payload):
+        body = json.dumps({'p_secret': SUPABASE_RPC_SECRET, **payload}).encode()
+        hdrs = {
+            'apikey': SUPABASE_KEY,
+            'Authorization': f'Bearer {SUPABASE_KEY}',
+            'Content-Type': 'application/json',
+            'Connection': 'keep-alive',
+        }
+        for attempt in range(2):
+            try:
+                conn = self._get_conn()
+                conn.request('POST', f'/rest/v1/rpc/{fn_name}', body=body, headers=hdrs)
+                resp = conn.getresponse()
+                raw = resp.read().decode('utf-8', 'ignore')
+                if resp.status >= 400:
+                    print('SUPABASE RPC ERR:', fn_name, resp.status, raw[:300])
+                    raise RuntimeError(f'Supabase RPC error {resp.status}: {raw[:300]}')
+                return json.loads(raw or '{}')
+            except (http.client.HTTPException, OSError):
+                self.close_conn()
+                if attempt == 1:
+                    raise
+
     def executescript(self, _script):
         return None
 
@@ -496,11 +519,8 @@ def _cache_clear(prefix=None):
             _MEM_CACHE.pop(k, None)
 
 
-def site():
-    cached = _cache_get('site', 15)
-    if cached is not None:
-        return dict(cached)
-    s = json.loads(db.execute("SELECT v FROM settings WHERE k='site'").fetchone()['v'])
+def normalize_site_dict(s):
+    s = dict(s or {})
     for k, v in DEFAULT_SITE.items():
         s.setdefault(k, v)
     rc, rl = normalize_rooms(s.get('rooms_count', len(s.get('rooms') or []) or 5), s.get('rooms'))
@@ -520,7 +540,15 @@ def site():
         s['branch_subjects'] = bs_clean or dict(DEFAULT_SITE['branch_subjects'])
     else:
         s['branch_subjects'] = dict(DEFAULT_SITE['branch_subjects'])
-    return dict(_cache_set('site', s))
+    return s
+
+
+def site():
+    cached = _cache_get('site', 15)
+    if cached is not None:
+        return dict(cached)
+    s = json.loads(db.execute("SELECT v FROM settings WHERE k='site'").fetchone()['v'])
+    return dict(_cache_set('site', normalize_site_dict(s)))
 
 
 def export_snapshot():
@@ -1285,14 +1313,17 @@ class H(BaseHTTPRequestHandler):
         # Stateless HMAC token (works reliably across Vercel serverless instances)
         data = verify_token(tok)
         if data:
-            r = db.execute('SELECT * FROM users WHERE email=?', (data.get('email', ''),)).fetchone()
-            if r:
-                d = dict(r)
-                if d.get('blocked'):
-                    self._blocked_user = True
-                    return None
-                return d
-            return data
+            em = data.get('email', '')
+            ukey = 'u:' + em
+            d = _cache_get(ukey, 15)
+            if d is None:
+                r = db.execute('SELECT * FROM users WHERE email=?', (em,)).fetchone()
+                d = dict(r) if r else data
+                _cache_set(ukey, d)
+            if d.get('blocked'):
+                self._blocked_user = True
+                return None
+            return d
         # Fallback to DB session table
         r = db.execute('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.exp>?',
                        (tok, time.time())).fetchone()
@@ -1368,9 +1399,26 @@ class H(BaseHTTPRequestHandler):
 
         # ----- PUBLIC -----
         if m == 'GET' and path == 'public':
+            hdrs = {'Set-Cookie': 'sid=; Path=/; Max-Age=0'} if self._blocked_user else {}
+            if USE_SUPABASE:
+                b = db.rpc('ce_public_bundle', {'p_today': today()})
+                s_norm = normalize_site_dict(b.get('site'))
+                _cache_set('site', s_norm)
+                return self.send(200, {
+                    'site': s_norm,
+                    'products': b.get('products') or [],
+                    'programs': DEFAULT_PROGRAMS,
+                    'tips': DEFAULT_TIPS,
+                    'testimonials': DEFAULT_TESTIMONIALS,
+                    'faq': DEFAULT_FAQ,
+                    'stats': b.get('stats') or {},
+                    'live': b.get('live') or {},
+                    'user': self.pub(u) if u else None,
+                    'blocked_notice': bool(self._blocked_user),
+                    'vapid_public_key': VAPID_PUBLIC_KEY if HAS_WEBPUSH else '',
+                }, hdrs)
             all_d = lst_all()
             prods = all_d['products']
-            hdrs = {'Set-Cookie': 'sid=; Path=/; Max-Age=0'} if self._blocked_user else {}
             return self.send(200, {
                 'site': site(),
                 'products': prods,
@@ -1872,10 +1920,8 @@ class H(BaseHTTPRequestHandler):
                 db.execute('INSERT INTO calls VALUES(?,?,?,?,?,?,?,?,?)', (cid, thread, name, initiator, 'ringing', offer, '', now_t, now_t))
                 db.commit()
                 if initiator == 'client':
-                    notify('Appel vocal entrant', f'{name} vous appelle (Chat en direct).', '#/admin/chat', role='admin')
                     send_web_push(f'📞 Appel vocal — {name}', 'Appel vocal entrant — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': cid})
                 else:
-                    notify('Appel vocal du centre', "Le centre vous appelle. Ouvrez l'application pour répondre.", '#/account', user_id=thread)
                     send_web_push("📞 Appel vocal — Centre l'Excellence", 'Le centre vous appelle — Appuyez pour répondre', '#/account', user_id=thread, extra={'type': 'incoming_call', 'call_id': cid})
                 return self.send(200, {'ok': 1, 'id': cid})
 
@@ -2242,8 +2288,58 @@ class H(BaseHTTPRequestHandler):
         if u['role'] != 'admin':
             return self.send(403, {'error': 'Accès refusé'})
 
-        # Single batched endpoint so Admin never spawns 9 concurrent serverless containers
+        # Single batched endpoint: 1 single Postgres RPC on Supabase!
         if m == 'GET' and path == 'admin/all':
+            if USE_SUPABASE:
+                b = db.rpc('ce_admin_bundle', {'p_uid': u['id'], 'p_today': today(), 'p_min_day': day_offset(6)})
+                out = {k: [] for k in KINDS}
+                for row in (b.get('docs') or []):
+                    k = row.get('kind')
+                    if k in out:
+                        out[k].append(row.get('doc'))
+                s_norm = normalize_site_dict(b.get('site'))
+                _cache_set('site', s_norm)
+                out['site'] = s_norm
+                now_ts = time.time()
+                online_rows = b.get('online_rows') or []
+                online_uids = {r['user_id'] for r in online_rows if r.get('user_id')}
+                out['online_user_ids'] = list(online_uids)
+                all_users = [{**r, 'online': r['id'] in online_uids} for r in (b.get('users') or [])]
+                out['users'] = all_users
+                out['chat_contacts'] = [r for r in all_users if r.get('role') != 'admin']
+                nitems = b.get('notifications') or []
+                out['notifications'] = {'items': nitems, 'unread': sum(1 for x in nitems if not x.get('read'))}
+                vw = b.get('views') or {}
+                by_day_map = {r['day']: (r['count'], r['unique']) for r in (vw.get('by_day') or [])}
+                out['analytics'] = {
+                    'online_count': len(online_rows),
+                    'views_total': vw.get('total', 0),
+                    'views_today': vw.get('today', 0),
+                    'unique_today': vw.get('uniq', 0),
+                    'product_views': vw.get('product_views') or {},
+                    'online_users': [{
+                        'sid': r.get('sid'), 'user_id': r.get('user_id'), 'name': r.get('name') or 'Visiteur',
+                        'email': r.get('email') or '', 'role': r.get('role') or 'visiteur',
+                        'page': r.get('page') or 'Accueil', 'device': r.get('device') or 'PC',
+                        'seconds_ago': max(0, int(now_ts - float(r.get('last_seen') or now_ts))),
+                    } for r in online_rows],
+                    'by_page': vw.get('by_page') or [],
+                    'by_day': [{'day': day_offset(i), 'count': by_day_map.get(day_offset(i), (0, 0))[0], 'unique': by_day_map.get(day_offset(i), (0, 0))[1]} for i in range(6, -1, -1)],
+                }
+                saved_m = b.get('messaging') or {}
+                def _mv(ek, mk, df=''):
+                    return (os.environ.get(ek) or saved_m.get(mk) or df).strip()
+                out['messaging_status'] = {
+                    'email_ready': bool(_mv('RESEND_API_KEY', 'resend_key') or (_mv('SMTP_USER', 'smtp_user') and _mv('SMTP_PASS', 'smtp_pass'))),
+                    'sms_ready': bool(_mv('TWILIO_SID', 'twilio_sid') and _mv('TWILIO_TOKEN', 'twilio_token') and _mv('TWILIO_FROM', 'twilio_from')),
+                    'smtp_host': _mv('SMTP_HOST', 'smtp_host', 'smtp.gmail.com'),
+                    'smtp_port': int(_mv('SMTP_PORT', 'smtp_port', '587') or '587'),
+                    'smtp_user': _mv('SMTP_USER', 'smtp_user'),
+                    'smtp_from': _mv('SMTP_FROM', 'smtp_from'),
+                    'twilio_sid': _mv('TWILIO_SID', 'twilio_sid'),
+                    'twilio_from': _mv('TWILIO_FROM', 'twilio_from'),
+                }
+                return self.send(200, out)
             sync_auto_teacher_absences()
             out = lst_all()
             out['site'] = site()
@@ -2305,6 +2401,7 @@ class H(BaseHTTPRequestHandler):
             if new_val:
                 db.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
             db.commit()
+            _cache_clear('u:')
             return self.send(200, {'ok': 1, 'id': uid, 'blocked': bool(new_val)})
 
         # Bulk CSV/Sheet Import (Students & Finance/Invoices)

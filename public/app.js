@@ -865,12 +865,26 @@ async function fetchPublicWithRetry(retries = 2) {
 
 async function boot() {
   renderInstallGate();
+  // Instant 0ms render from local cache while fresh data loads in parallel
+  let renderedFast = false;
+  try {
+    const cached = JSON.parse(localStorage.getItem('ce_pub_cache_v1') || 'null');
+    if (cached && cached.site && cached.products) {
+      S = cached.site; P = cached.products; PROGS = cached.programs || []; TIPS = cached.tips || [];
+      TESTIS = cached.testimonials || []; FAQS = cached.faq || []; STATS = cached.stats || {};
+      if (cached.live) LIVE = { ...LIVE, ...cached.live };
+      document.title = S.name || "Centre l'Excellence";
+      route();
+      renderedFast = true;
+    }
+  } catch {}
   try {
     const d = await fetchPublicWithRetry(2);
     S = d.site || {}; P = d.products || []; PROGS = d.programs || []; TIPS = d.tips || [];
     TESTIS = d.testimonials || []; FAQS = d.faq || []; STATS = d.stats || {}; U = d.user;
     VAPID_PUB = d.vapid_public_key || '';
     if (d.live) LIVE = { ...LIVE, ...d.live };
+    try { localStorage.setItem('ce_pub_cache_v1', JSON.stringify({ site: S, products: P, programs: PROGS, tips: TIPS, testimonials: TESTIS, faq: FAQS, stats: STATS, live: LIVE })); } catch {}
     // Clamp cart quantities to current stock
     Object.keys(cart).forEach(id => {
       const p = P.find(x => x.id === id);
@@ -889,7 +903,9 @@ async function boot() {
     setInterval(refreshNotifs, 15000);
     if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 35000);
   } catch (e) {
-    $('#view').innerHTML = '<div class="wrap" style="padding:80px 20px;text-align:center"><h2>Connexion au serveur impossible</h2><p style="color:var(--muted);margin:10px 0 18px">Le serveur redémarre, veuillez réessayer dans quelques secondes.</p><button class="btn brand" onclick="location.reload()">Réessayer</button></div>';
+    if (!renderedFast) {
+      $('#view').innerHTML = '<div class="wrap" style="padding:80px 20px;text-align:center"><h2>Connexion au serveur impossible</h2><p style="color:var(--muted);margin:10px 0 18px">Le serveur redémarre, veuillez réessayer dans quelques secondes.</p><button class="btn brand" onclick="location.reload()">Réessayer</button></div>';
+    }
   }
 }
 addEventListener('hashchange', () => { notifOpen = false; route(); });
@@ -2891,6 +2907,7 @@ function badge(s) {
 }
 const nameOf = (arr, id) => (arr.find(a => a.id === id) || {}).nom || '—';
 
+let _adminLoadedAt = 0;
 async function loadAll() {
   const raw = await api('admin/all');
   const d = reconcileAdminData(raw);
@@ -2902,9 +2919,20 @@ async function loadAll() {
   if (d.analytics) { A.analytics = d.analytics; LIVE = { ...LIVE, ...d.analytics }; }
   if (d.site) S = d.site;
   P = A.products;
+  _adminLoadedAt = Date.now();
   if (d.notifications) { NOTIFS = reconcileNotifs(d.notifications); updateNotifBadge(); dispatchNewBgNotifs(NOTIFS.items || []); }
 }
-async function adminPage() { await loadAll(); await renderAdmin(); }
+async function adminPage(forceReload = false) {
+  if (!forceReload && Array.isArray(A.students) && _adminLoadedAt > 0) {
+    await renderAdmin();
+    if (Date.now() - _adminLoadedAt > 15000) {
+      loadAll().then(() => { if (currentPage().pg === 'admin') renderAdmin(); }).catch(() => {});
+    }
+    return;
+  }
+  await loadAll();
+  await renderAdmin();
+}
 async function mut(fn, msg) { await fn(); await loadAll(); await renderAdmin(); renderNav(); if (msg) toast(msg); }
 
 async function renderAdmin() {
@@ -4409,6 +4437,12 @@ function _audioCtx() {
   if (_ringCtx.state === 'suspended') _ringCtx.resume().catch(() => {});
   return _ringCtx;
 }
+// Auto-unlock browser audio on first user tap/click so incoming calls ALWAYS ring loudly inside the app!
+['pointerdown', 'touchstart', 'keydown'].forEach(evt => {
+  document.addEventListener(evt, () => {
+    try { const c = _audioCtx(); if (c && c.state === 'suspended') c.resume().catch(() => {}); } catch {}
+  }, { once: true, passive: true });
+});
 function _playNote(ctx, freq, start, dur, type = 'sine', vol = 0.16) {
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -4467,12 +4501,13 @@ function previewRingtone(id) {
 function initialsOf(name) {
   return String(name || 'CE').trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || 'CE';
 }
-function callOverlay(html, winTitle = "Appel vocal — Centre l'Excellence") {
+function callOverlay(html, winTitle = "Appel vocal — Centre l'Excellence", fullscreenRing = false) {
   let el = document.getElementById('call-overlay');
   if (!el) { el = document.createElement('div'); el.id = 'call-overlay'; document.body.appendChild(el); }
-  if (!html) { el.innerHTML = ''; return; }
+  if (!html) { el.className = ''; el.innerHTML = ''; return; }
+  el.className = fullscreenRing ? 'ringing-screen' : '';
   el.innerHTML = `
-    <div class="call-float-win" id="call-float-win">
+    <div class="call-float-win ${fullscreenRing ? 'ringing-center' : ''}" id="call-float-win">
       <div class="call-win-bar" id="call-drag-handle">
         <div class="win-dots"><i class="r" onclick="CALL ? hangupCall() : (_activeIncomingId && declineIncomingCall(_activeIncomingId))" title="Fermer"></i><i class="y"></i><i class="g"></i></div>
         <div class="call-win-title">${esc(winTitle)}</div>
@@ -4480,7 +4515,7 @@ function callOverlay(html, winTitle = "Appel vocal — Centre l'Excellence") {
       </div>
       <div class="call-win-body">${html}</div>
     </div>`;
-  initDrag(document.getElementById('call-float-win'), document.getElementById('call-drag-handle'));
+  if (!fullscreenRing) initDrag(document.getElementById('call-float-win'), document.getElementById('call-drag-handle'));
 }
 function callTimerText() {
   if (!CALL || !CALL.startedAt) return '';
@@ -4667,12 +4702,14 @@ async function pollIncomingCall() {
     acquireWakeLock();
     startRingtone('incoming');
     startCallVibration();
-    notifySwIncomingCall(inc);
+    // Only send OS notification if app is in background; when app is open, RING full-screen inside the app like WhatsApp!
+    if (document.hidden) notifySwIncomingCall(inc);
     callOverlay(`
       <div class="call-incoming"></div>
       <div class="call-avatar ring">${esc(initialsOf(inc.name))}</div>
       <div class="call-name">${esc(inc.name || 'Appel entrant')}</div>
-      <div class="call-status">Appel vocal entrant…</div>
+      <div class="call-status" style="color:#4ade80;font-weight:700">📞 Appel vocal entrant…</div>
+      <div class="call-wave"><i></i><i></i><i></i><i></i><i></i></div>
       <div class="call-actions">
         <button class="call-round ans" onclick="acceptIncomingCall(${jse(inc.id)},${jse(inc.name || '')},window.__incomingOffers[${jse(inc.id)}])">
           <span>${IC.call}</span><small>Répondre</small>
@@ -4680,7 +4717,7 @@ async function pollIncomingCall() {
         <button class="call-round hang" onclick="declineIncomingCall(${jse(inc.id)})">
           <span>${IC.x}</span><small>Refuser</small>
         </button>
-      </div>`, 'Appel entrant');
+      </div>`, 'Appel vocal entrant', true);
   } catch {}
 }
 function urlBase64ToUint8Array(base64String) {

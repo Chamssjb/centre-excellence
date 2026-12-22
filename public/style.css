@@ -1066,3 +1066,8 @@ body.dark .subj-pill:has(input:checked){background:#1e3a8a55;color:#93c5fd}
 .online-pill.off{background:#f1f5f9;color:#64748b}
 body.dark .online-pill.on{background:#064e3b;color:#6ee7b7}
 body.dark .online-pill.off{background:#1e293b;color:#94a3b8}
+
+/* Full-screen ringing overlay inside the app (like a real phone call) */
+#call-overlay.ringing-screen{inset:0;right:0;bottom:0;display:grid;place-items:center;background:rgba(4,9,20,.78);backdrop-filter:blur(10px);padding:16px}
+.call-float-win.ringing-center{width:min(340px,92vw);box-shadow:0 30px 90px rgba(0,0,0,.7);animation:callpop .25s ease}
+@keyframes callpop{from{opacity:0;transform:scale(.9)}to{opacity:1;transform:scale(1)}}
