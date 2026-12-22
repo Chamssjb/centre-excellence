@@ -1,5 +1,5 @@
 """Centre l'Excellence - Modern Web App Server (Python stdlib + SQLite, local & Vercel ready)."""
-import base64, hashlib, hmac, json, mimetypes, os, re, secrets, smtplib, sqlite3, ssl, threading, time, urllib.parse, urllib.request, uuid
+import base64, hashlib, hmac, json, mimetypes, os, re, secrets, smtplib, sqlite3, ssl, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,9 +32,119 @@ HOST = os.environ.get('HOST', '0.0.0.0')
 SECRET = os.environ.get('SESSION_SECRET', 'ce-excellence-2026-hmac-key-v2').encode()
 KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests']
 
+SUPABASE_URL = os.environ.get('SUPABASE_URL', 'https://abrwmnapsrqrncojhwmt.supabase.co').rstrip('/')
+SUPABASE_KEY = os.environ.get('SUPABASE_KEY', 'sb_publishable_DgrwhhhERAYeSfOxCjqDxA_R7kXQSam')
+SUPABASE_RPC_SECRET = os.environ.get('SUPABASE_RPC_SECRET', 'ce_sb_9f4a8e2c7d1b6035a9e4c8f2b1d7e6034a5c9b2e8f1d4a7c')
+USE_SUPABASE = bool(SUPABASE_URL and SUPABASE_KEY and SUPABASE_RPC_SECRET and (IS_VERCEL or os.environ.get('USE_SUPABASE') == '1'))
+
+
+class _PgCursor:
+    def __init__(self, rows):
+        self._rows = rows or []
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def __iter__(self):
+        return iter(self._rows)
+
+
+class SupabaseDB:
+    """Drop-in sqlite3-compatible adapter backed by Supabase Postgres (via authenticated ce_exec RPC)."""
+
+    _UPSERT_META = {
+        'docs': ('kind,id', ['kind', 'id', 'json']),
+        'settings': ('k', ['k', 'v']),
+        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked']),
+        'notifications': ('id', ['id', 'user_id', 'role', 'title', 'body', 'link', 'read', 'created_at']),
+        'presence': ('sid', ['sid', 'user_id', 'name', 'email', 'role', 'page', 'device', 'last_seen']),
+        'reset_codes': ('email', ['email', 'code', 'exp']),
+        'verify_codes': ('target', ['target', 'kind', 'code', 'exp']),
+        'push_subs': ('endpoint', ['user_id', 'role', 'endpoint', 'sub_json', 'updated']),
+    }
+
+    def _translate(self, sql, params):
+        s = sql.strip()
+        s = s.replace(', rowid DESC', '').replace('ORDER BY rowid', 'ORDER BY id')
+        if s.upper().startswith('INSERT OR IGNORE INTO '):
+            s = 'INSERT INTO ' + s[22:] + ' ON CONFLICT DO NOTHING'
+        elif s.upper().startswith('INSERT OR REPLACE INTO '):
+            rest = s[23:]
+            m = re.match(r'^(\w+)\s*(\([^)]*\))?\s*VALUES\s*(\(.*\))$', rest, re.S | re.I)
+            if m:
+                tbl = m.group(1).lower()
+                cols_part = m.group(2)
+                vals_part = m.group(3)
+                pk, all_cols = self._UPSERT_META[tbl]
+                pk_set = set(pk.split(','))
+                cols_sql = cols_part if cols_part else '(' + ','.join(all_cols) + ')'
+                upd = ', '.join(f'{c}=EXCLUDED.{c}' for c in all_cols if c not in pk_set)
+                s = f'INSERT INTO {tbl}{cols_sql} VALUES{vals_part} ON CONFLICT({pk}) DO UPDATE SET {upd}'
+        out = []
+        idx = 0
+        p_list = list(params or ())
+        out_params = []
+        for ch in s:
+            if ch == '?':
+                val = p_list[idx]
+                idx += 1
+                if isinstance(val, bool):
+                    out.append(f'${idx}::integer')
+                    out_params.append('1' if val else '0')
+                elif isinstance(val, int):
+                    out.append(f'${idx}::integer')
+                    out_params.append(str(val))
+                elif isinstance(val, float):
+                    out.append(f'${idx}::double precision')
+                    out_params.append(repr(val))
+                elif val is None:
+                    out.append(f'${idx}')
+                    out_params.append(None)
+                else:
+                    out.append(f'${idx}')
+                    out_params.append(str(val))
+            else:
+                out.append(ch)
+        return ''.join(out), out_params
+
+    def execute(self, sql, params=()):
+        pg_sql, pg_params = self._translate(sql, params)
+        body = json.dumps({'p_secret': SUPABASE_RPC_SECRET, 'p_sql': pg_sql, 'p_params': pg_params}).encode()
+        req = urllib.request.Request(
+            f'{SUPABASE_URL}/rest/v1/rpc/ce_exec',
+            data=body,
+            headers={
+                'apikey': SUPABASE_KEY,
+                'Authorization': f'Bearer {SUPABASE_KEY}',
+                'Content-Type': 'application/json',
+            },
+            method='POST',
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                rows = json.loads(resp.read().decode('utf-8') or '[]')
+                return _PgCursor(rows if isinstance(rows, list) else [])
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode('utf-8', 'ignore')[:400]
+            print('SUPABASE SQL ERR:', e.code, pg_sql[:120], err_body)
+            raise RuntimeError(f'Supabase SQL error {e.code}: {err_body}')
+
+    def executescript(self, _script):
+        return None
+
+    def commit(self):
+        return None
+
+
 lock = threading.Lock()
-db = sqlite3.connect(DB_PATH, check_same_thread=False)
-db.row_factory = sqlite3.Row
+if USE_SUPABASE:
+    db = SupabaseDB()
+else:
+    db = sqlite3.connect(DB_PATH, check_same_thread=False)
+    db.row_factory = sqlite3.Row
 
 DEFAULT_SITE = {
     'name': "Centre l'Excellence",
@@ -802,7 +912,8 @@ def seed_demo_data():
 
 
 def init():
-    db.executescript('''
+    if not USE_SUPABASE:
+        db.executescript('''
     CREATE TABLE IF NOT EXISTS docs(kind TEXT, id TEXT, json TEXT, PRIMARY KEY(kind,id));
     CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id TEXT, exp REAL);
@@ -815,18 +926,20 @@ def init():
     CREATE TABLE IF NOT EXISTS presence(sid TEXT PRIMARY KEY, user_id TEXT, name TEXT, email TEXT, role TEXT, page TEXT, device TEXT, last_seen REAL);
     CREATE TABLE IF NOT EXISTS views(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, page TEXT, sid TEXT, target_id TEXT, created_at TEXT);
     ''')
-    try:
-        pcols = [r['name'] for r in db.execute('PRAGMA table_info(push_subs)').fetchall()]
-        if 'role' not in pcols:
-            db.execute("ALTER TABLE push_subs ADD COLUMN role TEXT DEFAULT 'client'")
-    except Exception:
-        pass
-    try:
-        cols = [r['name'] for r in db.execute('PRAGMA table_info(users)').fetchall()]
-        if 'blocked' not in cols:
-            db.execute('ALTER TABLE users ADD COLUMN blocked INTEGER DEFAULT 0')
-    except Exception:
-        pass
+        try:
+            pcols = [r['name'] for r in db.execute('PRAGMA table_info(push_subs)').fetchall()]
+            if 'role' not in pcols:
+                db.execute("ALTER TABLE push_subs ADD COLUMN role TEXT DEFAULT 'client'")
+        except Exception:
+            pass
+        try:
+            cols = [r['name'] for r in db.execute('PRAGMA table_info(users)').fetchall()]
+            if 'blocked' not in cols:
+                db.execute('ALTER TABLE users ADD COLUMN blocked INTEGER DEFAULT 0')
+        except Exception:
+            pass
+    if USE_SUPABASE and db.execute("SELECT 1 FROM settings WHERE k='site'").fetchone():
+        return
     if not db.execute("SELECT 1 FROM users WHERE role='admin'").fetchone():
         add_user('admin@excellence.tn', 'Administrateur', 'admin', None, 'admin123')
     if not db.execute("SELECT 1 FROM settings WHERE k='site'").fetchone():
