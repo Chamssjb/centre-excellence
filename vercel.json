@@ -1,4 +1,12 @@
 {
+  "headers": [
+    {
+      "source": "/(manifest.json|sw.js|img/.*)",
+      "headers": [
+        { "key": "Access-Control-Allow-Origin", "value": "*" }
+      ]
+    }
+  ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index?_p=$1" },
     { "source": "/uploads/(.*)", "destination": "/api/index?_u=$1" }

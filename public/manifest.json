@@ -1,15 +1,21 @@
 {
+  "id": "/",
   "name": "Centre l'Excellence",
   "short_name": "Excellence",
   "description": "Cours de soutien, bibliothèque en ligne, suivi des absences et gestion du Centre l'Excellence.",
-  "start_url": "/?source=pwa",
+  "lang": "fr",
+  "dir": "ltr",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#0b162c",
   "theme_color": "#0b162c",
   "orientation": "any",
+  "categories": ["education", "productivity"],
   "icons": [
-    { "src": "/img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
-    { "src": "/img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    { "src": "/img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }
