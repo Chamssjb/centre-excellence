@@ -72,9 +72,17 @@ class SupabaseDB:
         self._host = p.netloc
         self._conn = None
 
+    def close_conn(self):
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
     def _get_conn(self):
         if self._conn is None:
-            self._conn = http.client.HTTPSConnection(self._host, timeout=15)
+            self._conn = http.client.HTTPSConnection(self._host, timeout=8)
         return self._conn
 
     def _translate(self, sql, params):
@@ -418,6 +426,7 @@ def put(kind, doc):
     doc.setdefault('id', uuid.uuid4().hex[:10])
     db.execute('INSERT OR REPLACE INTO docs VALUES(?,?,?)', (kind, doc['id'], json.dumps(doc)))
     db.commit()
+    _cache_clear('docs')
     return doc
 
 
@@ -426,12 +435,16 @@ def lst(kind):
 
 
 def lst_all():
+    cached = _cache_get('docs_all', 5)
+    if cached is not None:
+        return {k: list(v) for k, v in cached.items()}
     out = {k: [] for k in KINDS}
     for r in db.execute('SELECT kind, json FROM docs ORDER BY rowid').fetchall():
         k = r['kind']
         if k in out:
             out[k].append(json.loads(r['json']))
-    return out
+    _cache_set('docs_all', out)
+    return {k: list(v) for k, v in out.items()}
 
 
 def get(kind, id):
@@ -442,6 +455,7 @@ def get(kind, id):
 def rm(kind, id):
     db.execute('DELETE FROM docs WHERE kind=? AND id=?', (kind, id))
     db.commit()
+    _cache_clear('docs')
 
 
 def sanitize_color_map(raw, fallback):
@@ -1342,6 +1356,9 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 print('ERR', e)
                 self.send(500, {'error': 'Erreur serveur'})
+            finally:
+                if USE_SUPABASE:
+                    db.close_conn()
 
     def route(self, m, p):
         q = {k: v[0] for k, v in parse_qs(p.query).items()}
