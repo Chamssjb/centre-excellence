@@ -1270,6 +1270,7 @@ function openQuickContact() {
 }
 
 function openLoginFloat() {
+  pendingInscription = false;
   authMode = 'in';
   openFloatWindow("Connexion — Centre l'Excellence", loginInnerHtml(true), 'sm');
 }
@@ -1748,23 +1749,68 @@ function loginInnerHtml(inModal = false) {
         <button type="button" onclick="quickLogin('parent@excellence.tn','client123')">Parent</button>
       </div>` : ''}`;
 }
-function loginPage() { return `<div class="auth-wrap"><div class="card">${loginInnerHtml(false)}</div></div>`; }
-async function doLogin(e) { const d = await api('login', 'POST', fd(e)); finishLogin(d.user, false); }
-async function doSignup(e) { const o = fd(e); await api('signup', 'POST', o); const d = await api('login', 'POST', o); finishLogin(d.user, true); }
-async function quickLogin(email, password) { const d = await api('login', 'POST', { email, password }); finishLogin(d.user, false); }
+function loginPage() {
+  if (U) {
+    const dest = U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
+    setTimeout(() => { location.hash = dest; }, 0);
+    return '<div class="wrap" style="padding:60px 20px;text-align:center;color:var(--muted)">Redirection vers votre espace…</div>';
+  }
+  return `<div class="auth-wrap"><div class="card">${loginInnerHtml(false)}</div></div>`;
+}
+let _authBusy = false;
+async function doLogin(e) {
+  e.preventDefault();
+  if (_authBusy) return;
+  _authBusy = true;
+  const btn = e.target.querySelector('button[type="submit"], button:not([type])');
+  if (btn) { btn.disabled = true; btn.dataset.orig = btn.textContent; btn.textContent = 'Connexion…'; }
+  try {
+    const d = await api('login', 'POST', Object.fromEntries(new FormData(e.target)));
+    await finishLogin(d.user, false);
+  } finally {
+    _authBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = btn.dataset.orig || 'Se connecter'; }
+  }
+}
+async function doSignup(e) {
+  e.preventDefault();
+  if (_authBusy) return;
+  _authBusy = true;
+  const btn = e.target.querySelector('button[type="submit"], button:not([type])');
+  if (btn) { btn.disabled = true; btn.dataset.orig = btn.textContent; btn.textContent = 'Création…'; }
+  try {
+    const o = Object.fromEntries(new FormData(e.target));
+    await api('signup', 'POST', o);
+    const d = await api('login', 'POST', o);
+    await finishLogin(d.user, true);
+  } finally {
+    _authBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = btn.dataset.orig || 'Créer mon compte'; }
+  }
+}
+async function quickLogin(email, password) {
+  if (_authBusy) return;
+  _authBusy = true;
+  try {
+    const d = await api('login', 'POST', { email, password });
+    await finishLogin(d.user, false);
+  } finally {
+    _authBusy = false;
+  }
+}
 async function finishLogin(user, isNewAccount = false) {
-  U = user; PORTAL = null; closeModal(); await refreshNotifs();
+  U = user; PORTAL = null; closeModal();
+  toast('Bienvenue ' + U.name);
+  const target = (pendingInscription && U.role === 'client')
+    ? '#/inscription'
+    : (U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account');
+  pendingInscription = false;
+  if (location.hash === target) route();
+  else location.hash = target;
+  refreshNotifs().catch(() => {});
   pingPresence(false).catch(() => {});
   registerWebPush().catch(() => {});
   setTimeout(() => pollIncomingCall(), 300);
-  toast('Bienvenue ' + U.name);
-  if (pendingInscription && U.role === 'client') {
-    pendingInscription = false;
-    location.hash = '#/inscription';
-  } else {
-    location.hash = U.role === 'admin' ? '#/admin' : U.role === 'prof' ? '#/prof' : '#/account';
-  }
-  route();
   if (isNewAccount) setTimeout(() => maybeStartTutorial(), 550);
 }
 async function reqReset(e, inModal) {
