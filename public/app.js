@@ -886,8 +886,8 @@ async function boot() {
       try { await refreshNotifs(); } catch {}
       try { if (U) await registerWebPush(); } catch {}
     })();
-    setInterval(refreshNotifs, 5000);
-    if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 18000);
+    setInterval(refreshNotifs, 15000);
+    if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 35000);
   } catch (e) {
     $('#view').innerHTML = '<div class="wrap" style="padding:80px 20px;text-align:center"><h2>Connexion au serveur impossible</h2><p style="color:var(--muted);margin:10px 0 18px">Le serveur redémarre, veuillez réessayer dans quelques secondes.</p><button class="btn brand" onclick="location.reload()">Réessayer</button></div>';
   }
@@ -1019,7 +1019,7 @@ async function openChat() {
       </form>
     </div>`, 'sm');
   await refreshChatWidget();
-  chatTimer = setInterval(refreshChatWidget, 2500);
+  chatTimer = setInterval(refreshChatWidget, 4000);
 }
 async function refreshChatWidget() {
   const box = $('#chat-msgs'); if (!box) return;
@@ -4725,11 +4725,11 @@ async function testWebPushNow() {
   else toast('Aucun appareil abonné (autorisez les notifications puis réessayez)', 'err');
 }
 
-setInterval(pollIncomingCall, 1500);
+setInterval(pollIncomingCall, 4000);
 
 // Admin chat tab: live refresh (without wiping what is being typed)
 setInterval(async () => {
   if (!U || U.role !== 'admin' || atab !== 'chat' || document.hidden) return;
   if (document.activeElement && document.activeElement.closest && document.activeElement.closest('#am')) return;
   try { await loadAll(); await renderAdmin(); } catch {}
-}, 2500);
+}, 6000);

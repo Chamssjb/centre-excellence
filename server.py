@@ -456,7 +456,36 @@ def sanitize_color_map(raw, fallback):
     return out or dict(fallback)
 
 
+_MEM_CACHE = {}
+_LAST_PRESENCE_PRUNE = 0.0
+_LAST_AUTO_ABS = 0.0
+
+
+def _cache_get(k, ttl):
+    v = _MEM_CACHE.get(k)
+    if v and (time.time() - v[0]) < ttl:
+        return v[1]
+    return None
+
+
+def _cache_set(k, val):
+    _MEM_CACHE[k] = (time.time(), val)
+    return val
+
+
+def _cache_clear(prefix=None):
+    if not prefix:
+        _MEM_CACHE.clear()
+        return
+    for k in list(_MEM_CACHE.keys()):
+        if k.startswith(prefix):
+            _MEM_CACHE.pop(k, None)
+
+
 def site():
+    cached = _cache_get('site', 15)
+    if cached is not None:
+        return dict(cached)
     s = json.loads(db.execute("SELECT v FROM settings WHERE k='site'").fetchone()['v'])
     for k, v in DEFAULT_SITE.items():
         s.setdefault(k, v)
@@ -477,7 +506,7 @@ def site():
         s['branch_subjects'] = bs_clean or dict(DEFAULT_SITE['branch_subjects'])
     else:
         s['branch_subjects'] = dict(DEFAULT_SITE['branch_subjects'])
-    return s
+    return dict(_cache_set('site', s))
 
 
 def export_snapshot():
@@ -721,26 +750,34 @@ def mark_admin_notif_read(link):
 
 
 def get_live_analytics(include_users=False):
+    global _LAST_PRESENCE_PRUNE
+    ck = 'analytics_adm' if include_users else 'analytics_pub'
+    cached = _cache_get(ck, 10)
+    if cached is not None:
+        return cached
     now_ts = time.time()
-    cutoff = now_ts - 90
-    db.execute('DELETE FROM presence WHERE last_seen < ?', (now_ts - 600,))
+    cutoff = now_ts - 95
+    if now_ts - _LAST_PRESENCE_PRUNE > 300:
+        _LAST_PRESENCE_PRUNE = now_ts
+        db.execute('DELETE FROM presence WHERE last_seen < ?', (now_ts - 600,))
     online_rows = db.execute(
         'SELECT sid, user_id, name, email, role, page, device, last_seen FROM presence WHERE last_seen >= ? ORDER BY last_seen DESC',
         (cutoff,)
     ).fetchall()
     tday = today()
-    total_views = db.execute('SELECT COUNT(*) AS c FROM views').fetchone()['c']
-    today_views = db.execute('SELECT COUNT(*) AS c FROM views WHERE day=?', (tday,)).fetchone()['c']
-    unique_today = db.execute('SELECT COUNT(DISTINCT sid) AS c FROM views WHERE day=?', (tday,)).fetchone()['c']
+    vrow = db.execute(
+        'SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN day=? THEN 1 ELSE 0 END),0) AS td, COUNT(DISTINCT CASE WHEN day=? THEN sid END) AS uniq FROM views',
+        (tday, tday)
+    ).fetchone() or {'total': 0, 'td': 0, 'uniq': 0}
     pviews = {
         r['target_id']: r['c']
         for r in db.execute("SELECT target_id, COUNT(*) AS c FROM views WHERE page='product' AND target_id != '' GROUP BY target_id").fetchall()
     }
     res = {
         'online_count': len(online_rows),
-        'views_total': total_views,
-        'views_today': today_views,
-        'unique_today': unique_today,
+        'views_total': vrow['total'],
+        'views_today': vrow['td'],
+        'unique_today': vrow['uniq'],
         'product_views': pviews,
     }
     if include_users:
@@ -756,13 +793,16 @@ def get_live_analytics(include_users=False):
         } for r in online_rows]
         page_rows = db.execute("SELECT page, COUNT(*) AS c FROM views WHERE page != 'product' GROUP BY page ORDER BY c DESC LIMIT 12").fetchall()
         res['by_page'] = [{'page': r['page'], 'count': r['c']} for r in page_rows]
-        by_day = []
-        for i in range(6, -1, -1):
-            d_str = day_offset(i)
-            row = db.execute('SELECT COUNT(*) AS c, COUNT(DISTINCT sid) AS u FROM views WHERE day=?', (d_str,)).fetchone()
-            by_day.append({'day': d_str, 'count': row['c'], 'unique': row['u']})
-        res['by_day'] = by_day
-    return res
+        min_day = day_offset(6)
+        day_rows = {
+            r['day']: (r['c'], r['u'])
+            for r in db.execute('SELECT day, COUNT(*) AS c, COUNT(DISTINCT sid) AS u FROM views WHERE day >= ? GROUP BY day', (min_day,)).fetchall()
+        }
+        res['by_day'] = [
+            {'day': day_offset(i), 'count': day_rows.get(day_offset(i), (0, 0))[0], 'unique': day_rows.get(day_offset(i), (0, 0))[1]}
+            for i in range(6, -1, -1)
+        ]
+    return _cache_set(ck, res)
 
 
 def next_no():
@@ -1009,6 +1049,11 @@ def norm_att(v):
 
 
 def sync_auto_teacher_absences():
+    global _LAST_AUTO_ABS
+    now_t = time.time()
+    if now_t - _LAST_AUTO_ABS < 60:
+        return
+    _LAST_AUTO_ABS = now_t
     """Auto-mark teacher ABSENT if they did not submit attendance within 15 minutes of session start."""
     now = now_tunis()
     teas = {t['id']: t['nom'] for t in lst('teachers')}
@@ -1343,7 +1388,9 @@ class H(BaseHTTPRequestHandler):
                     (today(), page, sid, target_id, now_iso())
                 )
             db.commit()
-            return self.send(200, {'ok': 1, **get_live_analytics(include_users=bool(u and u['role'] == 'admin'))})
+            if u and u['role'] == 'admin':
+                return self.send(200, {'ok': 1, **get_live_analytics(include_users=True)})
+            return self.send(200, {'ok': 1})
 
         if m == 'GET' and path == 'stats/live':
             return self.send(200, get_live_analytics(include_users=bool(u and u['role'] == 'admin')))
@@ -2451,6 +2498,7 @@ class H(BaseHTTPRequestHandler):
                     s['branch_subjects'] = bs_clean
             db.execute("UPDATE settings SET v=? WHERE k='site'", (json.dumps(s),))
             db.commit()
+            _cache_clear('site')
             return self.send(200, s)
 
         if m == 'POST' and parts[0] == 'act' and len(parts) == 2:
