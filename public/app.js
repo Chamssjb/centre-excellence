@@ -593,7 +593,13 @@ const isStandalone = () =>
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').then(reg => { swReg = reg; }).catch(() => {});
+  let _swReloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (_swReloaded) return;
+    _swReloaded = true;
+    location.reload();
+  });
+  navigator.serviceWorker.register('/sw.js').then(reg => { swReg = reg; reg.update().catch(() => {}); }).catch(() => {});
   navigator.serviceWorker.addEventListener('message', e => {
     if (e.data && e.data.type === 'NAVIGATE' && e.data.link) {
       location.hash = e.data.link;
@@ -899,6 +905,7 @@ async function boot() {
       try { if (U) await syncResolvedToServer(); } catch {}
       try { await refreshNotifs(); } catch {}
       try { if (U) await registerWebPush(); } catch {}
+      try { if (U) pollIncomingCall(); } catch {}
     })();
     setInterval(refreshNotifs, 15000);
     if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 35000);
@@ -1050,9 +1057,9 @@ async function refreshChatWidget() {
       stEl.textContent = d.admin_online ? '● Centre en ligne' : '● Centre hors ligne';
     }
     if (cBtn) {
-      cBtn.disabled = !d.admin_online;
-      cBtn.style.opacity = d.admin_online ? '1' : '.5';
-      cBtn.title = d.admin_online ? 'Appeler le centre' : 'Le centre est actuellement hors ligne';
+      cBtn.disabled = false;
+      cBtn.style.opacity = '1';
+      cBtn.title = d.admin_online ? 'Appeler le centre' : 'Appeler le centre (notification si en veille)';
     }
     const welcome = `<div class="bubble them"><b>Centre l'Excellence</b><br>Bonjour ! Posez-nous vos questions ou envoyez-nous une image (reçu, photo, document). Nous vous répondons en direct.<small>Accueil</small></div>`;
     box.innerHTML = welcome + msgs.map(m => `
@@ -1747,7 +1754,9 @@ async function doSignup(e) { const o = fd(e); await api('signup', 'POST', o); co
 async function quickLogin(email, password) { const d = await api('login', 'POST', { email, password }); finishLogin(d.user, false); }
 async function finishLogin(user, isNewAccount = false) {
   U = user; PORTAL = null; closeModal(); await refreshNotifs();
+  pingPresence(false).catch(() => {});
   registerWebPush().catch(() => {});
+  setTimeout(() => pollIncomingCall(), 300);
   toast('Bienvenue ' + U.name);
   if (pendingInscription && U.role === 'client') {
     pendingInscription = false;
@@ -3187,9 +3196,7 @@ const AV = {
                 <b>${esc(active.name)}</b>
                 <span class="online-pill ${actOn ? 'on' : 'off'}">${actOn ? '● En ligne' : '● Hors ligne'}</span>
                 <small style="color:var(--muted)">(${active.msgs.length} messages)</small>
-                ${hasAcc ? (actOn
-                  ? `<button class="btn sm ok" onclick="startVoiceCall(${jse(active.id)},${jse(active.name)})">${IC.call} Appel vocal</button>`
-                  : `<button class="btn sm ghost" disabled style="opacity:.55;cursor:not-allowed" title="Cet utilisateur est déconnecté — l'appel ne peut pas sonner">${IC.call} Hors ligne</button>`) : ''}
+                ${hasAcc ? `<button class="btn sm ${actOn ? 'ok' : 'soft'}" onclick="startVoiceCall(${jse(active.id)},${jse(active.name)})">${IC.call} ${actOn ? 'Appel vocal' : 'Appeler'}</button>` : ''}
               </div>
               ${active.unread ? `<button class="btn sm ghost" onclick="markChatThreadRead(${jse(active.id)})">Marquer lu</button>` : '<span class="chip ok">Lu</span>'}
             </div>`;
@@ -4348,8 +4355,19 @@ function runAdminSearch(q) {
 
 boot();
 
-// ==================== VOICE CALL (WebRTC, signaling by polling) ====================
-const RTC_CFG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] };
+// ==================== VOICE CALL (WebRTC with STUN + TURN relay for 4G/iPhone/Android) ====================
+const RTC_CFG = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.relay.metered.ca:80' },
+    { urls: 'turn:global.relay.metered.ca:80', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
+    { urls: 'turn:global.relay.metered.ca:80?transport=tcp', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
+    { urls: 'turn:global.relay.metered.ca:443', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
+    { urls: 'turns:global.relay.metered.ca:443?transport=tcp', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
+  ],
+  iceCandidatePoolSize: 4,
+};
 let CALL = null;
 const CALL_DISMISSED = new Set();
 
@@ -4407,14 +4425,21 @@ function clearSwCallNotif() {
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', ev => {
     const d = ev.data || {};
-    if (d.type === 'CALL_ACTION' && d.call_id) {
+    if (d.type === 'POLL_CALL_NOW') {
+      pollIncomingCall();
+    } else if (d.type === 'CALL_ACTION' && d.call_id) {
       if (d.action === 'decline') declineIncomingCall(d.call_id);
       else if (d.action === 'answer' && _activeIncomingMeta && _activeIncomingMeta.id === d.call_id) {
         acceptIncomingCall(_activeIncomingMeta.id, _activeIncomingMeta.name, window.__incomingOffers?.[d.call_id]);
+      } else {
+        pollIncomingCall();
       }
     }
   });
 }
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && U) pollIncomingCall();
+});
 
 function getActiveRingtone() {
   return localStorage.getItem('ce_ringtone') || (S && S.ringtone) || 'marimba';
@@ -4480,18 +4505,58 @@ function playRingbackOnce() {
   const t = ctx.currentTime + 0.02;
   _playNote(ctx, 425, t, .9, 'sine', .08);
 }
+let _ringAudioEl = null;
+function buildRingWavUrl() {
+  const sr = 8000, secs = 1.6, n = Math.floor(sr * secs);
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, n * 2, true);
+  const notes = [[523.25, 0, .18], [659.25, .18, .36], [783.99, .36, .54], [1046.5, .54, .85]];
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    let s = 0;
+    for (const [f, a, b] of notes) {
+      if (t >= a && t <= b) {
+        const env = Math.min(1, (t - a) * 40) * Math.min(1, (b - t) * 18);
+        s += Math.sin(2 * Math.PI * f * t) * env * 0.55;
+      }
+    }
+    v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s)) * 32767, true);
+  }
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
 function startRingtone(mode = 'incoming') {
   stopRingtone();
   if (mode === 'outgoing') {
     playRingbackOnce();
     _ringTimer = setInterval(playRingbackOnce, 3000);
   } else {
-    playRingtoneOnce(getActiveRingtone());
-    _ringTimer = setInterval(() => playRingtoneOnce(getActiveRingtone()), 2200);
+    const id = getActiveRingtone();
+    if (id === 'silent') return;
+    playRingtoneOnce(id);
+    _ringTimer = setInterval(() => playRingtoneOnce(id), 2200);
+    // Also play real HTML5 <audio> WAV for mobile iOS/Android speakers!
+    try {
+      if (!_ringAudioEl) {
+        _ringAudioEl = document.createElement('audio');
+        _ringAudioEl.id = 'ring-audio';
+        _ringAudioEl.loop = true;
+        _ringAudioEl.playsInline = true;
+        _ringAudioEl.src = buildRingWavUrl();
+        document.body.appendChild(_ringAudioEl);
+      }
+      _ringAudioEl.currentTime = 0;
+      _ringAudioEl.play().catch(() => {});
+    } catch {}
   }
 }
 function stopRingtone() {
   if (_ringTimer) { clearInterval(_ringTimer); _ringTimer = null; }
+  if (_ringAudioEl) { try { _ringAudioEl.pause(); _ringAudioEl.currentTime = 0; } catch {} }
 }
 function previewRingtone(id) {
   stopRingtone();
@@ -4556,8 +4621,21 @@ async function newCallPeer() {
   const pc = new RTCPeerConnection(RTC_CFG);
   stream.getTracks().forEach(t => pc.addTrack(t, stream));
   let audio = document.getElementById('call-audio');
-  if (!audio) { audio = document.createElement('audio'); audio.id = 'call-audio'; audio.autoplay = true; document.body.appendChild(audio); }
-  pc.ontrack = ev => { audio.srcObject = ev.streams[0]; audio.play().catch(() => {}); };
+  if (!audio) {
+    audio = document.createElement('audio');
+    audio.id = 'call-audio';
+    audio.autoplay = true;
+    audio.playsInline = true;
+    audio.muted = false;
+    audio.volume = 1.0;
+    document.body.appendChild(audio);
+  }
+  pc.ontrack = ev => {
+    audio.srcObject = ev.streams[0];
+    audio.muted = false;
+    audio.volume = 1.0;
+    audio.play().catch(() => {});
+  };
   pc.onconnectionstatechange = () => {
     if (!CALL) return;
     if (pc.connectionState === 'connected') { stopRingtone(); stopCallVibration(); clearSwCallNotif(); acquireWakeLock(); CALL.connected = true; CALL.startedAt = CALL.startedAt || Date.now(); renderCallUi('En communication · 00:00'); }

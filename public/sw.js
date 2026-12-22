@@ -1,4 +1,4 @@
-const CACHE = 'excellence-v27';
+const CACHE = 'excellence-v28';
 const SHELL = ['/', '/index.html', '/style.css', '/games.js', '/app.js', '/manifest.json', '/img/logo.jpg', '/img/icon-192.png', '/img/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -50,7 +50,19 @@ function showCallNotif(data) {
 
 self.addEventListener('push', e => {
   const data = e.data ? e.data.json() : { title: "Centre l'Excellence", body: 'Nouvelle notification' };
-  e.waitUntil(showCallNotif(data));
+  const isCall = data && (data.type === 'incoming_call' || data.call_id);
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+      let visibleClient = null;
+      for (const c of list) {
+        if (isCall) c.postMessage({ type: 'POLL_CALL_NOW', call_id: data.call_id || '' });
+        if (c.visibilityState === 'visible') visibleClient = c;
+      }
+      // If app is open & visible and this is an incoming call, let the in-app ringing screen handle it (no msg banner!)
+      if (isCall && visibleClient) return;
+      return showCallNotif(data);
+    })
+  );
 });
 
 self.addEventListener('message', e => {

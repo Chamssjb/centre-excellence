@@ -1616,7 +1616,10 @@ class H(BaseHTTPRequestHandler):
                         put('chats', c_msg)
                 db.execute("UPDATE notifications SET read=1 WHERE user_id=? AND title='Nouveau message du centre' AND read=0", (u['id'],))
                 db.commit()
-            return self.send(200, {'messages': msgs, 'admin_online': bool(db.execute("SELECT 1 FROM presence WHERE role='admin' AND last_seen>?", (time.time() - 95,)).fetchone())})
+            return self.send(200, {'messages': msgs, 'admin_online': bool(
+                db.execute("SELECT 1 FROM presence WHERE role='admin' AND last_seen>?", (time.time() - 120,)).fetchone()
+                or db.execute("SELECT 1 FROM push_subs WHERE role='admin'").fetchone()
+            )})
 
         if m == 'POST' and path == 'chat':
             b = self.body()
