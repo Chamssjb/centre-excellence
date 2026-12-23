@@ -930,7 +930,15 @@ async function boot() {
       try { if (U) await syncResolvedToServer(); } catch {}
       try { await refreshNotifs(); } catch {}
       try { if (U) await registerWebPush(); } catch {}
-      try { if (U) pollIncomingCall(); } catch {}
+      try {
+        if (U && window._pendingNativeCall) {
+          const pc = window._pendingNativeCall;
+          window._pendingNativeCall = null;
+          window.onNativeCallAction(pc.action, pc.callId);
+        } else if (U) {
+          pollIncomingCall();
+        }
+      } catch {}
     })();
     setInterval(refreshNotifs, 15000);
     if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 35000);
@@ -1070,12 +1078,26 @@ async function openChat() {
   await refreshChatWidget();
   chatTimer = setInterval(refreshChatWidget, 4000);
 }
+function sortChatMsgs(arr) {
+  const seen = new Set();
+  const out = [];
+  for (const m of (arr || [])) {
+    if (!m || (m.id && seen.has(m.id))) continue;
+    if (m.id) seen.add(m.id);
+    out.push(m);
+  }
+  return out.sort((a, b) => {
+    const ka = (a.at || '') + '|' + String(a.ts || 0).padStart(16, '0');
+    const kb = (b.at || '') + '|' + String(b.ts || 0).padStart(16, '0');
+    return ka.localeCompare(kb);
+  });
+}
 async function refreshChatWidget() {
   const box = $('#chat-msgs'); if (!box) return;
   try {
     const q = U ? '' : '?guest=' + encodeURIComponent(guestId);
     const d = await api('chat' + q);
-    const msgs = d.messages || [];
+    const msgs = sortChatMsgs(d.messages || []);
     const stEl = document.getElementById('client-adm-status');
     const cBtn = document.getElementById('client-call-btn');
     if (stEl) {
@@ -1098,16 +1120,27 @@ async function refreshChatWidget() {
     box.scrollTop = box.scrollHeight;
   } catch {}
 }
+let _clientChatBusy = false;
 async function sendChatMsg(e) {
-  const o = fd(e);
+  e.preventDefault();
+  if (_clientChatBusy) return;
+  const o = Object.fromEntries(new FormData(e.target));
   const att = PENDING_ATT.chat;
   if (!o.text && !att) { toast('Écrivez un message ou joignez une image', 'err'); return; }
-  e.target.querySelector('input[name="text"]').value = '';
-  const fIn = e.target.querySelector('input[type="file"]');
-  if (fIn) fIn.value = '';
-  clearAttachment('chat', 'chat-att-prev');
-  await api('chat', 'POST', { text: o.text || '', guest: guestId, name: o.name, attachment: att || undefined });
-  await refreshChatWidget();
+  _clientChatBusy = true;
+  const btn = e.target.querySelector('button');
+  if (btn) btn.disabled = true;
+  try {
+    e.target.querySelector('input[name="text"]').value = '';
+    const fIn = e.target.querySelector('input[type="file"]');
+    if (fIn) fIn.value = '';
+    clearAttachment('chat', 'chat-att-prev');
+    await api('chat', 'POST', { text: o.text || '', guest: guestId, name: o.name, attachment: att || undefined });
+    await refreshChatWidget();
+  } finally {
+    _clientChatBusy = false;
+    if (btn) btn.disabled = false;
+  }
 }
 
 function notifDropdown() {
@@ -3255,14 +3288,17 @@ const AV = {
   },
   chat() {
     const threads = {};
-    A.chats.forEach(c => {
+    sortChatMsgs(A.chats).forEach(c => {
       const t = c.thread || 'guest';
       if (!threads[t]) threads[t] = { id: t, name: c.sender_role === 'client' ? c.sender_name : ((A.chat_contacts || []).find(u => u.id === t)?.name || ('Client ' + t)), msgs: [], unread: 0 };
       if (c.sender_role === 'client' && c.sender_name) threads[t].name = c.sender_name;
       if (c.sender_role === 'client' && !c.read_admin) threads[t].unread++;
       threads[t].msgs.push(c);
     });
-    const list = Object.values(threads);
+    const list = Object.values(threads).sort((a, b) => {
+      const la = a.msgs[a.msgs.length - 1], lb = b.msgs[b.msgs.length - 1];
+      return ((lb?.at || '') + '|' + (lb?.ts || 0)).localeCompare((la?.at || '') + '|' + (la?.ts || 0));
+    });
     if (!adminChatThread || !threads[adminChatThread]) adminChatThread = list[0]?.id || '';
     const active = threads[adminChatThread];
     // Mark active thread read silently without causing a re-render loop
@@ -4263,17 +4299,28 @@ async function submitNewAdminChat(e) {
   await mut(() => api('chat', 'POST', { thread: o.thread, text: o.text }), 'Conversation démarrée !');
 }
 
+let _adminChatBusy = false;
 async function sendAdminChat(e, threadId) {
-  const o = fd(e);
+  e.preventDefault();
+  if (_adminChatBusy) return;
+  const o = Object.fromEntries(new FormData(e.target));
   const att = PENDING_ATT.adminChat;
   if (!o.text && !att) { toast('Écrivez un message ou joignez une image', 'err'); return; }
-  const msgIds = (A.chats || []).filter(c => c.thread === threadId && c.sender_role === 'client').map(c => c.id);
-  rememberReadChat(threadId, msgIds);
-  clearAttachment('adminChat', 'adm-chat-att-prev');
-  await mut(async () => {
-    const res = await api('chat', 'POST', { thread: threadId, text: o.text || '', attachment: att || undefined });
-    if (res && res.message) rememberSentChat(res.message);
-  }, 'Réponse envoyée');
+  _adminChatBusy = true;
+  const btn = e.target.querySelector('button');
+  if (btn) btn.disabled = true;
+  try {
+    const msgIds = (A.chats || []).filter(c => c.thread === threadId && c.sender_role === 'client').map(c => c.id);
+    rememberReadChat(threadId, msgIds);
+    clearAttachment('adminChat', 'adm-chat-att-prev');
+    await mut(async () => {
+      const res = await api('chat', 'POST', { thread: threadId, text: o.text || '', attachment: att || undefined });
+      if (res && res.message) rememberSentChat(res.message);
+    }, 'Réponse envoyée');
+  } finally {
+    _adminChatBusy = false;
+    if (btn) btn.disabled = false;
+  }
 }
 
 // ==================== FIRST-LOGIN INTERACTIVE TUTORIAL ====================
@@ -5044,6 +5091,7 @@ window.onNativeFcmToken = function(tok) {
 };
 window.onNativeCallAction = async function(action, callId) {
   if (!callId) return;
+  if (!U) { window._pendingNativeCall = { action, callId }; return; }
   if (action === 'decline') { await declineIncomingCall(callId); return; }
   if (action === 'answer') {
     try {

@@ -1713,7 +1713,7 @@ class H(BaseHTTPRequestHandler):
         # ----- LIVE CHAT (Client / Visitor <-> Admin) -----
         if m == 'GET' and path == 'chat':
             tid = q.get('thread') or (u['id'] if u else clean(q.get('guest'), 40))
-            all_c = lst('chats')
+            all_c = sorted(lst('chats'), key=lambda c: (c.get('at') or '', float(c.get('ts') or 0), c.get('id') or ''))
             if u and u['role'] == 'admin' and not q.get('thread'):
                 return self.send(200, {'messages': all_c})
             msgs = [c for c in all_c if c.get('thread') == tid]
@@ -1749,9 +1749,16 @@ class H(BaseHTTPRequestHandler):
                         put('chats', c_msg)
                 if not any(c.get('sender_role') == 'client' and not c.get('read_admin') for c in lst('chats')):
                     mark_admin_notif_read('#/admin/chat')
+            # Anti-duplicate guard (ignore identical message sent within 6 seconds)
+            now_ts = time.time()
+            srole = 'admin' if is_adm else 'client'
+            for prev in lst('chats'):
+                if prev.get('thread') == thread and prev.get('sender_role') == srole and prev.get('text') == text and not att:
+                    if abs(now_ts - float(prev.get('ts') or 0)) < 6 or (prev.get('at') == now_iso() and not prev.get('ts')):
+                        return self.send(200, {'ok': 1, 'message': prev})
             msg_doc = {
-                'thread': thread, 'sender_name': sname, 'sender_role': 'admin' if is_adm else 'client',
-                'text': text, 'at': now_iso(), 'read_admin': is_adm, 'read_client': False
+                'thread': thread, 'sender_name': sname, 'sender_role': srole,
+                'text': text, 'at': now_iso(), 'ts': now_ts, 'read_admin': is_adm, 'read_client': False
             }
             if att:
                 msg_doc['attachment'] = att
@@ -2430,6 +2437,7 @@ class H(BaseHTTPRequestHandler):
                     k = row.get('kind')
                     if k in out:
                         out[k].append(row.get('doc'))
+                out['chats'].sort(key=lambda c: (c.get('at') or '', float(c.get('ts') or 0), c.get('id') or ''))
                 s_norm = normalize_site_dict(b.get('site'))
                 _cache_set('site', s_norm)
                 out['site'] = s_norm
