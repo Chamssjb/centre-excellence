@@ -1,5 +1,6 @@
 """Centre l'Excellence - Modern Web App Server (Python stdlib + SQLite, local & Vercel ready)."""
 import base64, hashlib, hmac, json, mimetypes, os, re, secrets, smtplib, sqlite3, ssl, threading, time, urllib.error, urllib.parse, urllib.request, uuid
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -737,36 +738,37 @@ def send_web_push(title, body, link='#/', user_id=None, role=None, extra=None):
         if not rows:
             return 0
         payload = json.dumps({'title': title, 'body': body, 'link': link, **(extra or {})})
-        subs = [(r['endpoint'], json.loads(r['sub_json'])) for r in rows]
-        sent_cnt = [0]
-        def _send_all():
-            for ep, sub in subs:
-                try:
-                    webpush(
-                        subscription_info=sub,
-                        data=payload,
-                        vapid_private_key=_VAPID_OBJ,
-                        vapid_claims={'sub': 'mailto:contact@excellence.tn'},
-                        headers={'Urgency': 'high'},
-                        ttl=120,
-                        timeout=5,
-                    )
-                    sent_cnt[0] += 1
-                except Exception as e:
-                    print('WEBPUSH ERR:', type(e).__name__, str(e)[:180])
-                    code = getattr(getattr(e, 'response', None), 'status_code', 0)
-                    if code in (404, 410):
-                        with lock:
-                            try:
-                                db.execute('DELETE FROM push_subs WHERE endpoint=?', (ep,))
-                                db.commit()
-                            except Exception:
-                                pass
-        if IS_VERCEL:
-            _send_all()
-        else:
-            threading.Thread(target=_send_all, daemon=True).start()
-        return sent_cnt[0]
+        subs = [(r['endpoint'], json.loads(r['sub_json'])) for r in rows[:8]]
+        gone_eps = []
+        def _send_one(ep, sub):
+            try:
+                webpush(
+                    subscription_info=sub,
+                    data=payload,
+                    vapid_private_key=_VAPID_OBJ,
+                    vapid_claims={'sub': 'mailto:contact@excellence.tn'},
+                    headers={'Urgency': 'high'},
+                    ttl=120,
+                    timeout=2.5,
+                )
+                return 1
+            except Exception as e:
+                print('WEBPUSH ERR:', type(e).__name__, str(e)[:120])
+                code = getattr(getattr(e, 'response', None), 'status_code', 0)
+                if code in (404, 410):
+                    gone_eps.append(ep)
+                return 0
+        ex = ThreadPoolExecutor(max_workers=min(6, len(subs)))
+        futs = [ex.submit(_send_one, ep, sub) for ep, sub in subs]
+        done, _ = futures_wait(futs, timeout=2.8)
+        ex.shutdown(wait=False)
+        sent = sum(f.result() for f in done if not f.exception())
+        for ep in gone_eps:
+            try:
+                db.execute('DELETE FROM push_subs WHERE endpoint=?', (ep,))
+            except Exception:
+                pass
+        return sent
     except Exception as e:
         print('WEBPUSH OUTER ERR:', e)
         return 0
@@ -794,7 +796,7 @@ def _get_fcm_oauth_token(sa):
     jwt_str = (hdr + b'.' + clm + b'.' + sig).decode()
     body = urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer', 'assertion': jwt_str}).encode()
     req = urllib.request.Request('https://oauth2.googleapis.com/token', data=body, headers={'Content-Type': 'application/x-www-form-urlencoded'})
-    with urllib.request.urlopen(req, timeout=8) as r:
+    with urllib.request.urlopen(req, timeout=3) as r:
         d = json.loads(r.read().decode())
         _FCM_ACCESS_CACHE['tok'] = d['access_token']
         _FCM_ACCESS_CACHE['exp'] = now + int(d.get('expires_in', 3500))
@@ -821,20 +823,31 @@ def send_fcm_data(data_map, user_id=None, role=None):
         access_tok = _get_fcm_oauth_token(sa)
         url = f'https://fcm.googleapis.com/v1/projects/{proj}/messages:send'
         str_data = {str(k): str(v) for k, v in (data_map or {}).items()}
-        sent = 0
-        for row in rows:
-            tok = row['token']
+        tokens = [r['token'] for r in rows[:8]]
+        gone_toks = []
+        def _send_one(tok):
             msg = {'message': {'token': tok, 'data': str_data, 'android': {'priority': 'HIGH', 'ttl': '45s'}}}
             try:
                 req = urllib.request.Request(url, data=json.dumps(msg).encode(), headers={'Authorization': f'Bearer {access_tok}', 'Content-Type': 'application/json'})
-                with urllib.request.urlopen(req, timeout=5):
-                    sent += 1
+                with urllib.request.urlopen(req, timeout=2.5):
+                    return 1
             except urllib.error.HTTPError as e:
                 if e.code in (404, 410):
-                    db.execute('DELETE FROM fcm_tokens WHERE token=?', (tok,))
-                    db.commit()
+                    gone_toks.append(tok)
+                return 0
             except Exception as e:
                 print('FCM SEND ERR:', e)
+                return 0
+        ex = ThreadPoolExecutor(max_workers=min(6, len(tokens)))
+        futs = [ex.submit(_send_one, t) for t in tokens]
+        done, _ = futures_wait(futs, timeout=2.8)
+        ex.shutdown(wait=False)
+        sent = sum(f.result() for f in done if not f.exception())
+        for tok in gone_toks:
+            try:
+                db.execute('DELETE FROM fcm_tokens WHERE token=?', (tok,))
+            except Exception:
+                pass
         return sent
     except Exception as e:
         print('FCM OUTER ERR:', e)
