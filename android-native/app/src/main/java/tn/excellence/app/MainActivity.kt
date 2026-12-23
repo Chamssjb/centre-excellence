@@ -25,12 +25,17 @@ class MainActivity : AppCompatActivity() {
         webView = WebView(this)
         setContentView(webView)
 
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(webView, true)
+
         val ws = webView.settings
         ws.javaScriptEnabled = true
         ws.domStorageEnabled = true
         ws.mediaPlaybackRequiresUserGesture = false
         ws.databaseEnabled = true
         ws.allowFileAccess = true
+        ws.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
 
         webView.addJavascriptInterface(NativeBridge(), "ExcellenceNative")
 
@@ -42,6 +47,7 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                CookieManager.getInstance().flush()
                 if (cachedFcmToken.isNotEmpty()) {
                     view?.evaluateJavascript("window.onNativeFcmToken && window.onNativeFcmToken('${cachedFcmToken}')", null)
                 }
@@ -121,6 +127,11 @@ class MainActivity : AppCompatActivity() {
             cachedFcmToken = ""
             try { FirebaseMessaging.getInstance().deleteToken() } catch (_: Throwable) {}
         }
+    }
+
+    override fun onPause() {
+        CookieManager.getInstance().flush()
+        super.onPause()
     }
 
     @Deprecated("Deprecated in Java")

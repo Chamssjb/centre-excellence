@@ -667,6 +667,7 @@ window.addEventListener('appinstalled', () => {
 });
 
 function shouldShowInstallGate() {
+  if (window.ExcellenceNative) return false;
   if (!isStandalone() && localStorage.getItem('pwa_installed') !== '1') return 'install';
   if ('Notification' in window && Notification.permission === 'default' && localStorage.getItem('notif_gate_done') !== '1') return 'notif';
   return false;
@@ -780,11 +781,12 @@ window.addEventListener('unhandledrejection', ev => {
 
 async function api(path, method = 'GET', body) {
   const ctrl = new AbortController();
-  const tid = setTimeout(() => ctrl.abort(), 14000);
+  const tid = setTimeout(() => ctrl.abort(), 22000);
   let r;
   try {
     r = await fetch('/api/' + path, {
       method,
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
       signal: ctrl.signal,
