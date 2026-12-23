@@ -1225,9 +1225,20 @@ function renderFooter(pg) {
             <p style="font-size:13.5px;margin:8px 0 0">${esc(S.address)}<br>${esc(S.hours)}</p>
           </div>
         </div>
-        <div class="foot-copy">
-          <span>© ${new Date().getFullYear()} ${esc(S.name)}. Tous droits réservés.</span>
-          <a href="#/login" style="color:#94a3b8">Accès Administration & Professeurs</a>
+        <div class="foot-copy" style="flex-direction:column;gap:8px;align-items:center;text-align:center">
+          <div style="display:flex;gap:14px;flex-wrap:wrap;justify-content:center;align-items:center">
+            <span>© 2027 <b>Centre l'Excellence</b>. All Rights Reserved.</span>
+            <a href="#/login" style="color:#94a3b8">Accès Administration & Professeurs</a>
+          </div>
+          <div style="font-size:12.5px;color:#cbd5e1;display:flex;gap:10px;flex-wrap:wrap;justify-content:center;align-items:center">
+            <span>App développée par <b style="color:#fbbf24">Chamss Eddine Jbeniany</b></span>
+            <span>·</span>
+            <a href="mailto:chamssjb@gmail.com" style="color:#93c5fd">chamssjb@gmail.com</a>
+            <span>·</span>
+            <a href="tel:+21621312947" style="color:#93c5fd">+216 21 312 947</a>
+            <span>·</span>
+            <a target="_blank" rel="noopener" href="https://wa.me/21621312947" style="color:#4ade80">WhatsApp</a>
+          </div>
         </div>
       </div>
     </footer>`;
@@ -3138,6 +3149,10 @@ async function renderAdmin() {
       <div class="main" id="am"></div>
     </div>`;
   $('#am').innerHTML = await AV[atab]();
+  if (atab === 'chat') {
+    const cm = document.getElementById('adm-chat-msgs');
+    if (cm) cm.scrollTop = cm.scrollHeight;
+  }
 }
 
 function openAdminMenu() {
@@ -3337,7 +3352,7 @@ const AV = {
             </div>`;
           })() : ''}
           ${active ? `
-            <div class="chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.sender_role === 'admin' ? 'me' : 'them'}">${m.text ? `<div>${esc(m.text)}</div>` : ''}${renderAttachmentHtml(m.attachment)}<small>${esc(m.sender_name)} · ${esc(m.at || '')} ${m.sender_role === 'admin' ? receiptHtml(m.read_client) : ''}</small></div>`).join('')}</div>
+            <div class="chat-msgs" id="adm-chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.sender_role === 'admin' ? 'me' : 'them'}">${m.text ? `<div>${esc(m.text)}</div>` : ''}${renderAttachmentHtml(m.attachment)}<small>${esc(m.sender_name)} · ${esc(m.at || '')} ${m.sender_role === 'admin' ? receiptHtml(m.read_client) : ''}</small></div>`).join('')}</div>
             <div id="adm-chat-att-prev"></div>
             <form class="chat-form" onsubmit="sendAdminChat(event,${jse(active.id)})">
               <label class="icon-btn att-trigger" title="Joindre une image ou PDF">
