@@ -2,10 +2,14 @@ package tn.excellence.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.webkit.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -100,6 +104,18 @@ class MainActivity : AppCompatActivity() {
         }
         if (needed.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, needed.toTypedArray(), 101)
+        }
+        // On Android 14+, sideloaded APKs need FullScreenIntent permission enabled once for lock-screen ringing!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val prefs = getSharedPreferences("ce_prefs", Context.MODE_PRIVATE)
+            if (!nm.canUseFullScreenIntent() && !prefs.getBoolean("asked_fsi", false)) {
+                prefs.edit().putBoolean("asked_fsi", true).apply()
+                try {
+                    val i = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName"))
+                    startActivity(i)
+                } catch (_: Throwable) {}
+            }
         }
     }
 

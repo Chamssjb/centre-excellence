@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -15,12 +16,22 @@ class ExcellenceFirebaseService : FirebaseMessagingService() {
 
     override fun onMessageReceived(msg: RemoteMessage) {
         val data = msg.data
-        if (data["type"] != "incoming_call") return
+        val type = data["type"] ?: "notification"
 
-        val callId = data["call_id"] ?: return
-        val callerName = data["caller_name"] ?: "Centre l'Excellence"
+        if (type == "incoming_call") {
+            val callId = data["call_id"] ?: return
+            val callerName = data["caller_name"] ?: "Centre l'Excellence"
+            showIncomingCall(callId, callerName)
+            return
+        }
 
-        // Acquire brief wake lock so lock screen turns on immediately
+        // Standard message / notification (arrives even when phone is locked & app closed!)
+        val title = data["title"] ?: msg.notification?.title ?: "Centre l'Excellence"
+        val body = data["body"] ?: msg.notification?.body ?: "Nouveau message"
+        showStandardNotification(title, body)
+    }
+
+    private fun showIncomingCall(callId: String, callerName: String) {
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             @Suppress("DEPRECATION")
@@ -63,5 +74,38 @@ class ExcellenceFirebaseService : FirebaseMessagingService() {
             .build()
 
         nm.notify(9001, notif)
+    }
+
+    private fun showStandardNotification(title: String, body: String) {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            this, (System.currentTimeMillis() % 100000).toInt(), openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val channelId = "ce_messages_v1"
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(channelId, "Messages & Alertes", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Messages chat, absences, inscriptions et alertes Centre l'Excellence"
+                enableVibration(true)
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(ch)
+        }
+        val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val notif = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setSound(sound)
+            .setVibrate(longArrayOf(0, 250, 150, 250))
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify((System.currentTimeMillis() % 100000).toInt(), notif)
     }
 }

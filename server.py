@@ -803,14 +803,20 @@ def _get_fcm_oauth_token(sa):
         return d['access_token']
 
 
+_LAST_FCM_ERR = ''
+
+
 def send_fcm_data(data_map, user_id=None, role=None):
+    global _LAST_FCM_ERR
     raw_sa = os.environ.get('FCM_SERVICE_ACCOUNT_JSON', '').strip()
     if not raw_sa:
+        _LAST_FCM_ERR = 'FCM_SERVICE_ACCOUNT_JSON not set on Vercel'
         return 0
     try:
         sa = json.loads(raw_sa)
         proj = sa.get('project_id')
         if not proj:
+            _LAST_FCM_ERR = 'project_id missing in FCM_SERVICE_ACCOUNT_JSON'
             return 0
         if user_id:
             rows = db.execute('SELECT token FROM fcm_tokens WHERE user_id=?', (user_id,)).fetchall()
@@ -819,23 +825,28 @@ def send_fcm_data(data_map, user_id=None, role=None):
         else:
             return 0
         if not rows:
+            _LAST_FCM_ERR = 'No fcm_tokens registered for target'
             return 0
         access_tok = _get_fcm_oauth_token(sa)
         url = f'https://fcm.googleapis.com/v1/projects/{proj}/messages:send'
         str_data = {str(k): str(v) for k, v in (data_map or {}).items()}
         tokens = [r['token'] for r in rows[:8]]
         gone_toks = []
+        errs = []
         def _send_one(tok):
-            msg = {'message': {'token': tok, 'data': str_data, 'android': {'priority': 'HIGH', 'ttl': '45s'}}}
+            msg = {'message': {'token': tok, 'data': str_data, 'android': {'priority': 'HIGH', 'ttl': '60s'}}}
             try:
                 req = urllib.request.Request(url, data=json.dumps(msg).encode(), headers={'Authorization': f'Bearer {access_tok}', 'Content-Type': 'application/json'})
                 with urllib.request.urlopen(req, timeout=2.5):
                     return 1
             except urllib.error.HTTPError as e:
+                eb = e.read().decode('utf-8', 'ignore')[:160]
+                errs.append(f'HTTP {e.code}: {eb}')
                 if e.code in (404, 410):
                     gone_toks.append(tok)
                 return 0
             except Exception as e:
+                errs.append(str(e)[:120])
                 print('FCM SEND ERR:', e)
                 return 0
         ex = ThreadPoolExecutor(max_workers=min(6, len(tokens)))
@@ -843,6 +854,7 @@ def send_fcm_data(data_map, user_id=None, role=None):
         done, _ = futures_wait(futs, timeout=2.8)
         ex.shutdown(wait=False)
         sent = sum(f.result() for f in done if not f.exception())
+        _LAST_FCM_ERR = '' if sent > 0 else ('; '.join(errs) or 'timeout')
         for tok in gone_toks:
             try:
                 db.execute('DELETE FROM fcm_tokens WHERE token=?', (tok,))
@@ -850,6 +862,7 @@ def send_fcm_data(data_map, user_id=None, role=None):
                 pass
         return sent
     except Exception as e:
+        _LAST_FCM_ERR = f'{type(e).__name__}: {str(e)[:140]}'
         print('FCM OUTER ERR:', e)
         return 0
 
@@ -861,6 +874,7 @@ def notify(title, body, link='', role=None, user_id=None, nid=None):
                (nid, user_id, role, title, body, link, now_iso()))
     db.commit()
     if not is_demo:
+        send_fcm_data({'type': 'notification', 'title': title, 'body': body, 'link': link or '#/'}, user_id=user_id, role=role)
         send_web_push(title, body, link or '#/', user_id=user_id, role=role)
 
 
@@ -1971,8 +1985,9 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': 1})
 
         if m == 'POST' and path == 'push/test':
-            cnt = send_web_push("Centre l'Excellence", "Test Push réussi ! Les notifications fonctionnent même app fermée.", '#/', user_id=u['id'])
-            return self.send(200, {'ok': 1, 'sent': cnt})
+            fcnt = send_fcm_data({'type': 'notification', 'title': "Centre l'Excellence", 'body': 'Test Notification Android réussi (même écran éteint) !', 'link': '#/'}, user_id=u['id'])
+            wcnt = send_web_push("Centre l'Excellence", "Test Push réussi ! Les notifications fonctionnent même app fermée.", '#/', user_id=u['id'])
+            return self.send(200, {'ok': 1, 'sent': fcnt + wcnt, 'fcm_sent': fcnt, 'webpush_sent': wcnt, 'fcm_configured': bool(os.environ.get('FCM_SERVICE_ACCOUNT_JSON', '').strip()), 'fcm_err': _LAST_FCM_ERR})
 
         if m == 'POST' and path == 'fcm/register':
             tok = clean(self.body().get('token'), 400)
