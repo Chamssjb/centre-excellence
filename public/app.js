@@ -770,13 +770,32 @@ function confirmManualInstall() {
   renderInstallGate();
 }
 
-// ==================== API & UTILITIES ====================
+// ==================== API & UTILITIES (With Timeout & Crash Guard) ====================
+window.addEventListener('error', ev => {
+  console.error('App error:', ev.error || ev.message);
+});
+window.addEventListener('unhandledrejection', ev => {
+  console.error('Unhandled promise:', ev.reason);
+});
+
 async function api(path, method = 'GET', body) {
-  const r = await fetch('/api/' + path, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), 14000);
+  let r;
+  try {
+    r = await fetch('/api/' + path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    clearTimeout(tid);
+    const msg = e && e.name === 'AbortError' ? 'Connexion lente, veuillez réessayer' : 'Erreur réseau — vérifiez votre connexion';
+    toast(msg, 'err');
+    throw new Error(msg);
+  }
+  clearTimeout(tid);
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
     toast(d.error || 'Une erreur est survenue', 'err');
@@ -797,8 +816,10 @@ const fd = e => { e.preventDefault(); return Object.fromEntries(new FormData(e.t
 const saveCart = () => localStorage.setItem('cart', JSON.stringify(cart));
 const cartCount = () => Object.values(cart).reduce((a, b) => a + b, 0);
 
+let _notifBusy = false;
 async function refreshNotifs() {
-  if (!U) { NOTIFS = { items: [], unread: 0 }; return; }
+  if (!U || _notifBusy) return;
+  _notifBusy = true;
   try {
     const r = await fetch('/api/notifications', { headers: { 'Accept': 'application/json' } });
     if (!r.ok) return;
@@ -806,7 +827,9 @@ async function refreshNotifs() {
     NOTIFS = reconcileNotifs(raw);
     updateNotifBadge();
     dispatchNewBgNotifs(NOTIFS.items || []);
-  } catch {}
+  } catch {} finally {
+    _notifBusy = false;
+  }
 }
 function updateNotifBadge() {
   const b = $('#notif-badge');
@@ -1041,6 +1064,7 @@ async function openChat() {
         <button class="btn brand sm">${IC.send}</button>
       </form>
     </div>`, 'sm');
+  if (chatTimer) { clearInterval(chatTimer); chatTimer = null; }
   await refreshChatWidget();
   chatTimer = setInterval(refreshChatWidget, 4000);
 }
@@ -2412,7 +2436,14 @@ function copyText(txt, lbl = 'Copié !') {
   navigator.clipboard?.writeText(txt).then(() => toast(lbl)).catch(() => toast(txt));
 }
 async function accountPage() {
-  const d = await api('my');
+  $('#view').innerHTML = '<div class="wrap" style="padding:70px 20px;text-align:center;color:var(--muted)">Chargement de votre espace…</div>';
+  let d;
+  try {
+    d = await api('my');
+  } catch {
+    $('#view').innerHTML = '<div class="wrap" style="padding:70px 20px;text-align:center"><h3>Chargement impossible</h3><p style="color:var(--muted);margin:10px 0 18px">Vérifiez votre connexion internet et réessayez.</p><button class="btn brand" onclick="accountPage()">↻ Réessayer</button></div>';
+    return;
+  }
   const b = d.billing || { status: 'payé', paid_total: 0, credit: 0, unpaid_count: 0, next_deadline: null };
   const dlDays = daysDiff(b.next_deadline);
   const bannerCls = b.credit <= 0 ? 'ok' : (dlDays !== null && dlDays < 0 ? 'due' : 'warn');
@@ -2830,9 +2861,14 @@ function pickProfSlot(day, timeRange, room) {
   toast(`Créneau sélectionné : ${day} ${timeRange} (${room})`);
 }
 async function profPage() {
-  const q = `prof/dashboard?month=${month}` + (U.role === 'admin' && tsel ? '&teacher=' + tsel : '');
-  PROF_DATA = await api(q);
-  renderProfPageBody();
+  $('#view').innerHTML = '<div class="wrap" style="padding:70px 20px;text-align:center;color:var(--muted)">Chargement de l\'Espace Professeur…</div>';
+  try {
+    const q = `prof/dashboard?month=${month}` + (U.role === 'admin' && tsel ? '&teacher=' + tsel : '');
+    PROF_DATA = await api(q);
+    renderProfPageBody();
+  } catch {
+    $('#view').innerHTML = '<div class="wrap" style="padding:70px 20px;text-align:center"><h3>Impossible de charger l\'Espace Professeur</h3><p style="color:var(--muted);margin:10px 0 18px">Vérifiez votre connexion internet et réessayez.</p><button class="btn brand" onclick="profPage()">↻ Réessayer</button></div>';
+  }
 }
 function renderProfPageBody() {
   const s = PROF_DATA.summary;
@@ -2978,17 +3014,32 @@ async function loadAll() {
   if (d.notifications) { NOTIFS = reconcileNotifs(d.notifications); updateNotifBadge(); dispatchNewBgNotifs(NOTIFS.items || []); }
 }
 async function adminPage(forceReload = false) {
-  if (!forceReload && Array.isArray(A.students) && _adminLoadedAt > 0) {
-    await renderAdmin();
-    if (Date.now() - _adminLoadedAt > 15000) {
-      loadAll().then(() => { if (currentPage().pg === 'admin') renderAdmin(); }).catch(() => {});
+  try {
+    if (!forceReload && Array.isArray(A.students) && _adminLoadedAt > 0) {
+      await renderAdmin();
+      if (Date.now() - _adminLoadedAt > 15000) {
+        loadAll().then(() => { if (currentPage().pg === 'admin') renderAdmin(); }).catch(() => {});
+      }
+      return;
     }
-    return;
+    if (!Array.isArray(A.students)) {
+      $('#view').innerHTML = '<div class="wrap" style="padding:70px 20px;text-align:center;color:var(--muted)">Chargement de l\'espace Admin…</div>';
+    }
+    await loadAll();
+    await renderAdmin();
+  } catch (e) {
+    $('#view').innerHTML = '<div class="wrap" style="padding:70px 20px;text-align:center"><h3>Impossible de charger l\'administration</h3><p style="color:var(--muted);margin:10px 0 18px">Vérifiez votre connexion internet et réessayez.</p><button class="btn brand" onclick="adminPage(true)">↻ Réessayer</button></div>';
   }
-  await loadAll();
-  await renderAdmin();
 }
-async function mut(fn, msg) { await fn(); await loadAll(); await renderAdmin(); renderNav(); if (msg) toast(msg); }
+async function mut(fn, msg) {
+  try {
+    await fn();
+    await loadAll();
+    await renderAdmin();
+    renderNav();
+    if (msg) toast(msg);
+  } catch {}
+}
 
 async function renderAdmin() {
   const pReg = A.registrations.filter(r => r.status === 'attente').length;
@@ -4805,9 +4856,11 @@ async function declineIncomingCall(id) {
   callOverlay('');
   try { await fetch('/api/call/end', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }); } catch {}
 }
+let _pollingCall = false;
 async function pollIncomingCall() {
   // Keep polling even when tab/PWA is in background (document.hidden) so a connected phone still wakes & rings!
-  if (!U || CALL) return;
+  if (!U || CALL || _pollingCall) return;
+  _pollingCall = true;
   try {
     const r = await fetch('/api/call/poll').then(x => x.ok ? x.json() : null);
     window.__incomingOffers = window.__incomingOffers || {};
@@ -4842,7 +4895,9 @@ async function pollIncomingCall() {
           <span>${IC.x}</span><small>Refuser</small>
         </button>
       </div>`, 'Appel vocal entrant', true);
-  } catch {}
+  } catch {} finally {
+    _pollingCall = false;
+  }
 }
 function urlBase64ToUint8Array(base64String) {
   const padding = '='.repeat((4 - base64String.length % 4) % 4);

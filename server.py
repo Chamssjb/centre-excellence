@@ -454,11 +454,13 @@ def put(kind, doc):
 
 
 def lst(kind):
+    if USE_SUPABASE:
+        return lst_all().get(kind, [])
     return [json.loads(r['json']) for r in db.execute('SELECT json FROM docs WHERE kind=? ORDER BY rowid', (kind,))]
 
 
 def lst_all():
-    cached = _cache_get('docs_all', 5)
+    cached = _cache_get('docs_all', 6)
     if cached is not None:
         return {k: list(v) for k, v in cached.items()}
     out = {k: [] for k in KINDS}
@@ -471,6 +473,13 @@ def lst_all():
 
 
 def get(kind, id):
+    if USE_SUPABASE:
+        cached = _cache_get('docs_all', 6)
+        if cached is not None:
+            for item in cached.get(kind, []):
+                if item.get('id') == id:
+                    return dict(item)
+            return None
     r = db.execute('SELECT json FROM docs WHERE kind=? AND id=?', (kind, id)).fetchone()
     return json.loads(r['json']) if r else None
 
@@ -496,6 +505,7 @@ def sanitize_color_map(raw, fallback):
 _MEM_CACHE = {}
 _LAST_PRESENCE_PRUNE = 0.0
 _LAST_AUTO_ABS = 0.0
+_LAST_CALL_PRUNE = 0.0
 
 
 def _cache_get(k, ttl):
@@ -1881,9 +1891,12 @@ class H(BaseHTTPRequestHandler):
 
         # ----- VOICE CALLS (WebRTC signaling over polling + Online-only ring enforcement) -----
         if path.startswith('call/'):
+            global _LAST_CALL_PRUNE
             now_t = time.time()
-            db.execute("UPDATE calls SET status='ended' WHERE status IN ('ringing','active') AND updated<?", (now_t - 45,))
-            db.commit()
+            if now_t - _LAST_CALL_PRUNE > 30:
+                _LAST_CALL_PRUNE = now_t
+                db.execute("UPDATE calls SET status='ended' WHERE status IN ('ringing','active') AND updated<?", (now_t - 45,))
+                db.commit()
 
             def _call_view(row):
                 is_init = (u['role'] == 'admin') == (row['initiator'] == 'admin')
