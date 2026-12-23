@@ -65,6 +65,7 @@ class SupabaseDB:
         'reset_codes': ('email', ['email', 'code', 'exp']),
         'verify_codes': ('target', ['target', 'kind', 'code', 'exp']),
         'push_subs': ('endpoint', ['user_id', 'role', 'endpoint', 'sub_json', 'updated']),
+        'fcm_tokens': ('token', ['user_id', 'role', 'token', 'updated']),
     }
 
     def __init__(self):
@@ -771,6 +772,75 @@ def send_web_push(title, body, link='#/', user_id=None, role=None, extra=None):
         return 0
 
 
+_FCM_ACCESS_CACHE = {'tok': '', 'exp': 0.0}
+
+
+def _get_fcm_oauth_token(sa):
+    if _FCM_ACCESS_CACHE['tok'] and time.time() < _FCM_ACCESS_CACHE['exp'] - 60:
+        return _FCM_ACCESS_CACHE['tok']
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding
+    now = int(time.time())
+    hdr = base64.urlsafe_b64encode(json.dumps({'alg': 'RS256', 'typ': 'JWT'}).encode()).rstrip(b'=')
+    clm = base64.urlsafe_b64encode(json.dumps({
+        'iss': sa['client_email'],
+        'scope': 'https://www.googleapis.com/auth/firebase.messaging',
+        'aud': 'https://oauth2.googleapis.com/token',
+        'iat': now,
+        'exp': now + 3500,
+    }).encode()).rstrip(b'=')
+    key = serialization.load_pem_private_key(sa['private_key'].encode(), password=None)
+    sig = base64.urlsafe_b64encode(key.sign(hdr + b'.' + clm, padding.PKCS1v15(), hashes.SHA256())).rstrip(b'=')
+    jwt_str = (hdr + b'.' + clm + b'.' + sig).decode()
+    body = urllib.parse.urlencode({'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer', 'assertion': jwt_str}).encode()
+    req = urllib.request.Request('https://oauth2.googleapis.com/token', data=body, headers={'Content-Type': 'application/x-www-form-urlencoded'})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        d = json.loads(r.read().decode())
+        _FCM_ACCESS_CACHE['tok'] = d['access_token']
+        _FCM_ACCESS_CACHE['exp'] = now + int(d.get('expires_in', 3500))
+        return d['access_token']
+
+
+def send_fcm_data(data_map, user_id=None, role=None):
+    raw_sa = os.environ.get('FCM_SERVICE_ACCOUNT_JSON', '').strip()
+    if not raw_sa:
+        return 0
+    try:
+        sa = json.loads(raw_sa)
+        proj = sa.get('project_id')
+        if not proj:
+            return 0
+        if user_id:
+            rows = db.execute('SELECT token FROM fcm_tokens WHERE user_id=?', (user_id,)).fetchall()
+        elif role:
+            rows = db.execute('SELECT token FROM fcm_tokens WHERE role=?', (role,)).fetchall()
+        else:
+            return 0
+        if not rows:
+            return 0
+        access_tok = _get_fcm_oauth_token(sa)
+        url = f'https://fcm.googleapis.com/v1/projects/{proj}/messages:send'
+        str_data = {str(k): str(v) for k, v in (data_map or {}).items()}
+        sent = 0
+        for row in rows:
+            tok = row['token']
+            msg = {'message': {'token': tok, 'data': str_data, 'android': {'priority': 'HIGH', 'ttl': '45s'}}}
+            try:
+                req = urllib.request.Request(url, data=json.dumps(msg).encode(), headers={'Authorization': f'Bearer {access_tok}', 'Content-Type': 'application/json'})
+                with urllib.request.urlopen(req, timeout=5):
+                    sent += 1
+            except urllib.error.HTTPError as e:
+                if e.code in (404, 410):
+                    db.execute('DELETE FROM fcm_tokens WHERE token=?', (tok,))
+                    db.commit()
+            except Exception as e:
+                print('FCM SEND ERR:', e)
+        return sent
+    except Exception as e:
+        print('FCM OUTER ERR:', e)
+        return 0
+
+
 def notify(title, body, link='', role=None, user_id=None, nid=None):
     is_demo = bool(nid)
     nid = nid or uuid.uuid4().hex[:10]
@@ -1043,6 +1113,7 @@ def init():
     CREATE TABLE IF NOT EXISTS verify_codes(target TEXT PRIMARY KEY, kind TEXT, code TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, thread TEXT, name TEXT, initiator TEXT, status TEXT, offer TEXT, answer TEXT, created REAL, updated REAL);
     CREATE TABLE IF NOT EXISTS push_subs(user_id TEXT, role TEXT, endpoint TEXT PRIMARY KEY, sub_json TEXT, updated REAL);
+    CREATE TABLE IF NOT EXISTS fcm_tokens(user_id TEXT, role TEXT DEFAULT 'client', token TEXT PRIMARY KEY, updated REAL);
     CREATE TABLE IF NOT EXISTS presence(sid TEXT PRIMARY KEY, user_id TEXT, name TEXT, email TEXT, role TEXT, page TEXT, device TEXT, last_seen REAL);
     CREATE TABLE IF NOT EXISTS views(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, page TEXT, sid TEXT, target_id TEXT, created_at TEXT);
     ''')
@@ -1496,6 +1567,7 @@ class H(BaseHTTPRequestHandler):
             if u:
                 db.execute('DELETE FROM presence WHERE user_id=?', (u['id'],))
                 db.execute('DELETE FROM push_subs WHERE user_id=?', (u['id'],))
+                db.execute('DELETE FROM fcm_tokens WHERE user_id=?', (u['id'],))
             c = self.headers.get('Cookie', '')
             for part in c.split('; '):
                 if part.startswith('sid='):
@@ -1889,6 +1961,19 @@ class H(BaseHTTPRequestHandler):
             cnt = send_web_push("Centre l'Excellence", "Test Push réussi ! Les notifications fonctionnent même app fermée.", '#/', user_id=u['id'])
             return self.send(200, {'ok': 1, 'sent': cnt})
 
+        if m == 'POST' and path == 'fcm/register':
+            tok = clean(self.body().get('token'), 400)
+            if tok:
+                db.execute('INSERT OR REPLACE INTO fcm_tokens(user_id, role, token, updated) VALUES(?,?,?,?)',
+                           (u['id'], u['role'], tok, time.time()))
+                db.commit()
+            return self.send(200, {'ok': 1})
+
+        if m == 'POST' and path == 'fcm/unregister':
+            db.execute('DELETE FROM fcm_tokens WHERE user_id=?', (u['id'],))
+            db.commit()
+            return self.send(200, {'ok': 1})
+
         # ----- VOICE CALLS (WebRTC signaling over polling + Online-only ring enforcement) -----
         if path.startswith('call/'):
             global _LAST_CALL_PRUNE
@@ -1910,9 +1995,11 @@ class H(BaseHTTPRequestHandler):
                 cutoff = now_t - 95
                 if role:
                     return bool(db.execute('SELECT 1 FROM presence WHERE role=? AND last_seen>?', (role, cutoff)).fetchone()
-                                or db.execute('SELECT 1 FROM push_subs WHERE role=?', (role,)).fetchone())
+                                or db.execute('SELECT 1 FROM push_subs WHERE role=?', (role,)).fetchone()
+                                or db.execute('SELECT 1 FROM fcm_tokens WHERE role=?', (role,)).fetchone())
                 return bool(db.execute('SELECT 1 FROM presence WHERE user_id=? AND last_seen>?', (uid, cutoff)).fetchone()
-                            or db.execute('SELECT 1 FROM push_subs WHERE user_id=?', (uid,)).fetchone())
+                            or db.execute('SELECT 1 FROM push_subs WHERE user_id=?', (uid,)).fetchone()
+                            or db.execute('SELECT 1 FROM fcm_tokens WHERE user_id=?', (uid,)).fetchone())
 
             if m == 'POST' and path == 'call/start':
                 b = self.body()
@@ -1936,8 +2023,10 @@ class H(BaseHTTPRequestHandler):
                 db.execute('INSERT INTO calls VALUES(?,?,?,?,?,?,?,?,?)', (cid, thread, name, initiator, 'ringing', offer, '', now_t, now_t))
                 db.commit()
                 if initiator == 'client':
+                    send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': name, 'thread': thread}, role='admin')
                     send_web_push(f'📞 Appel vocal — {name}', 'Appel vocal entrant — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': cid})
                 else:
+                    send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': "Centre l'Excellence", 'thread': thread}, user_id=thread)
                     send_web_push("📞 Appel vocal — Centre l'Excellence", 'Le centre vous appelle — Appuyez pour répondre', '#/account', user_id=thread, extra={'type': 'incoming_call', 'call_id': cid})
                 return self.send(200, {'ok': 1, 'id': cid})
 

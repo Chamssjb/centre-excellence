@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.CentreExcellence" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#0b162c</item>
+        <item name="android:navigationBarColor">#0b162c</item>
+        <item name="android:windowBackground">#0b162c</item>
+    </style>
+</resources>

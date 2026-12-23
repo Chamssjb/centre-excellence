@@ -1,0 +1,130 @@
+package tn.excellence.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.webkit.*
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.google.firebase.messaging.FirebaseMessaging
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private var cachedFcmToken: String = ""
+    private var pendingCallAction: Pair<String, String>? = null
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        webView = WebView(this)
+        setContentView(webView)
+
+        val ws = webView.settings
+        ws.javaScriptEnabled = true
+        ws.domStorageEnabled = true
+        ws.mediaPlaybackRequiresUserGesture = false
+        ws.databaseEnabled = true
+        ws.allowFileAccess = true
+
+        webView.addJavascriptInterface(NativeBridge(), "ExcellenceNative")
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread { request.grant(request.resources) }
+            }
+        }
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (cachedFcmToken.isNotEmpty()) {
+                    view?.evaluateJavascript("window.onNativeFcmToken && window.onNativeFcmToken('${cachedFcmToken}')", null)
+                }
+                pendingCallAction?.let { (act, cid) ->
+                    pendingCallAction = null
+                    dispatchCallAction(act, cid)
+                }
+            }
+        }
+
+        requestAppPermissions()
+        fetchFcmToken()
+        handleCallIntent(intent)
+        webView.loadUrl("https://centre-excellence.vercel.app")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleCallIntent(intent)
+    }
+
+    private fun handleCallIntent(intent: Intent?) {
+        val act = intent?.getStringExtra("call_action") ?: return
+        val cid = intent.getStringExtra("call_id") ?: return
+        intent.removeExtra("call_action")
+        if (::webView.isInitialized && webView.progress == 100) {
+            dispatchCallAction(act, cid)
+        } else {
+            pendingCallAction = Pair(act, cid)
+        }
+    }
+
+    private fun dispatchCallAction(action: String, callId: String) {
+        val safeAct = action.replace("'", "")
+        val safeId = callId.replace("'", "")
+        webView.post {
+            webView.evaluateJavascript("window.onNativeCallAction && window.onNativeCallAction('$safeAct','$safeId')", null)
+        }
+    }
+
+    private fun requestAppPermissions() {
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, needed.toTypedArray(), 101)
+        }
+    }
+
+    private fun fetchFcmToken() {
+        try {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                if (!token.isNullOrBlank()) {
+                    cachedFcmToken = token
+                    webView.post {
+                        webView.evaluateJavascript("window.onNativeFcmToken && window.onNativeFcmToken('$token')", null)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Firebase not yet configured (google-services.json not added yet)
+        }
+    }
+
+    inner class NativeBridge {
+        @JavascriptInterface
+        fun getFcmToken(): String = cachedFcmToken
+
+        @JavascriptInterface
+        fun clearFcmToken() {
+            cachedFcmToken = ""
+            try { FirebaseMessaging.getInstance().deleteToken() } catch (_: Throwable) {}
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+    }
+}

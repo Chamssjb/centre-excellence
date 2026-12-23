@@ -4602,9 +4602,10 @@ function playRingbackOnce() {
   const t = ctx.currentTime + 0.02;
   _playNote(ctx, 425, t, .9, 'sine', .08);
 }
-let _ringAudioEl = null;
-function buildRingWavUrl() {
-  const sr = 8000, secs = 1.6, n = Math.floor(sr * secs);
+let _ringAudioEl = null, _ringWavCache = {};
+function buildRingWavUrl(id = 'marimba') {
+  if (_ringWavCache[id]) return _ringWavCache[id];
+  const sr = 8000, secs = 1.8, n = Math.floor(sr * secs);
   const buf = new ArrayBuffer(44 + n * 2);
   const v = new DataView(buf);
   const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
@@ -4612,19 +4613,35 @@ function buildRingWavUrl() {
   v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
   v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
   w(36, 'data'); v.setUint32(40, n * 2, true);
-  const notes = [[523.25, 0, .18], [659.25, .18, .36], [783.99, .36, .54], [1046.5, .54, .85]];
+  const patterns = {
+    marimba: [[523.25, 0, .18], [659.25, .18, .36], [783.99, .36, .54], [1046.5, .54, .82], [783.99, .86, 1.04], [1046.5, 1.06, 1.35]],
+    classic: [[587.33, 0, .25], [783.99, .26, .55], [587.33, .70, .95], [783.99, .96, 1.30]],
+    crystal: [[880, 0, .22], [1108.73, .18, .44], [1318.51, .36, .66], [1760, .54, 1.05]],
+    zen: [[392, 0, .35], [493.88, .30, .68], [587.33, .60, 1.00], [783.99, .90, 1.45]],
+    digital: [[440, 0, .42], [480, 0, .42], [440, .62, 1.04], [480, .62, 1.04]],
+  };
+  const notes = patterns[id] || patterns.marimba;
   for (let i = 0; i < n; i++) {
     const t = i / sr;
     let s = 0;
     for (const [f, a, b] of notes) {
       if (t >= a && t <= b) {
-        const env = Math.min(1, (t - a) * 40) * Math.min(1, (b - t) * 18);
-        s += Math.sin(2 * Math.PI * f * t) * env * 0.55;
+        const env = Math.min(1, (t - a) * 35) * Math.min(1, (b - t) * 16);
+        s += Math.sin(2 * Math.PI * f * t) * env * 0.52;
       }
     }
     v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s)) * 32767, true);
   }
-  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  const url = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  _ringWavCache[id] = url;
+  return url;
+}
+function forcePlayRingtoneNow() {
+  const btn = document.getElementById('ring-unmute-btn');
+  if (btn) btn.style.display = 'none';
+  try { const c = _audioCtx(); if (c && c.state === 'suspended') c.resume().catch(() => {}); } catch {}
+  if (_ringAudioEl) _ringAudioEl.play().catch(() => {});
+  playRingtoneOnce(getActiveRingtone());
 }
 function startRingtone(mode = 'incoming') {
   stopRingtone();
@@ -4636,18 +4653,24 @@ function startRingtone(mode = 'incoming') {
     if (id === 'silent') return;
     playRingtoneOnce(id);
     _ringTimer = setInterval(() => playRingtoneOnce(id), 2200);
-    // Also play real HTML5 <audio> WAV for mobile iOS/Android speakers!
+    // Also play real HTML5 <audio> WAV matching selected ringtone for iOS/Android speakers!
     try {
       if (!_ringAudioEl) {
         _ringAudioEl = document.createElement('audio');
         _ringAudioEl.id = 'ring-audio';
         _ringAudioEl.loop = true;
         _ringAudioEl.playsInline = true;
-        _ringAudioEl.src = buildRingWavUrl();
         document.body.appendChild(_ringAudioEl);
       }
+      _ringAudioEl.src = buildRingWavUrl(id);
       _ringAudioEl.currentTime = 0;
-      _ringAudioEl.play().catch(() => {});
+      const p = _ringAudioEl.play();
+      if (p && p.catch) {
+        p.catch(() => {
+          const btn = document.getElementById('ring-unmute-btn');
+          if (btn) btn.style.display = 'inline-flex';
+        });
+      }
     } catch {}
   }
 }
@@ -4886,13 +4909,14 @@ async function pollIncomingCall() {
       <div class="call-avatar ring">${esc(initialsOf(inc.name))}</div>
       <div class="call-name">${esc(inc.name || 'Appel entrant')}</div>
       <div class="call-status" style="color:#4ade80;font-weight:700">📞 Appel vocal entrant…</div>
+      <button id="ring-unmute-btn" type="button" class="btn sm gold" style="display:none;margin:10px auto 0" onclick="forcePlayRingtoneNow()">🔊 Activer le son</button>
       <div class="call-wave"><i></i><i></i><i></i><i></i><i></i></div>
       <div class="call-actions">
         <button class="call-round ans" onclick="acceptIncomingCall(${jse(inc.id)},${jse(inc.name || '')},window.__incomingOffers[${jse(inc.id)}])">
           <span>${IC.call}</span><small>Répondre</small>
         </button>
         <button class="call-round hang" onclick="declineIncomingCall(${jse(inc.id)})">
-          <span>${IC.x}</span><small>Refuser</small>
+          <span>${IC.x}</span><small>Raccrocher</small>
         </button>
       </div>`, 'Appel vocal entrant', true);
   } catch {} finally {
@@ -4905,7 +4929,35 @@ function urlBase64ToUint8Array(base64String) {
   const rawData = atob(base64);
   return Uint8Array.from([...rawData].map(c => c.charCodeAt(0)));
 }
+async function registerNativeFcm() {
+  if (!U || !window.ExcellenceNative || typeof window.ExcellenceNative.getFcmToken !== 'function') return;
+  try {
+    const tok = window.ExcellenceNative.getFcmToken();
+    if (tok) {
+      await fetch('/api/fcm/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: tok }) });
+    }
+  } catch {}
+}
+window.onNativeFcmToken = function(tok) {
+  if (U && tok) {
+    fetch('/api/fcm/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: tok }) }).catch(() => {});
+  }
+};
+window.onNativeCallAction = async function(action, callId) {
+  if (!callId) return;
+  if (action === 'decline') { await declineIncomingCall(callId); return; }
+  if (action === 'answer') {
+    try {
+      const r = await fetch('/api/call/poll?id=' + encodeURIComponent(callId)).then(x => x.ok ? x.json() : null);
+      if (r && r.call && r.call.offer && r.call.status === 'ringing') {
+        await acceptIncomingCall(r.call.id, r.call.name || "Centre l'Excellence", r.call.offer);
+      }
+    } catch {}
+  }
+};
+
 async function registerWebPush() {
+  registerNativeFcm().catch(() => {});
   if (!U || !VAPID_PUB || !('serviceWorker' in navigator) || !('PushManager' in window)) return;
   if ('Notification' in window && Notification.permission !== 'granted') return;
   try {
@@ -4927,6 +4979,9 @@ async function registerWebPush() {
   } catch {}
 }
 async function unsubscribeWebPush() {
+  if (window.ExcellenceNative && typeof window.ExcellenceNative.clearFcmToken === 'function') {
+    try { window.ExcellenceNative.clearFcmToken(); } catch {}
+  }
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
   try {
     const reg = await navigator.serviceWorker.ready;
