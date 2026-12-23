@@ -59,7 +59,7 @@ let PORTAL = null, stab = 'emp', chatTimer = null, adminChatThread = '', presenc
 let sesTab = 'live', sesFilter = 'month', absEleveFilter = 'all', absEleveQ = '';
 let finFilter = 'all', finQ = '';
 let ttView = 'grid', ttLevel = 'Tous', ttWeekOffset = 0, ttMonthStr = today().slice(0, 7);
-let usrQ = '', tutoStep = 0, _actBusy = {}, pendingInscription = false, inscAuthMode = 'signup', adminBranchSel = '', selectedChildId = '', adminAvailRoom = '';
+let usrQ = '', tutoStep = 0, _actBusy = {}, pendingInscription = false, inscAuthMode = 'signup', adminBranchSel = '', selectedChildId = '', adminAvailRoom = '', callLogFilter = 'all';
 let VERIFY_STATE = {
   email: { val: '', token: '', challenge: '', demoCode: '', pending: false },
   phone: { val: '', token: '', challenge: '', demoCode: '', pending: false },
@@ -1111,11 +1111,11 @@ async function refreshChatWidget() {
     }
     const welcome = `<div class="bubble them"><b>Centre l'Excellence</b><br>Bonjour ! Posez-nous vos questions ou envoyez-nous une image (reçu, photo, document). Nous vous répondons en direct.<small>Accueil</small></div>`;
     box.innerHTML = welcome + msgs.map(m => `
-      <div class="bubble ${m.sender_role === 'client' ? 'me' : 'them'}">
-        ${m.sender_role === 'admin' ? '<b>Centre l\'Excellence</b><br>' : ''}
+      <div class="bubble ${m.call_event ? 'call-ev ' + m.call_event : (m.sender_role === 'client' ? 'me' : 'them')}">
+        ${!m.call_event && m.sender_role === 'admin' ? '<b>Centre l\'Excellence</b><br>' : ''}
         ${m.text ? `<div>${esc(m.text)}</div>` : ''}
         ${renderAttachmentHtml(m.attachment)}
-        <small>${esc(m.at || '')} ${m.sender_role === 'client' && U ? receiptHtml(m.read_admin) : ''}</small>
+        <small>${esc(m.at || '')} ${!m.call_event && m.sender_role === 'client' && U ? receiptHtml(m.read_admin) : ''}</small>
       </div>`).join('');
     box.scrollTop = box.scrollHeight;
   } catch {}
@@ -3052,6 +3052,7 @@ async function loadAll() {
   A.chat_contacts = d.chat_contacts || [];
   A.online_user_ids = d.online_user_ids || [];
   A.users = d.users || [];
+  A.calls = d.calls || [];
   A.messaging_status = d.messaging_status || {};
   if (d.analytics) { A.analytics = d.analytics; LIVE = { ...LIVE, ...d.analytics }; }
   if (d.site) S = d.site;
@@ -3093,6 +3094,7 @@ async function renderAdmin() {
   const pMsg = A.messages.filter(m => m.status === 'nouveau').length;
   const pChat = A.chats.filter(c => c.sender_role === 'client' && !c.read_admin).length;
   const pBlk = (A.users || []).filter(u => u.blocked).length;
+  const pMiss = (A.calls || []).filter(c => c.status === 'missed' || c.status === 'busy').length;
   const groups = [
     {
       label: 'Général & Contacts',
@@ -3100,6 +3102,7 @@ async function renderAdmin() {
         ['dash', IC.dash, 'Tableau de bord', 0],
         ['live', IC.activity, 'Connectés & Vues', (A.analytics?.online_count ?? LIVE.online_count) || 0],
         ['chat', IC.msg, 'Chat en direct', pChat],
+        ['calls', IC.call, 'Journal des Appels', pMiss],
         ['msg', IC.mail, 'Messages clients', pMsg],
         ['reg', IC.file, 'Inscriptions', pReg],
         ['usr', IC.shield, 'Utilisateurs & Blocage', pBlk],
@@ -3352,7 +3355,7 @@ const AV = {
             </div>`;
           })() : ''}
           ${active ? `
-            <div class="chat-msgs" id="adm-chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.sender_role === 'admin' ? 'me' : 'them'}">${m.text ? `<div>${esc(m.text)}</div>` : ''}${renderAttachmentHtml(m.attachment)}<small>${esc(m.sender_name)} · ${esc(m.at || '')} ${m.sender_role === 'admin' ? receiptHtml(m.read_client) : ''}</small></div>`).join('')}</div>
+            <div class="chat-msgs" id="adm-chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.call_event ? 'call-ev ' + m.call_event : (m.sender_role === 'admin' ? 'me' : 'them')}">${m.text ? `<div>${esc(m.text)}</div>` : ''}${renderAttachmentHtml(m.attachment)}<small>${esc(m.sender_name)} · ${esc(m.at || '')} ${!m.call_event && m.sender_role === 'admin' ? receiptHtml(m.read_client) : ''}</small></div>`).join('')}</div>
             <div id="adm-chat-att-prev"></div>
             <form class="chat-form" onsubmit="sendAdminChat(event,${jse(active.id)})">
               <label class="icon-btn att-trigger" title="Joindre une image ou PDF">
@@ -3364,6 +3367,55 @@ const AV = {
             </form>` : '<p style="color:var(--muted)">Sélectionnez ou démarrez une conversation.</p>'}
         </div>
       </div></div>`;
+  },
+  calls() {
+    const all = A.calls || [];
+    const missed = all.filter(c => c.status === 'missed');
+    const busy = all.filter(c => c.status === 'busy');
+    const done = all.filter(c => c.status === 'answered' || c.status === 'active');
+    const list = callLogFilter === 'missed' ? missed : callLogFilter === 'busy' ? busy : callLogFilter === 'done' ? done : all;
+    const fmtDur = s => {
+      const n = +s || 0;
+      if (!n) return '—';
+      const m = Math.floor(n / 60), r = n % 60;
+      return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+    };
+    const stChip = c => c.status === 'missed' ? '<span class="chip bad">Appel manqué</span>'
+      : c.status === 'busy' ? '<span class="chip gold">Reçu en communication</span>'
+      : c.status === 'active' ? '<span class="live-pulse">En cours</span>'
+      : `<span class="chip ok">Effectué (${fmtDur(c.duration)})</span>`;
+    return `<div class="main-head"><h2>Journal des Appels vocaux</h2><button class="btn sm brand" onclick="adminPage(true)">↻ Actualiser</button></div>
+      <div class="kpi-grid">
+        <div class="kpi bad"><span>Appels manqués</span><b>${missed.length}</b></div>
+        <div class="kpi gold"><span>Reçus en communication</span><b>${busy.length}</b></div>
+        <div class="kpi ok"><span>Appels effectués</span><b>${done.length}</b></div>
+        <div class="kpi"><span>Total appels</span><b>${all.length}</b></div>
+      </div>
+      <div class="card">
+        <div class="pills" style="margin-bottom:14px">
+          <button class="${callLogFilter === 'all' ? 'on' : ''}" onclick="callLogFilter='all';renderAdmin()">Tous (${all.length})</button>
+          <button class="${callLogFilter === 'missed' ? 'on' : ''}" onclick="callLogFilter='missed';renderAdmin()">Manqués (${missed.length})</button>
+          <button class="${callLogFilter === 'busy' ? 'on' : ''}" onclick="callLogFilter='busy';renderAdmin()">En communication (${busy.length})</button>
+          <button class="${callLogFilter === 'done' ? 'on' : ''}" onclick="callLogFilter='done';renderAdmin()">Effectués (${done.length})</button>
+        </div>
+        <div class="tbl"><table>
+          <tr><th>Date & Heure</th><th>Interlocuteur</th><th>Direction</th><th>Statut & Durée</th><th>Actions</th></tr>
+          ${list.map(c => {
+            const isOn = (A.online_user_ids || []).includes(c.thread);
+            const dir = c.initiator === 'admin' ? '<span class="chip">↗ Sortant (Admin)</span>' : '<span class="chip brand">↘ Entrant</span>';
+            return `<tr>
+              <td style="white-space:nowrap"><b>${esc(c.at || '—')}</b></td>
+              <td><b><span class="dot-live ${isOn ? 'on' : 'off'}"></span>${esc(c.name || 'Client')}</b></td>
+              <td>${dir}</td>
+              <td>${stChip(c)}</td>
+              <td style="white-space:nowrap">
+                <button class="btn sm ok" onclick="startVoiceCall(${jse(c.thread)},${jse(c.name || 'Client')})">${IC.call} Rappeler</button>
+                <button class="btn sm soft" onclick="adminChatThread=${jse(c.thread)};location.hash='#/admin/chat'">${IC.msg} Chat</button>
+              </td>
+            </tr>`;
+          }).join('') || '<tr><td colspan="5" style="color:var(--muted)">Aucun appel enregistré dans cette catégorie.</td></tr>'}
+        </table></div>
+      </div>`;
   },
   sheets() {
     return `<div class="main-head"><h2>Sheets — Import & Export Excel / CSV</h2></div>
@@ -4984,7 +5036,7 @@ async function startVoiceCall(threadId = '', name = '') {
       try {
         const r = await fetch('/api/call/poll?id=' + CALL.id).then(x => x.json());
         const c = r.call;
-        if (!c || c.status === 'ended') { if (CALL) endCallLocal(CALL.connected ? 'Appel terminé' : 'Appel refusé / sans réponse'); return; }
+        if (!c || ['ended', 'missed', 'answered', 'busy'].includes(c.status)) { if (CALL) endCallLocal(CALL.connected ? 'Appel terminé' : 'Appel manqué / sans réponse'); return; }
         if (c.answer && CALL.pc.signalingState === 'have-local-offer') {
           stopRingtone();
           await CALL.pc.setRemoteDescription(JSON.parse(c.answer));
@@ -5021,7 +5073,7 @@ async function acceptIncomingCall(id, name, offerStr) {
       if (!CALL) return;
       try {
         const r = await fetch('/api/call/poll?id=' + CALL.id).then(x => x.json());
-        if (!r.call || r.call.status === 'ended') endCallLocal('Appel terminé');
+        if (!r.call || ['ended', 'missed', 'answered', 'busy'].includes(r.call.status)) endCallLocal('Appel terminé');
       } catch {}
     }, 2000);
   } catch (e) {

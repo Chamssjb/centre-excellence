@@ -1138,7 +1138,7 @@ def init():
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
     CREATE TABLE IF NOT EXISTS reset_codes(email TEXT PRIMARY KEY, code TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS verify_codes(target TEXT PRIMARY KEY, kind TEXT, code TEXT, exp REAL);
-    CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, thread TEXT, name TEXT, initiator TEXT, status TEXT, offer TEXT, answer TEXT, created REAL, updated REAL);
+    CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, thread TEXT, name TEXT, initiator TEXT, status TEXT, offer TEXT, answer TEXT, created REAL, updated REAL, answered_at REAL DEFAULT 0, ended_at REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS push_subs(user_id TEXT, role TEXT, endpoint TEXT PRIMARY KEY, sub_json TEXT, updated REAL);
     CREATE TABLE IF NOT EXISTS fcm_tokens(user_id TEXT, role TEXT DEFAULT 'client', token TEXT PRIMARY KEY, updated REAL);
     CREATE TABLE IF NOT EXISTS presence(sid TEXT PRIMARY KEY, user_id TEXT, name TEXT, email TEXT, role TEXT, page TEXT, device TEXT, last_seen REAL);
@@ -2009,13 +2009,34 @@ class H(BaseHTTPRequestHandler):
             db.commit()
             return self.send(200, {'ok': 1})
 
-        # ----- VOICE CALLS (WebRTC signaling over polling + Online-only ring enforcement) -----
+        # ----- VOICE CALLS (WebRTC signaling + Missed / Busy / Completed Call Log) -----
         if path.startswith('call/'):
             global _LAST_CALL_PRUNE
             now_t = time.time()
-            if now_t - _LAST_CALL_PRUNE > 30:
+
+            def _log_call_chat(thread, name, initiator, ev_kind):
+                if ev_kind == 'busy':
+                    txt = "📞 Appel manqué — Le centre était en communication"
+                    srole, sname = 'client', name
+                elif initiator == 'admin':
+                    txt = "📞 Appel manqué de Centre l'Excellence"
+                    srole, sname = 'admin', "Centre l'Excellence"
+                else:
+                    txt = "📞 Appel manqué (sans réponse)"
+                    srole, sname = 'client', name
+                put('chats', {
+                    'thread': thread, 'sender_name': sname, 'sender_role': srole,
+                    'text': txt, 'at': now_iso(), 'ts': time.time(),
+                    'read_admin': (srole == 'admin'), 'read_client': False, 'call_event': ev_kind
+                })
+
+            if now_t - _LAST_CALL_PRUNE > 20:
                 _LAST_CALL_PRUNE = now_t
-                db.execute("UPDATE calls SET status='ended' WHERE status IN ('ringing','active') AND updated<?", (now_t - 45,))
+                stale_ring = db.execute("SELECT id, thread, name, initiator FROM calls WHERE status='ringing' AND updated<?", (now_t - 45,)).fetchall()
+                for sr in stale_ring:
+                    db.execute("UPDATE calls SET status='missed', ended_at=? WHERE id=?", (now_t, sr['id']))
+                    _log_call_chat(sr['thread'], sr['name'], sr['initiator'], 'missed')
+                db.execute("UPDATE calls SET status='answered', ended_at=? WHERE status='active' AND updated<?", (now_t, now_t - 60))
                 db.commit()
 
             def _call_view(row):
@@ -2047,15 +2068,35 @@ class H(BaseHTTPRequestHandler):
                     if not thread or not target:
                         return self.send(400, {'error': 'Destinataire introuvable'})
                     if not _is_online_user(uid=thread):
-                        return self.send(409, {'error': f"{target['name']} est hors ligne (déconnecté). L'appel ne peut pas sonner.", 'offline': True})
+                        cid = uuid.uuid4().hex[:10]
+                        db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                                   (cid, thread, target['name'], 'admin', 'missed', '', '', now_t, now_t, 0.0, now_t))
+                        db.commit()
+                        _log_call_chat(thread, target['name'], 'admin', 'missed')
+                        return self.send(409, {'error': f"{target['name']} est hors ligne (déconnecté). Un avis d'appel manqué a été laissé dans le chat.", 'offline': True})
                     initiator, name = 'admin', target['name']
                 else:
+                    # Check if Admin is already in an active call!
+                    busy_row = db.execute("SELECT id FROM calls WHERE status='active' AND updated>?", (now_t - 60,)).fetchone()
+                    if busy_row:
+                        cid = uuid.uuid4().hex[:10]
+                        db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                                   (cid, u['id'], u['name'], 'client', 'busy', '', '', now_t, now_t, 0.0, now_t))
+                        db.commit()
+                        _log_call_chat(u['id'], u['name'], 'client', 'busy')
+                        return self.send(409, {'error': "Le centre est actuellement en communication. Votre appel a été enregistré.", 'busy': True})
                     if not _is_online_user(role='admin'):
-                        return self.send(409, {'error': "Le centre est actuellement hors ligne. Envoyez un message dans le chat.", 'offline': True})
+                        cid = uuid.uuid4().hex[:10]
+                        db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                                   (cid, u['id'], u['name'], 'client', 'missed', '', '', now_t, now_t, 0.0, now_t))
+                        db.commit()
+                        _log_call_chat(u['id'], u['name'], 'client', 'missed')
+                        return self.send(409, {'error': "Le centre est actuellement hors ligne. Votre appel manqué a été enregistré.", 'offline': True})
                     thread, initiator, name = u['id'], 'client', u['name']
-                db.execute("UPDATE calls SET status='ended', updated=? WHERE thread=? AND status IN ('ringing','active')", (now_t, thread))
+                db.execute("UPDATE calls SET status='missed', ended_at=? WHERE thread=? AND status='ringing'", (now_t, thread))
                 cid = uuid.uuid4().hex[:10]
-                db.execute('INSERT INTO calls VALUES(?,?,?,?,?,?,?,?,?)', (cid, thread, name, initiator, 'ringing', offer, '', now_t, now_t))
+                db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                           (cid, thread, name, initiator, 'ringing', offer, '', now_t, now_t, 0.0, 0.0))
                 db.commit()
                 if initiator == 'client':
                     send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': name, 'thread': thread}, role='admin')
@@ -2088,7 +2129,7 @@ class H(BaseHTTPRequestHandler):
                     return self.send(400, {'error': 'Appel terminé ou indisponible'})
                 if (u['role'] == 'admin') == (row['initiator'] == 'admin'):
                     return self.send(400, {'error': 'Vous ne pouvez pas répondre à votre propre appel'})
-                db.execute("UPDATE calls SET answer=?, status='active', updated=? WHERE id=?", (clean(b.get('answer'), 30000), now_t, row['id']))
+                db.execute("UPDATE calls SET answer=?, status='active', answered_at=?, updated=? WHERE id=?", (clean(b.get('answer'), 30000), now_t, now_t, row['id']))
                 db.commit()
                 return self.send(200, {'ok': 1})
 
@@ -2097,8 +2138,16 @@ class H(BaseHTTPRequestHandler):
                 row = db.execute('SELECT * FROM calls WHERE id=?', (clean(b.get('id'), 20),)).fetchone()
                 if not _call_allowed(row):
                     return self.send(404, {'error': 'Appel introuvable'})
-                db.execute("UPDATE calls SET status='ended', updated=? WHERE id=?", (now_t, row['id']))
-                db.commit()
+                if row['status'] == 'ringing':
+                    db.execute("UPDATE calls SET status='missed', ended_at=?, updated=? WHERE id=?", (now_t, now_t, row['id']))
+                    db.commit()
+                    _log_call_chat(row['thread'], row['name'], row['initiator'], 'missed')
+                elif row['status'] == 'active':
+                    db.execute("UPDATE calls SET status='answered', ended_at=?, updated=? WHERE id=?", (now_t, now_t, row['id']))
+                    db.commit()
+                else:
+                    db.execute("UPDATE calls SET updated=? WHERE id=?", (now_t, row['id']))
+                    db.commit()
                 return self.send(200, {'ok': 1})
 
         if m == 'POST' and path == 'sync-resolved':
@@ -2450,6 +2499,16 @@ class H(BaseHTTPRequestHandler):
                 out['chat_contacts'] = [r for r in all_users if r.get('role') != 'admin']
                 nitems = b.get('notifications') or []
                 out['notifications'] = {'items': nitems, 'unread': sum(1 for x in nitems if not x.get('read'))}
+                def _fmt_call(c):
+                    st = c.get('status') or 'missed'
+                    if st == 'ended':
+                        st = 'answered' if float(c.get('answered_at') or 0) > 0 else 'missed'
+                    ans = float(c.get('answered_at') or 0)
+                    end = float(c.get('ended_at') or c.get('updated') or 0)
+                    dur = max(0, int(end - ans)) if ans > 0 and end >= ans else 0
+                    at_dt = datetime.fromtimestamp(float(c.get('created') or now_ts), TUNIS_TZ).strftime('%Y-%m-%d %H:%M')
+                    return {'id': c.get('id'), 'thread': c.get('thread'), 'name': c.get('name'), 'initiator': c.get('initiator'), 'status': st, 'at': at_dt, 'duration': dur}
+                out['calls'] = [_fmt_call(c) for c in (b.get('calls') or [])]
                 vw = b.get('views') or {}
                 by_day_map = {r['day']: (r['count'], r['unique']) for r in (vw.get('by_day') or [])}
                 out['analytics'] = {
