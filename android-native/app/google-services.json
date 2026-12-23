@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "338733169985",
+    "project_id": "centre-excellence-1453b",
+    "storage_bucket": "centre-excellence-1453b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:338733169985:android:731ce921c40b17721a75c0",
+        "android_client_info": {
+          "package_name": "tn.excellence.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA6XxXtHB7aKhUfT4lsLNG1WpeZoqd_qPI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
