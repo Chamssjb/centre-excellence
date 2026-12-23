@@ -4709,21 +4709,108 @@ function callTimerText() {
   const s = Math.floor((Date.now() - CALL.startedAt) / 1000);
   return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
 }
+function applySpeakerMode(on) {
+  if (CALL) CALL.speaker = !!on;
+  if (window.ExcellenceNative && typeof window.ExcellenceNative.setSpeakerMode === 'function') {
+    try { window.ExcellenceNative.setSpeakerMode(!!on); } catch {}
+  }
+}
+function resetNativeAudio() {
+  if (window.ExcellenceNative && typeof window.ExcellenceNative.resetAudioMode === 'function') {
+    try { window.ExcellenceNative.resetAudioMode(); } catch {}
+  }
+}
+function toggleSpeakerCall() {
+  if (!CALL) return;
+  applySpeakerMode(!CALL.speaker);
+  renderCallUi(CALL.connected ? ('En communication · ' + callTimerText()) : 'Appel en cours…');
+  toast(CALL.speaker ? 'Haut-parleur activé' : 'Mode écouteur normal');
+}
+function toggleRecordCall() {
+  if (!CALL || !CALL.connected || !U || U.role !== 'admin') return;
+  if (CALL.recording) {
+    stopCallRecording();
+    return;
+  }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AC();
+    const dest = ctx.createMediaStreamDestination();
+    if (CALL.stream && CALL.stream.getAudioTracks().length) {
+      ctx.createMediaStreamSource(CALL.stream).connect(dest);
+    }
+    if (CALL.remoteStream && CALL.remoteStream.getAudioTracks().length) {
+      ctx.createMediaStreamSource(CALL.remoteStream).connect(dest);
+    }
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
+    const rec = mime ? new MediaRecorder(dest.stream, { mimeType: mime }) : new MediaRecorder(dest.stream);
+    const chunks = [];
+    rec.ondataavailable = ev => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+    rec.onstop = () => {
+      try { ctx.close(); } catch {}
+      if (!chunks.length) return;
+      const blob = new Blob(chunks, { type: mime || 'audio/webm' });
+      const safeName = `appel-${String(CALL?.name || 'client').replace(/[^a-zA-Z0-9_-]/g, '_')}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.webm`;
+      if (window.ExcellenceNative && typeof window.ExcellenceNative.saveRecording === 'function') {
+        const rd = new FileReader();
+        rd.onloadend = () => {
+          const ok = window.ExcellenceNative.saveRecording(String(rd.result || ''), safeName);
+          toast(ok ? 'Enregistrement sauvegardé dans Téléchargements/CentreExcellence' : 'Erreur de sauvegarde', ok ? 'ok' : 'err');
+        };
+        rd.readAsDataURL(blob);
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = safeName; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        toast('Enregistrement téléchargé : ' + safeName);
+      }
+    };
+    rec.start(1000);
+    CALL.recorder = rec;
+    CALL.recCtx = ctx;
+    CALL.recording = true;
+    renderCallUi('En communication · ' + callTimerText());
+    toast('Enregistrement de la conversation démarré');
+  } catch (e) {
+    toast("Impossible d'enregistrer sur cet appareil", 'err');
+  }
+}
+function stopCallRecording() {
+  if (!CALL || !CALL.recorder) return;
+  CALL.recording = false;
+  try { if (CALL.recorder.state !== 'inactive') CALL.recorder.stop(); } catch {}
+  CALL.recorder = null;
+  if (CALL.connected) renderCallUi('En communication · ' + callTimerText());
+}
+
 function renderCallUi(status) {
   if (!CALL) { callOverlay(''); return; }
   const isLive = !!CALL.connected;
+  const isAdm = !!(U && U.role === 'admin');
   const wave = isLive && !CALL.muted ? '<div class="call-wave"><i></i><i></i><i></i><i></i><i></i></div>' : '';
+  const recBadge = CALL.recording ? '<div class="rec-live-pill">● ENREGISTREMENT</div>' : '';
   const muteBtn = isLive
     ? `<button class="call-round ${CALL.muted ? 'muted' : 'soft'}" onclick="toggleMuteCall()" title="${CALL.muted ? 'Activer le micro' : 'Couper le micro'}">
          <span>${CALL.muted ? '🔇' : '🎙️'}</span><small>${CALL.muted ? 'Muet' : 'Micro'}</small>
        </button>` : '';
+  const spkBtn = `<button class="call-round ${CALL.speaker ? 'spk-on' : 'soft'}" onclick="toggleSpeakerCall()" title="Basculer écouteur / haut-parleur">
+      <span>${CALL.speaker ? '🔊' : '🔈'}</span><small>${CALL.speaker ? 'HP Actif' : 'Haut-parleur'}</small>
+    </button>`;
+  const recBtn = (isLive && isAdm)
+    ? `<button class="call-round ${CALL.recording ? 'rec-on' : 'soft'}" onclick="toggleRecordCall()" title="Enregistrer la conversation (Admin)">
+         <span>${CALL.recording ? '⏹' : '⏺'}</span><small>${CALL.recording ? 'Stop Rec' : 'Record'}</small>
+       </button>` : '';
   callOverlay(`
+    ${recBadge}
     <div class="call-avatar ${isLive ? 'live' : 'ring'}">${esc(initialsOf(CALL.name))}</div>
     <div class="call-name">${esc(CALL.name || "Centre l'Excellence")}</div>
     <div class="call-status" id="call-status">${esc(status)}</div>
     ${wave}
     <div class="call-actions">
       ${muteBtn}
+      ${spkBtn}
+      ${recBtn}
       <button class="call-round hang" onclick="hangupCall()" title="Raccrocher">
         <span>${IC.call}</span><small>Raccrocher</small>
       </button>
@@ -4753,6 +4840,7 @@ async function newCallPeer() {
     document.body.appendChild(audio);
   }
   pc.ontrack = ev => {
+    if (CALL) CALL.remoteStream = ev.streams[0];
     audio.srcObject = ev.streams[0];
     audio.muted = false;
     audio.volume = 1.0;
@@ -4760,16 +4848,23 @@ async function newCallPeer() {
   };
   pc.onconnectionstatechange = () => {
     if (!CALL) return;
-    if (pc.connectionState === 'connected') { stopRingtone(); stopCallVibration(); clearSwCallNotif(); acquireWakeLock(); CALL.connected = true; CALL.startedAt = CALL.startedAt || Date.now(); renderCallUi('En communication · 00:00'); }
+    if (pc.connectionState === 'connected') {
+      stopRingtone(); stopCallVibration(); clearSwCallNotif(); acquireWakeLock();
+      applySpeakerMode(!!CALL.speaker);
+      CALL.connected = true; CALL.startedAt = CALL.startedAt || Date.now();
+      renderCallUi('En communication · 00:00');
+    }
     if (['failed', 'closed'].includes(pc.connectionState)) endCallLocal('Connexion perdue');
   };
   return { pc, stream };
 }
 function cleanupCall() {
+  if (CALL && CALL.recording) stopCallRecording();
   stopRingtone();
   stopCallVibration();
   releaseWakeLock();
   clearSwCallNotif();
+  resetNativeAudio();
   _activeIncomingId = null;
   _activeIncomingMeta = null;
   if (!CALL) return;
@@ -4810,7 +4905,8 @@ async function startVoiceCall(threadId = '', name = '') {
   try {
     closeModal();
     const { pc, stream } = await newCallPeer();
-    CALL = { pc, stream, name: name || (U.role === 'admin' ? 'Client' : "Centre l'Excellence"), role: 'caller', startedAt: 0, connected: false, muted: false };
+    CALL = { pc, stream, name: name || (U.role === 'admin' ? 'Client' : "Centre l'Excellence"), role: 'caller', startedAt: 0, connected: false, muted: false, speaker: false, recording: false };
+    applySpeakerMode(false);
     renderCallUi('Appel en cours…');
     startRingtone('outgoing');
     await pc.setLocalDescription(await pc.createOffer());
@@ -4851,7 +4947,8 @@ async function acceptIncomingCall(id, name, offerStr) {
   acquireWakeLock();
   try {
     const { pc, stream } = await newCallPeer();
-    CALL = { id, pc, stream, name, role: 'callee', startedAt: 0, connected: false, muted: false };
+    CALL = { id, pc, stream, name, role: 'callee', startedAt: 0, connected: false, muted: false, speaker: false, recording: false };
+    applySpeakerMode(false);
     renderCallUi('Connexion…');
     await pc.setRemoteDescription(JSON.parse(offerStr));
     await pc.setLocalDescription(await pc.createAnswer());

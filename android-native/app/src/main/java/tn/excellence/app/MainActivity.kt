@@ -3,14 +3,22 @@ package tn.excellence.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.webkit.*
+import java.io.File
+import java.io.FileOutputStream
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -142,6 +150,64 @@ class MainActivity : AppCompatActivity() {
         fun clearFcmToken() {
             cachedFcmToken = ""
             try { FirebaseMessaging.getInstance().deleteToken() } catch (_: Throwable) {}
+        }
+
+        @JavascriptInterface
+        fun setSpeakerMode(speakerOn: Boolean) {
+            runOnUiThread {
+                try {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val targetType = if (speakerOn) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                        val dev = am.availableCommunicationDevices.firstOrNull { it.type == targetType }
+                        if (dev != null) am.setCommunicationDevice(dev)
+                    }
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = speakerOn
+                } catch (_: Throwable) {}
+            }
+        }
+
+        @JavascriptInterface
+        fun resetAudioMode() {
+            runOnUiThread {
+                try {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        am.clearCommunicationDevice()
+                    }
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = false
+                    am.mode = AudioManager.MODE_NORMAL
+                } catch (_: Throwable) {}
+            }
+        }
+
+        @JavascriptInterface
+        fun saveRecording(base64Audio: String, filename: String): Boolean {
+            return try {
+                val cleanB64 = base64Audio.substringAfter(",", base64Audio)
+                val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+                val safeName = filename.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val cv = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                        put(MediaStore.Downloads.MIME_TYPE, "audio/webm")
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/CentreExcellence")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return false
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    true
+                } else {
+                    val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "CentreExcellence")
+                    dir.mkdirs()
+                    FileOutputStream(File(dir, safeName)).use { it.write(bytes) }
+                    true
+                }
+            } catch (_: Throwable) {
+                false
+            }
         }
     }
 
