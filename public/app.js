@@ -5793,3 +5793,146 @@ document.addEventListener('visibilitychange', () => {
 });
 window.__onNativeScreenResume = () => { if (U && !CALL) showAppLock(false); };
 setTimeout(() => { if (U && !CALL) showAppLock(false); }, 900);
+
+/* ==================== PRE-ENTRY PERMISSIONS GATE (NOTIFICATIONS, ARRIÈRE-PLAN, MICRO, PLEIN ÉCRAN) ==================== */
+let _permGateSkipped = false;
+function _getNativePerms() {
+  if (!window.ExcellenceNative || typeof window.ExcellenceNative.getPermissionStatus !== 'function') return null;
+  try { return JSON.parse(window.ExcellenceNative.getPermissionStatus()); } catch { return null; }
+}
+async function _getWebPerms() {
+  const notifOk = !('Notification' in window) || Notification.permission === 'granted';
+  let micOk = false;
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      const st = await navigator.permissions.query({ name: 'microphone' });
+      micOk = st.state === 'granted';
+    }
+  } catch {}
+  return { notifications: notifOk, mic: micOk, battery: true, fullscreen: true, web: true };
+}
+window.renderPermissionsGate = async function renderPermissionsGate(force = false) {
+  if (_permGateSkipped && !force) return;
+  if (localStorage.getItem('ce_perm_gate_done') === '1' && !force) {
+    // On Native Android, still re-check if any critical permission is missing
+    const np = _getNativePerms();
+    if (!np || (np.notifications && np.mic && np.battery && np.fullscreen)) return;
+  }
+  const np = _getNativePerms();
+  const perms = np || await _getWebPerms();
+  const allOk = np
+    ? (perms.notifications && perms.mic && perms.battery && perms.fullscreen)
+    : perms.notifications;
+  let ov = document.getElementById('ce-perm-gate');
+  if (allOk && !force) {
+    localStorage.setItem('ce_perm_gate_done', '1');
+    if (ov) ov.classList.remove('open');
+    return;
+  }
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'ce-perm-gate';
+    document.body.appendChild(ov);
+  }
+  const rows = [
+    {
+      key: 'notifications', icon: '🔔', title: 'Notifications',
+      sub: 'Recevoir les messages, absences et alertes même app fermée',
+      ok: !!perms.notifications,
+    },
+    {
+      key: 'mic', icon: '🎙️', title: 'Microphone',
+      sub: 'Passer et recevoir les appels vocaux et messages vocaux',
+      ok: !!perms.mic,
+    },
+  ];
+  if (np) {
+    rows.push(
+      {
+        key: 'battery', icon: '🔋', title: 'Arrière-plan (Batterie)',
+        sub: 'Empêcher Android de fermer l’app en arrière-plan',
+        ok: !!perms.battery,
+      },
+      {
+        key: 'fullscreen', icon: '📞', title: 'Appels plein écran',
+        sub: 'Faire sonner les appels entrants sur écran verrouillé',
+        ok: !!perms.fullscreen,
+      }
+    );
+  }
+  const doneCount = rows.filter(r => r.ok).length;
+  ov.innerHTML = `
+    <div class="perm-box">
+      <img src="/img/logo.jpg" class="lock-logo" alt="Logo">
+      <div class="lock-badge">AUTORISATIONS REQUISES · ${doneCount}/${rows.length}</div>
+      <h3>Configuration rapide avant d'entrer</h3>
+      <p class="perm-sub">Autorisez l'arrière-plan, les notifications et le micro pour recevoir vos appels et alertes sans aucun retard.</p>
+      <div class="perm-list">
+        ${rows.map(r => `
+          <div class="perm-row ${r.ok ? 'ok' : ''}">
+            <div class="perm-ic">${r.icon}</div>
+            <div class="perm-info">
+              <b>${r.title}</b>
+              <small>${r.sub}</small>
+            </div>
+            ${r.ok
+              ? '<span class="perm-ok-pill">✓ OK</span>'
+              : `<button type="button" class="btn sm brand" onclick="askSinglePerm(${jse(r.key)})">Autoriser</button>`}
+          </div>`).join('')}
+      </div>
+      ${allOk
+        ? `<button type="button" class="btn ok lg" style="width:100%;margin-top:14px" onclick="finishPermGate()">✅ Entrer dans l'application</button>`
+        : `<button type="button" class="btn brand lg" style="width:100%;margin-top:14px" onclick="askAllPerms()">⚡ Autoriser tout maintenant</button>
+           <button type="button" class="lock-logout-btn" style="margin-top:12px" onclick="skipPermGate()">Continuer plus tard</button>`}
+    </div>`;
+  ov.classList.add('open');
+};
+
+window.askSinglePerm = async function askSinglePerm(kind) {
+  if (window.ExcellenceNative && typeof window.ExcellenceNative.requestPermission === 'function') {
+    window.ExcellenceNative.requestPermission(kind);
+    setTimeout(() => renderPermissionsGate(false), 900);
+    return;
+  }
+  if (kind === 'notifications' && 'Notification' in window) {
+    try {
+      const p = await Notification.requestPermission();
+      if (p === 'granted') registerWebPush().catch(() => {});
+    } catch {}
+  } else if (kind === 'mic' && navigator.mediaDevices) {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+      s.getTracks().forEach(t => t.stop());
+    } catch {}
+  }
+  renderPermissionsGate(false);
+};
+
+window.askAllPerms = async function askAllPerms() {
+  if (window.ExcellenceNative && typeof window.ExcellenceNative.requestPermission === 'function') {
+    window.ExcellenceNative.requestPermission('all');
+    setTimeout(() => renderPermissionsGate(false), 1000);
+    return;
+  }
+  await askSinglePerm('notifications');
+  await askSinglePerm('mic');
+  renderPermissionsGate(false);
+};
+
+window.finishPermGate = function finishPermGate() {
+  localStorage.setItem('ce_perm_gate_done', '1');
+  const ov = document.getElementById('ce-perm-gate');
+  if (ov) ov.classList.remove('open');
+  if (U) registerWebPush().catch(() => {});
+};
+window.skipPermGate = function skipPermGate() {
+  _permGateSkipped = true;
+  localStorage.setItem('ce_perm_gate_done', '1');
+  const ov = document.getElementById('ce-perm-gate');
+  if (ov) ov.classList.remove('open');
+};
+window.__onNativePermissionsUpdated = () => {
+  const ov = document.getElementById('ce-perm-gate');
+  if (ov && ov.classList.contains('open')) renderPermissionsGate(false);
+};
+setTimeout(() => renderPermissionsGate(false), 500);

@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Base64
@@ -24,6 +25,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.google.firebase.messaging.FirebaseMessaging
 
@@ -73,10 +75,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        requestAppPermissions()
         fetchFcmToken()
         handleCallIntent(intent)
         webView.loadUrl("https://centre-excellence.vercel.app")
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        webView.post {
+            webView.evaluateJavascript("window.__onNativePermissionsUpdated && window.__onNativePermissionsUpdated();", null)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -214,6 +222,105 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun getPermissionStatus(): String {
+            val notifOk = try {
+                val enabled = NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    enabled && ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                } else enabled
+            } catch (_: Throwable) { true }
+
+            val micOk = try {
+                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            } catch (_: Throwable) { false }
+
+            val batteryOk = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                    pm.isIgnoringBatteryOptimizations(packageName)
+                } else true
+            } catch (_: Throwable) { true }
+
+            val fsiOk = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    nm.canUseFullScreenIntent()
+                } else true
+            } catch (_: Throwable) { true }
+
+            return """{"notifications":$notifOk,"mic":$micOk,"battery":$batteryOk,"fullscreen":$fsiOk}"""
+        }
+
+        @JavascriptInterface
+        @SuppressLint("BatteryLife")
+        fun requestPermission(kind: String) {
+            runOnUiThread {
+                when (kind) {
+                    "notifications" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 102)
+                        } else {
+                            try {
+                                val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                }
+                                startActivity(i)
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                    "mic" -> {
+                        if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                            ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.RECORD_AUDIO), 103)
+                        } else {
+                            try {
+                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                    "battery" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            try {
+                                val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                                startActivity(i)
+                            } catch (_: Throwable) {
+                                try {
+                                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                } catch (_: Throwable) {}
+                            }
+                        }
+                    }
+                    "fullscreen" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            try {
+                                startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")))
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                    "all" -> {
+                        val needed = mutableListOf<String>()
+                        if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                            needed.add(Manifest.permission.RECORD_AUDIO)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        if (needed.isNotEmpty()) {
+                            ActivityCompat.requestPermissions(this@MainActivity, needed.toTypedArray(), 101)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                            !(getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)) {
+                            requestPermission("battery")
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                            !(getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).canUseFullScreenIntent()) {
+                            requestPermission("fullscreen")
+                        }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun isBiometricAvailable(): Boolean {
             return try {
                 val bm = BiometricManager.from(this@MainActivity)
@@ -279,6 +386,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        webView.post {
+            webView.evaluateJavascript("window.__onNativePermissionsUpdated && window.__onNativePermissionsUpdated();", null)
+        }
         if (pausedAtMs > 0L) {
             pausedAtMs = 0L
             webView.post {
