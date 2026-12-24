@@ -1080,16 +1080,16 @@ body.dark .demo-pills button{background:#0d1629;color:#e2e8f0;border-color:#2435
 body.dark .demo-pills button:hover{background:#1e3a8a;color:#fff;border-color:#3b82f6}
 body.dark .demo-box{background:#0f2042;border-color:#1e3a8a;color:#bfdbfe}
 
-/* Full-screen WhatsApp-style mobile ringing screen (iOS & Android safe-area) */
-@media (max-width: 640px) {
+/* Full-screen WhatsApp-style mobile call screen (iOS & Android safe-area) */
+@media (max-width: 768px) {
   #call-overlay.ringing-screen{padding:0;background:linear-gradient(165deg,#071022 0%,#10254d 55%,#09162e 100%)}
   .call-float-win.ringing-center{width:100vw;height:100dvh;max-width:100vw;border-radius:0;border:none;display:flex;flex-direction:column;justify-content:space-between;padding-top:env(safe-area-inset-top,12px);padding-bottom:env(safe-area-inset-bottom,28px)}
   .call-float-win.ringing-center .call-win-body{flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;padding:28px 24px}
   .call-float-win.ringing-center .call-avatar{width:112px;height:112px;font-size:38px;margin-bottom:18px}
   .call-float-win.ringing-center .call-name{font-size:24px}
-  .call-float-win.ringing-center .call-actions{margin-top:auto;padding-top:42px;gap:56px}
-  .call-float-win.ringing-center .call-round span{width:68px;height:68px;font-size:24px}
-  .call-float-win.ringing-center .call-round span svg{width:28px;height:28px}
+  .call-float-win.ringing-center .call-actions{margin-top:auto;padding-top:42px;gap:28px}
+  .call-float-win.ringing-center .call-round span{width:64px;height:64px;font-size:22px}
+  .call-float-win.ringing-center .call-round span svg{width:26px;height:26px}
 }
 
 /* Speaker & Admin Call Recording buttons */

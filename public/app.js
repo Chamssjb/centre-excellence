@@ -4917,21 +4917,30 @@ function previewRingtone(id) {
 function initialsOf(name) {
   return String(name || 'CE').trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || 'CE';
 }
-function callOverlay(html, winTitle = "Appel vocal — Centre l'Excellence", fullscreenRing = false) {
+let _callMinimized = false;
+function toggleCallMinimize() {
+  _callMinimized = !_callMinimized;
+  const ov = document.getElementById('call-overlay');
+  const win = document.getElementById('call-float-win');
+  if (ov) ov.className = _callMinimized ? '' : 'ringing-screen';
+  if (win) win.className = 'call-float-win' + (_callMinimized ? '' : ' ringing-center');
+}
+function callOverlay(html, winTitle = "Appel vocal — Centre l'Excellence", fullscreenRing = true) {
   let el = document.getElementById('call-overlay');
   if (!el) { el = document.createElement('div'); el.id = 'call-overlay'; document.body.appendChild(el); }
-  if (!html) { el.className = ''; el.innerHTML = ''; return; }
-  el.className = fullscreenRing ? 'ringing-screen' : '';
+  if (!html) { _callMinimized = false; el.className = ''; el.innerHTML = ''; return; }
+  const isFull = fullscreenRing && !_callMinimized;
+  el.className = isFull ? 'ringing-screen' : '';
   el.innerHTML = `
-    <div class="call-float-win ${fullscreenRing ? 'ringing-center' : ''}" id="call-float-win">
+    <div class="call-float-win ${isFull ? 'ringing-center' : ''}" id="call-float-win">
       <div class="call-win-bar" id="call-drag-handle">
-        <div class="win-dots"><i class="r" onclick="CALL ? hangupCall() : (_activeIncomingId && declineIncomingCall(_activeIncomingId))" title="Fermer"></i><i class="y"></i><i class="g"></i></div>
+        <div class="win-dots"><i class="r" onclick="CALL ? hangupCall() : (_activeIncomingId && declineIncomingCall(_activeIncomingId))" title="Fermer"></i><i class="y" onclick="toggleCallMinimize()" title="Réduire / Agrandir"></i><i class="g" onclick="toggleCallMinimize()" title="Plein écran"></i></div>
         <div class="call-win-title">${esc(winTitle)}</div>
-        <span style="width:20px"></span>
+        <button type="button" onclick="toggleCallMinimize()" style="background:none;border:none;color:#cbd5e1;font-size:12px;cursor:pointer;padding:2px 6px" title="Réduire / Plein écran">${isFull ? '🗕' : '⛶'}</button>
       </div>
       <div class="call-win-body">${html}</div>
     </div>`;
-  if (!fullscreenRing) initDrag(document.getElementById('call-float-win'), document.getElementById('call-drag-handle'));
+  if (!isFull) initDrag(document.getElementById('call-float-win'), document.getElementById('call-drag-handle'));
 }
 function callTimerText() {
   if (!CALL || !CALL.startedAt) return '';
@@ -5054,10 +5063,10 @@ function renderCallUi(status) {
       </button>
     </div>`, isLive ? 'En communication' : (CALL.waiting ? 'En attente' : 'Appel vocal'));
 }
-function waitIceComplete(pc, ms = 1800) {
+function waitIceComplete(pc, ms = 700) {
   return new Promise(res => {
     if (pc.iceGatheringState === 'complete') return res();
-    let settled = false, hasRelay = false;
+    let settled = false, hasRemoteCand = false;
     const finish = () => {
       if (settled) return;
       settled = true;
@@ -5068,9 +5077,10 @@ function waitIceComplete(pc, ms = 1800) {
     const chk = () => { if (pc.iceGatheringState === 'complete') finish(); };
     const onCand = ev => {
       if (!ev.candidate) { finish(); return; }
-      if (ev.candidate.candidate && ev.candidate.candidate.includes('relay') && !hasRelay) {
-        hasRelay = true;
-        setTimeout(finish, 350);
+      const c = ev.candidate.candidate || '';
+      if ((c.includes('relay') || c.includes('srflx')) && !hasRemoteCand) {
+        hasRemoteCand = true;
+        setTimeout(finish, 140);
       }
     };
     pc.addEventListener('icegatheringstatechange', chk);
@@ -5150,7 +5160,7 @@ function cleanupCall() {
   _activeIncomingId = null;
   _activeIncomingMeta = null;
   if (!CALL) return;
-  clearInterval(CALL.poll); clearInterval(CALL.tick);
+  clearInterval(CALL.poll); clearTimeout(CALL.poll); clearInterval(CALL.tick);
   try { CALL.stream && CALL.stream.getTracks().forEach(t => t.stop()); } catch {}
   try { CALL.pc && CALL.pc.close(); } catch {}
   const a = document.getElementById('call-audio'); if (a) a.srcObject = null;
@@ -5214,7 +5224,7 @@ async function startVoiceCall(threadId = '', name = '') {
     startCallTimers();
     const t0 = Date.now();
     let _busyPoll = false;
-    CALL.poll = setInterval(async () => {
+    const pollCallerOnce = async () => {
       if (!CALL || _busyPoll) return;
       const maxWait = CALL.waiting ? 180000 : 48000;
       if (!CALL.connected && Date.now() - t0 > maxWait) { await hangupCall(); toast("Pas de réponse", 'err'); return; }
@@ -5237,8 +5247,15 @@ async function startVoiceCall(threadId = '', name = '') {
           renderCallUi('Connexion audio…');
           await CALL.pc.setRemoteDescription(JSON.parse(c.answer));
         }
-      } catch {} finally { _busyPoll = false; }
-    }, 1500);
+      } catch {} finally {
+        _busyPoll = false;
+        if (CALL) {
+          // Fast 550ms poll while ringing so answer is detected instantly (<1s), 2000ms once connected!
+          CALL.poll = setTimeout(pollCallerOnce, (!CALL.connected && !CALL.waiting) ? 550 : 2000);
+        }
+      }
+    };
+    CALL.poll = setTimeout(pollCallerOnce, 500);
   } catch (e) {
     cleanupCall(); callOverlay('');
     if (!String(e?.message || '').includes('hors ligne')) {
@@ -5440,7 +5457,31 @@ async function testWebPushNow() {
   else toast('Aucun appareil abonné (autorisez les notifications puis réessayez)', 'err');
 }
 
-setInterval(pollIncomingCall, 4000);
+setInterval(pollIncomingCall, 2000);
+
+// Handle cold-launch from a killed app when user taps an incoming call notification (?call_id=...&call_action=...)
+(function handleColdCallLaunch() {
+  try {
+    const sp = new URLSearchParams(location.search);
+    const cid = sp.get('call_id');
+    const act = sp.get('call_action') || 'open';
+    if (!cid) return;
+    history.replaceState(null, '', location.pathname + location.hash);
+    const tryHandle = async (tries = 0) => {
+      if (!U) { if (tries < 20) setTimeout(() => tryHandle(tries + 1), 300); return; }
+      if (act === 'decline') { declineIncomingCall(cid); return; }
+      try {
+        const r = await fetch('/api/call/poll?id=' + encodeURIComponent(cid)).then(x => x.ok ? x.json() : null);
+        const c = r?.call;
+        if (c && c.status === 'ringing' && c.offer) {
+          if (act === 'answer') acceptIncomingCall(c.id, c.name || 'Appel vocal', c.offer);
+          else pollIncomingCall();
+        }
+      } catch {}
+    };
+    setTimeout(() => tryHandle(0), 250);
+  } catch {}
+})();
 
 // Admin chat tab: live refresh (without wiping what is being typed)
 setInterval(async () => {

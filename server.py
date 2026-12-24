@@ -949,7 +949,20 @@ def send_fcm_data(data_map, user_id=None, role=None):
         gone_toks = []
         errs = []
         def _send_one(tok):
+            is_call = (str_data.get('type') == 'incoming_call')
             msg = {'message': {'token': tok, 'data': str_data, 'android': {'priority': 'HIGH', 'ttl': '60s'}}}
+            if not is_call and str_data.get('title'):
+                # OS-level FCM notification so Android displays it even if the app was completely swiped/closed!
+                msg['message']['notification'] = {
+                    'title': str_data.get('title', "Centre l'Excellence"),
+                    'body': str_data.get('body', ''),
+                }
+                msg['message']['android']['notification'] = {
+                    'channel_id': 'ce_general_v1',
+                    'sound': 'default',
+                    'default_vibrate_timings': True,
+                    'notification_priority': 'PRIORITY_MAX',
+                }
             try:
                 req = urllib.request.Request(url, data=json.dumps(msg).encode(), headers={'Authorization': f'Bearer {access_tok}', 'Content-Type': 'application/json'})
                 with urllib.request.urlopen(req, timeout=2.5):
@@ -2306,12 +2319,20 @@ class H(BaseHTTPRequestHandler):
                            (cid, thread, name, initiator, init_status, offer, '', now_t, now_t, 0.0, 0.0))
                 db.commit()
                 if not is_waiting:
-                    if initiator == 'client':
-                        send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': name, 'thread': thread}, role='admin')
-                        send_web_push(f'📞 Appel vocal — {name}', 'Appel vocal entrant — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': cid})
-                    else:
-                        send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': "Centre l'Excellence", 'thread': thread}, user_id=thread)
-                        send_web_push("📞 Appel vocal — Centre l'Excellence", 'Le centre vous appelle — Appuyez pour répondre', '#/account', user_id=thread, extra={'type': 'incoming_call', 'call_id': cid})
+                    def _push_fcm():
+                        if initiator == 'client':
+                            send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': name, 'thread': thread}, role='admin')
+                        else:
+                            send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': "Centre l'Excellence", 'thread': thread}, user_id=thread)
+                    def _push_web():
+                        if initiator == 'client':
+                            send_web_push(f'📞 Appel vocal — {name}', 'Appel vocal entrant — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': cid})
+                        else:
+                            send_web_push("📞 Appel vocal — Centre l'Excellence", 'Le centre vous appelle — Appuyez pour répondre', '#/account', user_id=thread, extra={'type': 'incoming_call', 'call_id': cid})
+                    ex_p = ThreadPoolExecutor(max_workers=2)
+                    f1, f2 = ex_p.submit(_push_fcm), ex_p.submit(_push_web)
+                    futures_wait([f1, f2], timeout=2.5)
+                    ex_p.shutdown(wait=False)
                 return self.send(200, {'ok': 1, 'id': cid, 'waiting': is_waiting})
 
             if m == 'GET' and path == 'call/poll':

@@ -1,4 +1,4 @@
-const CACHE = 'excellence-v42';
+const CACHE = 'excellence-v43';
 const SHELL = ['/', '/index.html', '/style.css', '/games.js', '/app.js', '/manifest.json', '/img/logo.jpg', '/img/icon-192.png', '/img/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -79,7 +79,8 @@ self.addEventListener('notificationclick', e => {
   const data = e.notification.data || {};
   const link = data.link || '#/';
   const action = e.action || '';
-  const targetUrl = new URL('/' + (link.startsWith('#') ? link : ''), self.location.origin).href;
+  const qs = data.call_id ? `?call_id=${encodeURIComponent(data.call_id)}&call_action=${encodeURIComponent(action || 'open')}` : '';
+  const targetUrl = new URL('/' + qs + (link.startsWith('#') ? link : ''), self.location.origin).href;
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
       for (const client of list) {
@@ -89,6 +90,8 @@ self.addEventListener('notificationclick', e => {
             client.postMessage({ type: 'CALL_ACTION', action: 'decline', call_id: data.call_id });
           } else if (data.call_id && action === 'answer') {
             client.postMessage({ type: 'CALL_ACTION', action: 'answer', call_id: data.call_id });
+          } else if (data.call_id) {
+            client.postMessage({ type: 'POLL_CALL_NOW', call_id: data.call_id });
           } else {
             client.postMessage({ type: 'NAVIGATE', link });
           }
