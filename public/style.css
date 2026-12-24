@@ -1120,3 +1120,4 @@ body.dark .bubble.call-ev.busy{background:#451a03;color:#fcd34d;border-color:#78
 .pin-pad button{height:56px;border-radius:50%;border:1px solid rgba(148,163,184,.25);background:rgba(30,41,59,.85);color:#fff;font-size:21px;font-weight:700;cursor:pointer;transition:transform .1s,background .15s}
 .pin-pad button:active{transform:scale(.92);background:#2563eb}
 .pin-pad button.pin-alt{background:transparent;border-color:transparent;font-size:20px}
+.call-wait-banner{background:rgba(245,158,11,.18);border:1px solid rgba(251,191,36,.5);color:#fef3c7;border-radius:14px;padding:10px 12px;margin-bottom:14px;text-align:center}

@@ -5014,8 +5014,17 @@ function renderCallUi(status) {
     ? `<button class="call-round ${CALL.recording ? 'rec-on' : 'soft'}" onclick="toggleRecordCall()" title="Enregistrer la conversation (Admin)">
          <span>${CALL.recording ? '⏹' : '⏺'}</span><small>${CALL.recording ? 'Stop Rec' : 'Record'}</small>
        </button>` : '';
+  const waitBanner = (CALL.waitingCaller && isLive) ? `
+    <div class="call-wait-banner">
+      <div style="font-size:12px;font-weight:700">⏳ En attente : ${esc(CALL.waitingCaller.name)}</div>
+      <div style="display:flex;gap:6px;margin-top:6px;justify-content:center">
+        <button type="button" class="btn sm ok" onclick="switchToWaitingCall(${jse(CALL.waitingCaller.id)},${jse(CALL.waitingCaller.name)},window.__incomingOffers[${jse(CALL.waitingCaller.id)}])">📞 Prendre</button>
+        <button type="button" class="btn sm bad" onclick="declineWaitingCall(${jse(CALL.waitingCaller.id)})">✕ Refuser</button>
+      </div>
+    </div>` : '';
   callOverlay(`
     ${recBadge}
+    ${waitBanner}
     <div class="call-avatar ${isLive ? 'live' : 'ring'}">${esc(initialsOf(CALL.name))}</div>
     <div class="call-name">${esc(CALL.name || "Centre l'Excellence")}</div>
     <div class="call-status" id="call-status">${esc(status)}</div>
@@ -5027,21 +5036,33 @@ function renderCallUi(status) {
       <button class="call-round hang" onclick="hangupCall()" title="Raccrocher">
         <span>${IC.call}</span><small>Raccrocher</small>
       </button>
-    </div>`, isLive ? 'En communication' : 'Appel vocal');
+    </div>`, isLive ? 'En communication' : (CALL.waiting ? 'En attente' : 'Appel vocal'));
 }
-function waitIceComplete(pc, ms = 3000) {
+function waitIceComplete(pc, ms = 1800) {
   return new Promise(res => {
     if (pc.iceGatheringState === 'complete') return res();
-    const done = () => { pc.removeEventListener('icegatheringstatechange', chk); res(); };
-    const chk = () => { if (pc.iceGatheringState === 'complete') done(); };
+    let settled = false, hasRelay = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      pc.removeEventListener('icegatheringstatechange', chk);
+      pc.removeEventListener('icecandidate', onCand);
+      res();
+    };
+    const chk = () => { if (pc.iceGatheringState === 'complete') finish(); };
+    const onCand = ev => {
+      if (!ev.candidate) { finish(); return; }
+      if (ev.candidate.candidate && ev.candidate.candidate.includes('relay') && !hasRelay) {
+        hasRelay = true;
+        setTimeout(finish, 350);
+      }
+    };
     pc.addEventListener('icegatheringstatechange', chk);
-    setTimeout(done, ms);
+    pc.addEventListener('icecandidate', onCand);
+    setTimeout(finish, ms);
   });
 }
-async function newCallPeer() {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const pc = new RTCPeerConnection(RTC_CFG);
-  stream.getTracks().forEach(t => pc.addTrack(t, stream));
+function ensureCallAudioEl() {
   let audio = document.getElementById('call-audio');
   if (!audio) {
     audio = document.createElement('audio');
@@ -5052,26 +5073,58 @@ async function newCallPeer() {
     audio.volume = 1.0;
     document.body.appendChild(audio);
   }
+  return audio;
+}
+function markCallConnected() {
+  if (!CALL || CALL.connected) return;
+  stopRingtone(); stopCallVibration(); clearSwCallNotif(); acquireWakeLock();
+  applySpeakerMode(!!CALL.speaker);
+  CALL.waiting = false;
+  CALL.connected = true;
+  CALL.startedAt = CALL.startedAt || Date.now();
+  renderCallUi('En communication · 00:00');
+}
+async function newCallPeer() {
+  const audio = ensureCallAudioEl();
+  // Unlock audio playback inside user gesture (critical for iOS Safari / Android WebView)
+  try { audio.play().catch(() => {}); } catch {}
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const pc = new RTCPeerConnection(RTC_CFG);
+  stream.getTracks().forEach(t => pc.addTrack(t, stream));
   pc.ontrack = ev => {
-    if (CALL) CALL.remoteStream = ev.streams[0];
-    audio.srcObject = ev.streams[0];
+    const remStream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
+    if (CALL) CALL.remoteStream = remStream;
+    audio.srcObject = remStream;
     audio.muted = false;
     audio.volume = 1.0;
     audio.play().catch(() => {});
+    // Audio stream arrived -> mark connected immediately instead of staying stuck on "Connexion..."
+    markCallConnected();
   };
-  pc.onconnectionstatechange = () => {
+  const checkConn = () => {
     if (!CALL) return;
-    if (pc.connectionState === 'connected') {
-      stopRingtone(); stopCallVibration(); clearSwCallNotif(); acquireWakeLock();
-      applySpeakerMode(!!CALL.speaker);
-      CALL.connected = true; CALL.startedAt = CALL.startedAt || Date.now();
-      renderCallUi('En communication · 00:00');
+    const cs = pc.connectionState;
+    const is = pc.iceConnectionState;
+    if (cs === 'connected' || is === 'connected' || is === 'completed') {
+      markCallConnected();
+    } else if (cs === 'failed' || is === 'failed') {
+      if (!CALL._iceRetried && typeof pc.restartIce === 'function') {
+        CALL._iceRetried = true;
+        try { pc.restartIce(); } catch {}
+      } else {
+        endCallLocal('Connexion perdue');
+      }
+    } else if (cs === 'closed') {
+      endCallLocal('Appel terminé');
     }
-    if (['failed', 'closed'].includes(pc.connectionState)) endCallLocal('Connexion perdue');
   };
+  pc.onconnectionstatechange = checkConn;
+  pc.oniceconnectionstatechange = checkConn;
   return { pc, stream };
 }
+let _answeringCall = false;
 function cleanupCall() {
+  _answeringCall = false;
   if (CALL && CALL.recording) stopCallRecording();
   stopRingtone();
   stopCallVibration();
@@ -5099,6 +5152,11 @@ async function hangupCall() {
   if (id) { try { await fetch('/api/call/end', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }); } catch {} }
   endCallLocal('Appel terminé');
 }
+window.addEventListener('pagehide', () => {
+  if (CALL && CALL.id && navigator.sendBeacon) {
+    try { navigator.sendBeacon('/api/call/end', new Blob([JSON.stringify({ id: CALL.id })], { type: 'application/json' })); } catch {}
+  }
+});
 function toggleMuteCall() {
   if (!CALL || !CALL.stream) return;
   CALL.muted = !CALL.muted;
@@ -5113,35 +5171,57 @@ function startCallTimers() {
 }
 async function startVoiceCall(threadId = '', name = '') {
   if (!U) { toast('Connectez-vous pour passer un appel vocal', 'err'); return; }
-  if (CALL) { toast('Un appel est déjà en cours', 'err'); return; }
+  if (CALL || _answeringCall) { toast('Un appel est déjà en cours', 'err'); return; }
   if (!navigator.mediaDevices || !window.RTCPeerConnection) { toast("Appel vocal non supporté par ce navigateur", 'err'); return; }
   try {
     closeModal();
+    // Immediately lock CALL and show UI on first tap
+    CALL = { pc: null, stream: null, name: name || (U.role === 'admin' ? 'Client' : "Centre l'Excellence"), role: 'caller', startedAt: 0, connected: false, waiting: false, muted: false, speaker: false, recording: false };
+    renderCallUi('Préparation audio…');
     const { pc, stream } = await newCallPeer();
-    CALL = { pc, stream, name: name || (U.role === 'admin' ? 'Client' : "Centre l'Excellence"), role: 'caller', startedAt: 0, connected: false, muted: false, speaker: false, recording: false };
+    if (!CALL) { stream.getTracks().forEach(t => t.stop()); pc.close(); return; }
+    CALL.pc = pc; CALL.stream = stream;
     applySpeakerMode(false);
     renderCallUi('Appel en cours…');
     startRingtone('outgoing');
     await pc.setLocalDescription(await pc.createOffer());
     await waitIceComplete(pc);
     const res = await api('call/start', 'POST', { offer: JSON.stringify(pc.localDescription), thread: threadId });
+    if (!CALL) return;
     CALL.id = res.id;
+    if (res.waiting) {
+      CALL.waiting = true;
+      stopRingtone();
+      renderCallUi('⏳ En attente — Le centre est en communication…');
+    }
     acquireWakeLock();
     startCallTimers();
     const t0 = Date.now();
+    let _busyPoll = false;
     CALL.poll = setInterval(async () => {
-      if (!CALL) return;
-      if (!CALL.connected && Date.now() - t0 > 45000) { await hangupCall(); toast("Pas de réponse", 'err'); return; }
+      if (!CALL || _busyPoll) return;
+      const maxWait = CALL.waiting ? 180000 : 48000;
+      if (!CALL.connected && Date.now() - t0 > maxWait) { await hangupCall(); toast("Pas de réponse", 'err'); return; }
+      _busyPoll = true;
       try {
         const r = await fetch('/api/call/poll?id=' + CALL.id).then(x => x.json());
         const c = r.call;
-        if (!c || ['ended', 'missed', 'answered', 'busy'].includes(c.status)) { if (CALL) endCallLocal(CALL.connected ? 'Appel terminé' : 'Appel manqué / sans réponse'); return; }
-        if (c.answer && CALL.pc.signalingState === 'have-local-offer') {
-          stopRingtone();
-          await CALL.pc.setRemoteDescription(JSON.parse(c.answer));
-          renderCallUi('Connexion…');
+        if (!c || ['ended', 'missed', 'answered', 'busy'].includes(c.status)) {
+          if (CALL) endCallLocal(CALL.connected ? 'Appel terminé' : (c?.status === 'busy' ? 'Appel refusé / occupé' : 'Appel manqué / sans réponse'));
+          return;
         }
-      } catch {}
+        if (CALL.waiting && c.status === 'ringing') {
+          CALL.waiting = false;
+          startRingtone('outgoing');
+          renderCallUi('📞 Sonnerie en cours…');
+        }
+        if (c.answer && CALL.pc && CALL.pc.signalingState === 'have-local-offer') {
+          stopRingtone();
+          CALL.waiting = false;
+          renderCallUi('Connexion audio…');
+          await CALL.pc.setRemoteDescription(JSON.parse(c.answer));
+        }
+      } catch {} finally { _busyPoll = false; }
     }, 1500);
   } catch (e) {
     cleanupCall(); callOverlay('');
@@ -5151,34 +5231,69 @@ async function startVoiceCall(threadId = '', name = '') {
   }
 }
 async function acceptIncomingCall(id, name, offerStr) {
-  if (CALL) return;
+  if (CALL || _answeringCall) return;
+  _answeringCall = true;
   stopRingtone();
   stopCallVibration();
   clearSwCallNotif();
   _activeIncomingId = null;
   _activeIncomingMeta = null;
   acquireWakeLock();
+  // Lock CALL immediately & update UI in 0ms so user NEVER has to tap 2-4 times!
+  CALL = { id, pc: null, stream: null, name: name || 'Appel vocal', role: 'callee', startedAt: 0, connected: false, waiting: false, muted: false, speaker: false, recording: false, waitingCaller: null };
+  renderCallUi('Connexion en cours…');
   try {
     const { pc, stream } = await newCallPeer();
-    CALL = { id, pc, stream, name, role: 'callee', startedAt: 0, connected: false, muted: false, speaker: false, recording: false };
+    if (!CALL || CALL.id !== id) { stream.getTracks().forEach(t => t.stop()); pc.close(); return; }
+    CALL.pc = pc; CALL.stream = stream;
     applySpeakerMode(false);
-    renderCallUi('Connexion…');
     await pc.setRemoteDescription(JSON.parse(offerStr));
     await pc.setLocalDescription(await pc.createAnswer());
     await waitIceComplete(pc);
     await api('call/answer', 'POST', { id, answer: JSON.stringify(pc.localDescription) });
+    _answeringCall = false;
     startCallTimers();
+    let _busyPoll = false;
     CALL.poll = setInterval(async () => {
-      if (!CALL) return;
+      if (!CALL || _busyPoll) return;
+      _busyPoll = true;
       try {
         const r = await fetch('/api/call/poll?id=' + CALL.id).then(x => x.json());
-        if (!r.call || ['ended', 'missed', 'answered', 'busy'].includes(r.call.status)) endCallLocal('Appel terminé');
-      } catch {}
+        if (!r.call || ['ended', 'missed', 'answered', 'busy'].includes(r.call.status)) {
+          endCallLocal('Appel terminé');
+          return;
+        }
+        if (U?.role === 'admin' && Array.isArray(r.waiting_calls)) {
+          window.__incomingOffers = window.__incomingOffers || {};
+          r.waiting_calls.forEach(wc => { window.__incomingOffers[wc.id] = wc.offer; });
+          const nextW = r.waiting_calls.find(wc => !CALL_DISMISSED.has(wc.id)) || null;
+          const prevId = CALL.waitingCaller?.id || null;
+          if ((nextW?.id || null) !== prevId) {
+            CALL.waitingCaller = nextW;
+            if (CALL.connected) renderCallUi('En communication · ' + callTimerText());
+          }
+        }
+      } catch {} finally { _busyPoll = false; }
     }, 2000);
   } catch (e) {
     cleanupCall(); callOverlay('');
-    toast("Impossible de répondre à l'appel (micro requis)", 'err');
+    toast(e?.message || "Impossible de répondre à l'appel (micro requis)", 'err');
   }
+}
+async function switchToWaitingCall(waitId, waitName, waitOffer) {
+  if (!waitId || !waitOffer) return;
+  const oldId = CALL?.id;
+  cleanupCall();
+  if (oldId) { try { await fetch('/api/call/end', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: oldId }) }); } catch {} }
+  acceptIncomingCall(waitId, waitName, waitOffer);
+}
+async function declineWaitingCall(waitId) {
+  CALL_DISMISSED.add(waitId);
+  if (CALL) {
+    CALL.waitingCaller = null;
+    if (CALL.connected) renderCallUi('En communication · ' + callTimerText());
+  }
+  try { await fetch('/api/call/end', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: waitId }) }); } catch {}
 }
 async function declineIncomingCall(id) {
   stopRingtone();
@@ -5194,7 +5309,7 @@ async function declineIncomingCall(id) {
 let _pollingCall = false;
 async function pollIncomingCall() {
   // Keep polling even when tab/PWA is in background (document.hidden) so a connected phone still wakes & rings!
-  if (!U || CALL || _pollingCall) return;
+  if (!U || CALL || _answeringCall || _pollingCall) return;
   _pollingCall = true;
   try {
     const r = await fetch('/api/call/poll').then(x => x.ok ? x.json() : null);

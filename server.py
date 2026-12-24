@@ -2242,11 +2242,32 @@ class H(BaseHTTPRequestHandler):
                             or db.execute('SELECT 1 FROM push_subs WHERE user_id=?', (uid,)).fetchone()
                             or db.execute('SELECT 1 FROM fcm_tokens WHERE user_id=?', (uid,)).fetchone())
 
+            def _expire_stale_calls(t_now):
+                # Active calls poll every 2s; >22s without heartbeat means dead/closed tab -> auto-close so never ghost-busy!
+                db.execute("UPDATE calls SET status='answered', ended_at=updated WHERE status='active' AND updated<?", (t_now - 22,))
+                db.execute("UPDATE calls SET status='missed', ended_at=? WHERE status='ringing' AND updated<?", (t_now, t_now - 50))
+                db.execute("UPDATE calls SET status='busy', ended_at=? WHERE status='waiting' AND updated<?", (t_now, t_now - 25))
+
+            def _promote_waiting_call(t_now):
+                has_live = db.execute("SELECT 1 FROM calls WHERE status IN ('active','ringing') AND updated>?", (t_now - 22,)).fetchone()
+                if has_live:
+                    return None
+                nxt = db.execute("SELECT * FROM calls WHERE status='waiting' AND updated>? ORDER BY created ASC LIMIT 1", (t_now - 25,)).fetchone()
+                if not nxt:
+                    return None
+                db.execute("UPDATE calls SET status='ringing', updated=? WHERE id=?", (t_now, nxt['id']))
+                db.commit()
+                send_fcm_data({'type': 'incoming_call', 'call_id': nxt['id'], 'caller_name': nxt['name'], 'thread': nxt['thread']}, role='admin')
+                send_web_push(f"📞 Appel en attente — {nxt['name']}", 'Appel vocal prêt — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': nxt['id']})
+                return nxt
+
             if m == 'POST' and path == 'call/start':
+                _expire_stale_calls(now_t)
                 b = self.body()
                 offer = clean(b.get('offer'), 30000)
                 if not offer:
                     return self.send(400, {'error': 'Offre audio manquante'})
+                is_waiting = False
                 if u['role'] == 'admin':
                     thread = clean(b.get('thread'), 60)
                     target = db.execute('SELECT name FROM users WHERE id=?', (thread,)).fetchone()
@@ -2261,16 +2282,14 @@ class H(BaseHTTPRequestHandler):
                         return self.send(409, {'error': f"{target['name']} est hors ligne (déconnecté). Un avis d'appel manqué a été laissé dans le chat.", 'offline': True})
                     initiator, name = 'admin', target['name']
                 else:
-                    # Check if Admin is already in an active call!
-                    busy_row = db.execute("SELECT id FROM calls WHERE status='active' AND updated>?", (now_t - 60,)).fetchone()
+                    # Clean up any stale call from THIS same caller first so they are never ghost-blocked by themselves
+                    db.execute("UPDATE calls SET status='answered', ended_at=? WHERE thread=? AND status='active'", (now_t, u['id']))
+                    db.execute("UPDATE calls SET status='missed', ended_at=? WHERE thread=? AND status IN ('ringing','waiting')", (now_t, u['id']))
+                    # Check if Admin is already in another live active call -> put caller in WAITING queue!
+                    busy_row = db.execute("SELECT id FROM calls WHERE status='active' AND thread!=? AND updated>?", (u['id'], now_t - 22)).fetchone()
                     if busy_row:
-                        cid = uuid.uuid4().hex[:10]
-                        db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                                   (cid, u['id'], u['name'], 'client', 'busy', '', '', now_t, now_t, 0.0, now_t))
-                        db.commit()
-                        _log_call_chat(u['id'], u['name'], 'client', 'busy')
-                        return self.send(409, {'error': "Le centre est actuellement en communication. Votre appel a été enregistré.", 'busy': True})
-                    if not _is_online_user(role='admin'):
+                        is_waiting = True
+                    elif not _is_online_user(role='admin'):
                         cid = uuid.uuid4().hex[:10]
                         db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                                    (cid, u['id'], u['name'], 'client', 'missed', '', '', now_t, now_t, 0.0, now_t))
@@ -2278,42 +2297,61 @@ class H(BaseHTTPRequestHandler):
                         _log_call_chat(u['id'], u['name'], 'client', 'missed')
                         return self.send(409, {'error': "Le centre est actuellement hors ligne. Votre appel manqué a été enregistré.", 'offline': True})
                     thread, initiator, name = u['id'], 'client', u['name']
-                db.execute("UPDATE calls SET status='missed', ended_at=? WHERE thread=? AND status='ringing'", (now_t, thread))
+                if u['role'] == 'admin':
+                    db.execute("UPDATE calls SET status='missed', ended_at=? WHERE thread=? AND status IN ('ringing','waiting')", (now_t, thread))
                 cid = uuid.uuid4().hex[:10]
+                init_status = 'waiting' if is_waiting else 'ringing'
                 db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                           (cid, thread, name, initiator, 'ringing', offer, '', now_t, now_t, 0.0, 0.0))
+                           (cid, thread, name, initiator, init_status, offer, '', now_t, now_t, 0.0, 0.0))
                 db.commit()
-                if initiator == 'client':
-                    send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': name, 'thread': thread}, role='admin')
-                    send_web_push(f'📞 Appel vocal — {name}', 'Appel vocal entrant — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': cid})
-                else:
-                    send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': "Centre l'Excellence", 'thread': thread}, user_id=thread)
-                    send_web_push("📞 Appel vocal — Centre l'Excellence", 'Le centre vous appelle — Appuyez pour répondre', '#/account', user_id=thread, extra={'type': 'incoming_call', 'call_id': cid})
-                return self.send(200, {'ok': 1, 'id': cid})
+                if not is_waiting:
+                    if initiator == 'client':
+                        send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': name, 'thread': thread}, role='admin')
+                        send_web_push(f'📞 Appel vocal — {name}', 'Appel vocal entrant — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': cid})
+                    else:
+                        send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': "Centre l'Excellence", 'thread': thread}, user_id=thread)
+                        send_web_push("📞 Appel vocal — Centre l'Excellence", 'Le centre vous appelle — Appuyez pour répondre', '#/account', user_id=thread, extra={'type': 'incoming_call', 'call_id': cid})
+                return self.send(200, {'ok': 1, 'id': cid, 'waiting': is_waiting})
 
             if m == 'GET' and path == 'call/poll':
+                _expire_stale_calls(now_t)
                 cid = clean(q.get('id'), 20)
                 if cid:
                     row = db.execute('SELECT * FROM calls WHERE id=?', (cid,)).fetchone()
                     if not _call_allowed(row):
                         return self.send(404, {'error': 'Appel introuvable'})
-                    if row['status'] in ('ringing', 'active'):
+                    if row['status'] in ('ringing', 'active', 'waiting'):
                         db.execute('UPDATE calls SET updated=? WHERE id=?', (now_t, cid))
                         db.commit()
-                    return self.send(200, {'call': _call_view(row)})
+                    if row['status'] == 'waiting':
+                        # Auto-promote if admin finished previous call
+                        promoted = _promote_waiting_call(now_t)
+                        if promoted and promoted['id'] == cid:
+                            row = db.execute('SELECT * FROM calls WHERE id=?', (cid,)).fetchone()
+                    res_p = {'call': _call_view(row)}
+                    if u['role'] == 'admin' and row['status'] == 'active':
+                        wrows = db.execute("SELECT * FROM calls WHERE status='waiting' AND updated>? ORDER BY created ASC LIMIT 3", (now_t - 25,)).fetchall()
+                        res_p['waiting_calls'] = [_call_view(wr) for wr in wrows]
+                    return self.send(200, res_p)
                 if u['role'] == 'admin':
-                    rows = db.execute("SELECT * FROM calls WHERE status='ringing' AND initiator='client' ORDER BY created DESC LIMIT 3").fetchall()
+                    _promote_waiting_call(now_t)
+                    rows = db.execute("SELECT * FROM calls WHERE status='ringing' AND initiator='client' AND updated>? ORDER BY created DESC LIMIT 3", (now_t - 50,)).fetchall()
                 else:
-                    rows = db.execute("SELECT * FROM calls WHERE status='ringing' AND initiator='admin' AND thread=? ORDER BY created DESC LIMIT 1", (u['id'],)).fetchall()
+                    rows = db.execute("SELECT * FROM calls WHERE status='ringing' AND initiator='admin' AND thread=? AND updated>? ORDER BY created DESC LIMIT 1", (u['id'], now_t - 50)).fetchall()
+                db.commit()
                 return self.send(200, {'incoming': [_call_view(r) for r in rows]})
 
             if m == 'POST' and path == 'call/answer':
+                _expire_stale_calls(now_t)
                 b = self.body()
                 row = db.execute('SELECT * FROM calls WHERE id=?', (clean(b.get('id'), 20),)).fetchone()
-                if not _call_allowed(row) or row['status'] != 'ringing':
+                if not _call_allowed(row) or row['status'] not in ('ringing', 'waiting'):
                     return self.send(400, {'error': 'Appel terminé ou indisponible'})
                 if (u['role'] == 'admin') == (row['initiator'] == 'admin'):
                     return self.send(400, {'error': 'Vous ne pouvez pas répondre à votre propre appel'})
+                # If Admin answers a waiting call while in another call, cleanly end the previous active call
+                if u['role'] == 'admin':
+                    db.execute("UPDATE calls SET status='answered', ended_at=?, updated=? WHERE status='active' AND id!=?", (now_t, now_t, row['id']))
                 db.execute("UPDATE calls SET answer=?, status='active', answered_at=?, updated=? WHERE id=?", (clean(b.get('answer'), 30000), now_t, now_t, row['id']))
                 db.commit()
                 return self.send(200, {'ok': 1})
@@ -2327,9 +2365,14 @@ class H(BaseHTTPRequestHandler):
                     db.execute("UPDATE calls SET status='missed', ended_at=?, updated=? WHERE id=?", (now_t, now_t, row['id']))
                     db.commit()
                     _log_call_chat(row['thread'], row['name'], row['initiator'], 'missed')
+                elif row['status'] == 'waiting':
+                    db.execute("UPDATE calls SET status='busy', ended_at=?, updated=? WHERE id=?", (now_t, now_t, row['id']))
+                    db.commit()
+                    _log_call_chat(row['thread'], row['name'], row['initiator'], 'busy')
                 elif row['status'] == 'active':
                     db.execute("UPDATE calls SET status='answered', ended_at=?, updated=? WHERE id=?", (now_t, now_t, row['id']))
                     db.commit()
+                    _promote_waiting_call(now_t)
                 else:
                     db.execute("UPDATE calls SET updated=? WHERE id=?", (now_t, row['id']))
                     db.commit()
