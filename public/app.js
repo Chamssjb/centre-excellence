@@ -1671,7 +1671,13 @@ function inscriptionPage() {
             ${inscAuthMode === 'signup' ? `
               <form class="form-grid" style="grid-template-columns:1fr" onsubmit="doSignup(event)">
                 <div class="field"><label>Nom complet du parent *</label><input name="name" required minlength="2" placeholder="Ex: Mme Sonia Ben Ali"></div>
-                <div class="field"><label>Téléphone réel du parent * (obligatoire)</label><input type="tel" name="phone" required placeholder="Ex: +216 21 312 947 ou 21312947"></div>
+                ${verifyFieldHtml('phone', 'isup', 'phone', 'Téléphone réel du parent * (vérification SMS)', '', '+216 21 312 947')}
+                <div class="field"><label>Numéro Carte d'Identité (CIN — 8 chiffres) *</label><input name="cin" required maxlength="8" inputmode="numeric" placeholder="Ex: 09123456"></div>
+                <div class="field">
+                  <label>Photo Carte d'Identité (CIN Recto) *</label>
+                  <label class="att-dropzone">${IC.img} <span>Prendre en photo ou choisir la CIN</span><input type="file" accept="image/*" onchange="pickCinPhoto(event,'isup-cin-prev')" style="display:none"></label>
+                  <div id="isup-cin-prev"></div>
+                </div>
                 <div class="field"><label>Email *</label><input type="email" name="email" required placeholder="parent@email.com"></div>
                 <div class="field"><label>Mot de passe * (6 caractères min.)</label><input type="password" name="password" minlength="6" required placeholder="••••••••"></div>
                 <button class="btn brand lg" style="width:100%">Créer mon compte & Ajouter un élève ${IC.arrow}</button>
@@ -1822,11 +1828,13 @@ function loginInnerHtml(inModal = false) {
     </div>
     <form class="form-grid" style="grid-template-columns:1fr" onsubmit="${authMode === 'in' ? 'doLogin' : 'doSignup'}(event)">
       ${authMode === 'up' ? '<div class="field"><label>Nom complet *</label><input name="name" required minlength="2" placeholder="Ex: Ahmed Ben Ali"></div>' : ''}
-      ${authMode === 'up' ? '<div class="field"><label>Téléphone réel * (obligatoire)</label><input type="tel" name="phone" required placeholder="Ex: +216 21 312 947 ou 21312947"></div>' : ''}
+      ${authMode === 'up' ? verifyFieldHtml('phone', 'sup', 'phone', 'Téléphone réel * (vérification SMS)', '', '+216 21 312 947') : ''}
+      ${authMode === 'up' ? '<div class="field"><label>Numéro Carte d\'Identité (CIN — 8 chiffres) *</label><input name="cin" required maxlength="8" inputmode="numeric" placeholder="Ex: 09123456"></div>' : ''}
+      ${authMode === 'up' ? `<div class="field"><label>Photo Carte d'Identité (CIN Recto) *</label><label class="att-dropzone">${IC.img} <span>Prendre en photo ou choisir la CIN</span><input type="file" accept="image/*" onchange="pickCinPhoto(event,'sup-cin-prev')" style="display:none"></label><div id="sup-cin-prev"></div></div>` : ''}
       <div class="field"><label>Email *</label><input type="email" name="email" required placeholder="votre@gmail.com"></div>
       <div class="field"><label>Mot de passe *</label><input type="password" name="password" required minlength="6" placeholder="••••••••"></div>
       ${authMode === 'in' ? `<div style="text-align:right;margin-top:-6px"><a href="#" onclick="switchAuthMode('reset',${mFlag});return false" style="font-size:13px;font-weight:600">Mot de passe oublié ?</a></div>` : ''}
-      <button class="btn brand lg">${authMode === 'in' ? 'Se connecter' : 'Créer mon compte sécurisé'}</button>
+      <button class="btn brand lg">${authMode === 'in' ? 'Se connecter' : 'Créer mon compte vérifié'}</button>
     </form>
     <div style="margin-top:14px;text-align:center;font-size:11.5px;color:var(--muted)">🔒 Connexion chiffrée AES-256 · Protection anti-intrusion active</div>`;
 }
@@ -1856,17 +1864,33 @@ async function doLogin(e) {
 async function doSignup(e) {
   e.preventDefault();
   if (_authBusy) return;
+  const o = Object.fromEntries(new FormData(e.target));
+  const needSms = S?.require_phone_verify !== false;
+  if (needSms && !isVerifiedFor('phone', o.phone)) {
+    toast('Veuillez vérifier votre numéro de téléphone par SMS (bouton Vérifier)', 'err');
+    return;
+  }
+  const cleanCin = String(o.cin || '').replace(/\D+/g, '');
+  if (!/^\d{8}$/.test(cleanCin)) {
+    toast("Numéro de Carte d'Identité (CIN) invalide (8 chiffres requis)", 'err');
+    return;
+  }
+  if (!_pendingCinPhoto) {
+    toast("Veuillez joindre la photo de votre Carte d'Identité (CIN)", 'err');
+    return;
+  }
   _authBusy = true;
   const btn = e.target.querySelector('button[type="submit"], button:not([type])');
   if (btn) { btn.disabled = true; btn.dataset.orig = btn.textContent; btn.textContent = 'Création…'; }
   try {
-    const o = Object.fromEntries(new FormData(e.target));
-    await api('signup', 'POST', o);
-    const d = await api('login', 'POST', o);
+    await api('signup', 'POST', { ...o, cin: cleanCin, cin_photo: _pendingCinPhoto, phone_verify_token: VERIFY_STATE.phone.token });
+    _pendingCinPhoto = '';
+    resetVerifyState();
+    const d = await api('login', 'POST', { email: o.email, password: o.password });
     await finishLogin(d.user, true);
   } finally {
     _authBusy = false;
-    if (btn) { btn.disabled = false; btn.textContent = btn.dataset.orig || 'Créer mon compte'; }
+    if (btn) { btn.disabled = false; btn.textContent = btn.dataset.orig || 'Créer mon compte vérifié'; }
   }
 }
 async function quickLogin(email, password) {
@@ -1892,6 +1916,7 @@ async function finishLogin(user, isNewAccount = false) {
   pingPresence(false).catch(() => {});
   registerWebPush().catch(() => {});
   setTimeout(() => pollIncomingCall(), 300);
+  setTimeout(() => renderMandatoryKycGate(), 350);
   if (isNewAccount) setTimeout(() => maybeStartTutorial(), 550);
 }
 async function reqReset(e, inModal) {
@@ -3533,7 +3558,7 @@ const AV = {
           <input placeholder="Rechercher par nom, email, téléphone ou rôle..." value="${esc(usrQ)}" oninput="usrQ=this.value;renderAdmin()">
         </div>
         <div class="tbl"><table>
-          <tr><th>Utilisateur</th><th>Email</th><th>Téléphone</th><th>Rôle</th><th>Statut</th><th>Actions (Admin)</th></tr>
+          <tr><th>Utilisateur</th><th>Email</th><th>Téléphone & CIN</th><th>Rôle</th><th>Statut</th><th>Actions (Admin)</th></tr>
           ${users.map(u => {
             const canEditAcc = (!u.is_owner && u.role !== 'admin') || U?.is_owner;
             const canEditPw = !u.is_owner || U?.is_owner;
@@ -3541,7 +3566,10 @@ const AV = {
             return `<tr>
             <td><b><span class="dot-live ${u.online ? 'on' : 'off'}" title="${u.online ? 'En ligne' : 'Hors ligne'}"></span>${esc(u.name)}</b></td>
             <td style="color:var(--muted)">${esc(u.email)}</td>
-            <td style="font-size:13px">${esc(u.phone || '—')}</td>
+            <td style="font-size:12.5px">
+              <div>${esc(u.phone || '—')} ${u.phone_verified ? '<span class="chip ok" style="padding:1px 6px;font-size:10px">✓ SMS</span>' : '<span class="chip gold" style="padding:1px 6px;font-size:10px">Non vérifié</span>'}</div>
+              ${u.cin ? `<div style="margin-top:3px;color:var(--muted)">CIN : <b>${esc(u.cin)}</b> ${u.has_cin_photo ? `<button type="button" class="btn sm ghost" style="padding:2px 7px;font-size:11px;margin-left:4px" onclick="viewUserCinPhoto(${jse(u.id)})">🪪 Voir CIN</button>` : ''}</div>` : ''}
+            </td>
             <td>${roleChip(u)}</td>
             <td>${u.blocked ? '<span class="chip bad">Bloqué</span>' : '<span class="chip ok">Actif</span>'}</td>
             <td style="display:flex;gap:6px;flex-wrap:wrap">
@@ -5946,3 +5974,119 @@ window.__onNativePermissionsUpdated = () => {
   if (ov && ov.classList.contains('open')) renderPermissionsGate(false);
 };
 setTimeout(() => renderPermissionsGate(false), 500);
+
+/* ==================== MANDATORY KYC GATE (SMS + CIN) FOR EXISTING ACCOUNTS & CIN PHOTO COMPRESSOR ==================== */
+let _pendingCinPhoto = '';
+window.pickCinPhoto = function pickCinPhoto(e, prevId) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  if (!file.type.startsWith('image/')) { toast('Veuillez choisir une image de votre CIN', 'err'); return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const maxW = 960;
+      const scale = img.width > maxW ? (maxW / img.width) : 1;
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(img.width * scale);
+      cv.height = Math.round(img.height * scale);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      _pendingCinPhoto = cv.toDataURL('image/jpeg', 0.78);
+      const pv = document.getElementById(prevId);
+      if (pv) pv.innerHTML = `<div style="margin-top:8px;display:flex;align-items:center;gap:10px"><img src="${_pendingCinPhoto}" style="height:56px;border-radius:8px;border:1px solid var(--line)"><span class="chip ok">✓ Photo CIN prête</span></div>`;
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+};
+
+window.viewUserCinPhoto = async function viewUserCinPhoto(uid) {
+  try {
+    const d = await api('admin/users/' + uid + '/cin-photo');
+    openFloatWindow(`Carte d'Identité — ${d.name || ''}`, `
+      <div style="text-align:center">
+        <div style="font-size:14px;margin-bottom:10px">Numéro CIN : <b>${esc(d.cin || '—')}</b> · <span style="color:var(--muted)">${esc(d.email || '')}</span></div>
+        ${d.photo ? `<img src="${d.photo}" style="max-width:100%;max-height:65vh;border-radius:14px;border:1px solid var(--line);box-shadow:0 12px 30px rgba(0,0,0,.2)">` : '<p style="color:var(--muted)">Aucune photo CIN enregistrée.</p>'}
+      </div>`, 'md');
+  } catch (e) {
+    toast(e?.message || 'Impossible de charger la CIN', 'err');
+  }
+};
+
+window.renderMandatoryKycGate = function renderMandatoryKycGate() {
+  let ov = document.getElementById('ce-kyc-gate');
+  if (!U || !U.needs_kyc) {
+    if (ov) ov.classList.remove('open');
+    return;
+  }
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'ce-kyc-gate';
+    document.body.appendChild(ov);
+  }
+  _pendingCinPhoto = '';
+  const needSms = !U.phone_verified && (S?.require_phone_verify !== false);
+  ov.innerHTML = `
+    <div class="perm-box" style="max-width:440px;text-align:left">
+      <div style="text-align:center">
+        <img src="/img/logo.jpg" class="lock-logo" alt="Logo">
+        <div class="lock-badge">VÉRIFICATION OBLIGATOIRE</div>
+        <h3>Confirmez votre identité (SMS + CIN)</h3>
+        <p class="perm-sub">Pour la sécurité du centre, tous les comptes doivent vérifier leur numéro par SMS et joindre leur Carte d'Identité (chiffrée AES-256).</p>
+      </div>
+      <form class="form-grid" style="grid-template-columns:1fr" onsubmit="submitMandatoryKyc(event)">
+        ${needSms
+          ? verifyFieldHtml('phone', 'kyc', 'phone', 'Téléphone réel * (vérification SMS obligatoire)', U.phone || '', '+216 21 312 947')
+          : `<div class="field"><label>Téléphone vérifié</label><input name="phone" value="${esc(U.phone || '')}" readonly style="opacity:.8"></div>`}
+        <div class="field"><label>Numéro Carte d'Identité (CIN — 8 chiffres) *</label><input name="cin" required maxlength="8" inputmode="numeric" value="${esc(U.cin || '')}" placeholder="Ex: 09123456"></div>
+        <div class="field">
+          <label>Photo Carte d'Identité (CIN Recto) *</label>
+          <label class="att-dropzone">${IC.img} <span>Prendre en photo ou choisir votre CIN</span><input type="file" accept="image/*" onchange="pickCinPhoto(event,'kyc-cin-prev')" style="display:none"></label>
+          <div id="kyc-cin-prev">${U.has_cin_photo ? '<span class="chip ok" style="margin-top:6px">✓ Photo CIN déjà enregistrée</span>' : ''}</div>
+        </div>
+        <button class="btn ok lg" style="width:100%">✅ Valider et accéder à mon compte</button>
+      </form>
+      <div style="text-align:center;margin-top:12px">
+        <button type="button" class="lock-logout-btn" onclick="doLogout()">Se déconnecter</button>
+      </div>
+    </div>`;
+  ov.classList.add('open');
+};
+
+window.submitMandatoryKyc = async function submitMandatoryKyc(e) {
+  e.preventDefault();
+  const o = Object.fromEntries(new FormData(e.target));
+  const needSms = !U?.phone_verified && (S?.require_phone_verify !== false);
+  if (needSms && !isVerifiedFor('phone', o.phone)) {
+    toast('Veuillez vérifier votre numéro par SMS (bouton Vérifier)', 'err');
+    return;
+  }
+  const cleanCin = String(o.cin || '').replace(/\D+/g, '');
+  if (!/^\d{8}$/.test(cleanCin)) {
+    toast("Numéro CIN invalide (8 chiffres réels requis)", 'err');
+    return;
+  }
+  if (!_pendingCinPhoto && !U?.has_cin_photo) {
+    toast("Photo de la Carte d'Identité (CIN) obligatoire", 'err');
+    return;
+  }
+  const btn = e.target.querySelector('button[type="submit"], button:not([type])');
+  if (btn) { btn.disabled = true; btn.textContent = 'Vérification…'; }
+  try {
+    const res = await api('account/verify-identity', 'POST', {
+      phone: o.phone,
+      phone_verify_token: VERIFY_STATE.phone.token,
+      cin: cleanCin,
+      cin_photo: _pendingCinPhoto,
+    });
+    U = res.user;
+    _pendingCinPhoto = '';
+    resetVerifyState();
+    renderMandatoryKycGate();
+    toast('✅ Identité vérifiée avec succès !');
+    route();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '✅ Valider et accéder à mon compte'; }
+  }
+};
+setTimeout(() => renderMandatoryKycGate(), 1100);

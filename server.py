@@ -108,7 +108,7 @@ class SupabaseDB:
     _UPSERT_META = {
         'docs': ('kind,id', ['kind', 'id', 'json']),
         'settings': ('k', ['k', 'v']),
-        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked', 'phone', 'is_owner']),
+        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked', 'phone', 'is_owner', 'phone_verified', 'cin', 'cin_photo']),
         'notifications': ('id', ['id', 'user_id', 'role', 'title', 'body', 'link', 'read', 'created_at']),
         'presence': ('sid', ['sid', 'user_id', 'name', 'email', 'role', 'page', 'device', 'last_seen']),
         'reset_codes': ('email', ['email', 'code', 'exp']),
@@ -486,12 +486,15 @@ def verify_token(tok):
         return None
 
 
-def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0):
+def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0, phone_verified=0, cin='', cin_photo=''):
     salt = secrets.token_hex(16)
     uid = uuid.uuid4().hex[:10]
     enc_p = enc_text(_norm_tn_phone(phone)) if phone else ''
-    db.execute('INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner) VALUES(?,?,?,?,?,?,?,?,?,?)',
-               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), int(blocked), enc_p, int(is_owner)))
+    enc_c = enc_text(clean(cin, 20)) if cin else ''
+    enc_cp = enc_text(cin_photo) if cin_photo else ''
+    pv = 1 if (role == 'admin' or phone_verified) else 0
+    db.execute('INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), int(blocked), enc_p, int(is_owner), int(pv), enc_c, enc_cp))
     db.commit()
     return uid
 
@@ -695,6 +698,24 @@ def valid_email(s):
 def valid_name(s):
     v = clean(s, 60)
     return len(v) >= 2 and bool(re.fullmatch(r"[A-Za-zÀ-ÖØ-öø-ÿ\u0600-\u06FF' -]{2,60}", v))
+
+
+def valid_cin(s):
+    c = re.sub(r'\D+', '', str(s or '').strip())
+    if not re.fullmatch(r'\d{8}', c):
+        return False
+    if len(set(c)) <= 2 or c in ('12345678', '87654321', '01234567', '76543210'):
+        return False
+    return True
+
+
+def sanitize_cin_photo(raw):
+    s = str(raw or '').strip()
+    if not s or len(s) > 4_000_000:
+        return ''
+    if not re.match(r'^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$', s):
+        return ''
+    return s
 
 
 def check_verify_token(tok, kind, value):
@@ -1269,7 +1290,7 @@ def init():
     if not USE_SUPABASE:
         db.executescript('''
     CREATE TABLE IF NOT EXISTS docs(kind TEXT, id TEXT, json TEXT, PRIMARY KEY(kind,id));
-    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0, phone TEXT DEFAULT '', is_owner INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0, phone TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, phone_verified INTEGER DEFAULT 0, cin TEXT DEFAULT '', cin_photo TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
@@ -1295,6 +1316,12 @@ def init():
                 db.execute("ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ''")
             if 'is_owner' not in cols:
                 db.execute('ALTER TABLE users ADD COLUMN is_owner INTEGER DEFAULT 0')
+            if 'phone_verified' not in cols:
+                db.execute('ALTER TABLE users ADD COLUMN phone_verified INTEGER DEFAULT 0')
+            if 'cin' not in cols:
+                db.execute("ALTER TABLE users ADD COLUMN cin TEXT DEFAULT ''")
+            if 'cin_photo' not in cols:
+                db.execute("ALTER TABLE users ADD COLUMN cin_photo TEXT DEFAULT ''")
         except Exception:
             pass
     if USE_SUPABASE and db.execute("SELECT 1 FROM settings WHERE k='site'").fetchone():
@@ -1570,6 +1597,9 @@ class H(BaseHTTPRequestHandler):
         return None
 
     def pub(self, u):
+        cin_plain = dec_text(u.get('cin', ''))
+        pv = bool(u.get('phone_verified')) or (u.get('role') == 'admin')
+        has_photo = bool(u.get('cin_photo'))
         return {
             'id': u['id'],
             'email': u['email'],
@@ -1579,6 +1609,10 @@ class H(BaseHTTPRequestHandler):
             'blocked': bool(u.get('blocked')),
             'phone': dec_text(u.get('phone', '')),
             'is_owner': bool(u.get('is_owner')),
+            'phone_verified': pv,
+            'cin': cin_plain,
+            'has_cin_photo': has_photo,
+            'needs_kyc': bool(u.get('role') != 'admin' and (not pv or not cin_plain or not has_photo)),
         }
 
     def do_GET(self):
@@ -1749,21 +1783,58 @@ class H(BaseHTTPRequestHandler):
             pw = str(b.get('password', ''))
             name = clean(b.get('name'), 80)
             phone = clean(b.get('phone'), 40)
+            cin = re.sub(r'\D+', '', str(b.get('cin') or '').strip())
+            cin_photo = sanitize_cin_photo(b.get('cin_photo'))
             if not valid_name(name):
                 return self.send(400, {'error': 'Nom complet invalide (2 caractères minimum)'})
             if not valid_email(email):
                 return self.send(400, {'error': 'Adresse email invalide'})
             if not valid_phone(phone):
                 return self.send(400, {'error': 'Numéro de téléphone réel obligatoire (ex: +216 21 312 947 ou 8 chiffres valides)'})
+            need_sms = bool(site().get('require_phone_verify', True))
+            if need_sms and not check_verify_token(b.get('phone_verify_token'), 'phone', phone):
+                return self.send(400, {'error': 'Veuillez vérifier votre numéro de téléphone par SMS avant de créer votre compte.'})
+            if not valid_cin(cin):
+                return self.send(400, {'error': "Numéro de Carte d'Identité (CIN) invalide (8 chiffres réels obligatoires)"})
+            if not cin_photo:
+                return self.send(400, {'error': "Photo de la Carte d'Identité (CIN) obligatoire (format image)"})
             if len(pw) < 6:
                 return self.send(400, {'error': 'Le mot de passe doit contenir au moins 6 caractères'})
             if db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
                 return self.send(400, {'error': 'Cet email est déjà utilisé'})
-            uid = add_user(email, name, 'client', None, pw, phone=norm_phone(phone))
+            uid = add_user(email, name, 'client', None, pw, phone=norm_phone(phone), phone_verified=1 if need_sms else 0, cin=cin, cin_photo=cin_photo)
             notify("Bienvenue sur Centre l'Excellence",
-                   'Votre compte sécurisé est actif. Suivez ici vos inscriptions et vos commandes bibliothèque.',
+                   'Votre compte vérifié (SMS + CIN) est actif. Suivez ici vos inscriptions et vos commandes bibliothèque.',
                    '#/account', user_id=uid)
             return self.send(200, {'ok': 1})
+
+        if m == 'POST' and path == 'account/verify-identity':
+            if not u:
+                return self.send(401, {'error': 'Connexion requise'})
+            b = self.body()
+            phone = clean(b.get('phone') or dec_text(u.get('phone', '')), 40)
+            cin = re.sub(r'\D+', '', str(b.get('cin') or '').strip())
+            cin_photo = sanitize_cin_photo(b.get('cin_photo'))
+            if not valid_phone(phone):
+                return self.send(400, {'error': 'Numéro de téléphone réel obligatoire (ex: +216 21 312 947)'})
+            need_sms = bool(site().get('require_phone_verify', True))
+            already_pv = bool(u.get('phone_verified'))
+            if need_sms and not already_pv and not check_verify_token(b.get('phone_verify_token'), 'phone', phone):
+                return self.send(400, {'error': 'Veuillez vérifier votre numéro de téléphone par SMS (bouton Vérifier)'})
+            if not valid_cin(cin):
+                return self.send(400, {'error': "Numéro de Carte d'Identité (CIN) invalide (8 chiffres réels obligatoires)"})
+            existing_photo = u.get('cin_photo') or ''
+            if not cin_photo and not existing_photo:
+                return self.send(400, {'error': "Photo de la Carte d'Identité (CIN) obligatoire"})
+            enc_p = enc_text(norm_phone(phone))
+            enc_c = enc_text(cin)
+            enc_cp = enc_text(cin_photo) if cin_photo else existing_photo
+            db.execute('UPDATE users SET phone=?, phone_verified=1, cin=?, cin_photo=? WHERE id=?',
+                       (enc_p, enc_c, enc_cp, u['id']))
+            db.commit()
+            _cache_clear('u:')
+            fresh = dict(db.execute('SELECT * FROM users WHERE id=?', (u['id'],)).fetchone())
+            return self.send(200, {'ok': 1, 'user': self.pub(fresh)})
 
         # ----- RESET PASSWORD -----
         if m == 'POST' and path == 'reset/request':
@@ -2759,7 +2830,7 @@ class H(BaseHTTPRequestHandler):
                 online_rows = b.get('online_rows') or []
                 online_uids = {r['user_id'] for r in online_rows if r.get('user_id')}
                 out['online_user_ids'] = list(online_uids)
-                all_users = [{**r, 'phone': dec_text(r.get('phone', '')), 'is_owner': bool(r.get('is_owner')), 'online': r['id'] in online_uids} for r in (b.get('users') or [])]
+                all_users = [{**r, 'phone': dec_text(r.get('phone', '')), 'cin': dec_text(r.get('cin', '')), 'phone_verified': bool(r.get('phone_verified')) or r.get('role') == 'admin', 'has_cin_photo': bool(r.get('has_cin_photo')), 'is_owner': bool(r.get('is_owner')), 'online': r['id'] in online_uids} for r in (b.get('users') or [])]
                 out['users'] = all_users
                 out['chat_contacts'] = [r for r in all_users if r.get('role') != 'admin']
                 nitems = b.get('notifications') or []
@@ -2813,7 +2884,7 @@ class H(BaseHTTPRequestHandler):
             online_uids = {r['user_id'] for r in db.execute('SELECT DISTINCT user_id FROM presence WHERE user_id IS NOT NULL AND last_seen>?', (time.time() - 95,)).fetchall()}
             out['online_user_ids'] = list(online_uids)
             out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
-            out['users'] = [{**dict(r), 'phone': dec_text(r['phone']), 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner FROM users ORDER BY is_owner DESC, role, name").fetchall()]
+            out['users'] = [{**dict(r), 'phone': dec_text(r['phone']), 'cin': dec_text(r['cin']), 'phone_verified': bool(r['phone_verified']) or r['role'] == 'admin', 'has_cin_photo': bool(r['cin_photo']), 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner, phone_verified, cin, cin_photo FROM users ORDER BY is_owner DESC, role, name").fetchall()]
             rows = db.execute(
                 'SELECT * FROM notifications WHERE user_id=? OR role=? ORDER BY created_at DESC, rowid DESC LIMIT 40',
                 (u['id'], u['role'])
@@ -2877,6 +2948,13 @@ class H(BaseHTTPRequestHandler):
                 ok, err = send_real_sms(target, f'{sname} : Test SMS gratuit TextBee reussi !')
                 return self.send(200 if ok else 400, {'ok': 1, 'message': f'SMS de test envoyé à {_norm_tn_phone(target)}'} if ok else {'error': err})
             return self.send(400, {'error': 'Type de test invalide'})
+
+        if m == 'GET' and path.startswith('admin/users/') and path.endswith('/cin-photo'):
+            uid = path.split('/')[2]
+            r = db.execute('SELECT id, name, email, cin, cin_photo FROM users WHERE id=?', (uid,)).fetchone()
+            if not r:
+                return self.send(404, {'error': 'Utilisateur introuvable'})
+            return self.send(200, {'id': r['id'], 'name': r['name'], 'email': r['email'], 'cin': dec_text(r['cin']), 'photo': dec_text(r['cin_photo'])})
 
         if m == 'POST' and path.startswith('admin/users/') and path.endswith('/block'):
             uid = path.split('/')[2]

@@ -1152,9 +1152,12 @@ body.dark .pin-setup-wrap .pin-key.pin-alt{background:transparent;color:#cbd5e1}
 .lock-logout-btn:active{background:rgba(255,255,255,.08)}
 .call-wait-banner{background:rgba(245,158,11,.18);border:1px solid rgba(251,191,36,.5);color:#fef3c7;border-radius:14px;padding:10px 12px;margin-bottom:14px;text-align:center}
 
-/* Pre-Entry Permissions Gate (Background, Notifications, Mic, Full-Screen) */
-#ce-perm-gate{position:fixed;inset:0;z-index:99990;display:none;place-items:center;background:radial-gradient(circle at top,#162f64 0%,#081226 55%,#040914 100%);padding:max(20px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));overflow-y:auto;color:#fff}
-#ce-perm-gate.open{display:grid}
+/* Pre-Entry Permissions Gate & Mandatory KYC Gate */
+#ce-perm-gate,#ce-kyc-gate{position:fixed;inset:0;z-index:99990;display:none;place-items:center;background:radial-gradient(circle at top,#162f64 0%,#081226 55%,#040914 100%);padding:max(20px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom));overflow-y:auto;color:#fff}
+#ce-perm-gate.open,#ce-kyc-gate.open{display:grid}
+#ce-kyc-gate .field label{color:#e2e8f0}
+#ce-kyc-gate input{background:rgba(15,23,42,.9);color:#fff;border-color:#334155}
+#ce-kyc-gate .att-dropzone{background:rgba(30,41,59,.75);border-color:#475569;color:#e2e8f0}
 .perm-box{width:min(410px,95vw);background:rgba(15,23,42,.82);border:1px solid rgba(148,163,184,.2);border-radius:26px;padding:24px 20px;text-align:center;box-shadow:0 30px 90px rgba(0,0,0,.65);backdrop-filter:blur(16px)}
 .perm-box h3{color:#fff;margin:0 0 6px;font-size:19px}
 .perm-sub{color:#94a3b8;font-size:13px;margin:0 0 16px;line-height:1.45}
