@@ -108,7 +108,7 @@ class SupabaseDB:
     _UPSERT_META = {
         'docs': ('kind,id', ['kind', 'id', 'json']),
         'settings': ('k', ['k', 'v']),
-        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked', 'phone', 'is_owner', 'phone_verified', 'cin', 'cin_photo']),
+        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked', 'phone', 'is_owner', 'phone_verified', 'cin', 'cin_photo', 'contact_email']),
         'notifications': ('id', ['id', 'user_id', 'role', 'title', 'body', 'link', 'read', 'created_at']),
         'presence': ('sid', ['sid', 'user_id', 'name', 'email', 'role', 'page', 'device', 'last_seen']),
         'reset_codes': ('email', ['email', 'code', 'exp']),
@@ -486,15 +486,31 @@ def verify_token(tok):
         return None
 
 
-def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0, phone_verified=0, cin='', cin_photo=''):
+def make_excellence_email(name):
+    import unicodedata
+    ascii_n = unicodedata.normalize('NFKD', str(name or '')).encode('ascii', 'ignore').decode('ascii').lower()
+    slug = re.sub(r'[^a-z0-9]+', '.', ascii_n).strip('.')
+    if not slug:
+        slug = 'client'
+    base = slug[:40]
+    candidate = f'{base}@excellence.tn'
+    idx = 2
+    while db.execute('SELECT 1 FROM users WHERE email=?', (candidate,)).fetchone():
+        candidate = f'{base}{idx}@excellence.tn'
+        idx += 1
+    return candidate
+
+
+def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0, phone_verified=0, cin='', cin_photo='', contact_email=''):
     salt = secrets.token_hex(16)
     uid = uuid.uuid4().hex[:10]
     enc_p = enc_text(_norm_tn_phone(phone)) if phone else ''
     enc_c = enc_text(clean(cin, 20)) if cin else ''
     enc_cp = enc_text(cin_photo) if cin_photo else ''
+    ce = clean(contact_email, 120).lower()
     pv = 1 if (role == 'admin' or phone_verified) else 0
-    db.execute('INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), int(blocked), enc_p, int(is_owner), int(pv), enc_c, enc_cp))
+    db.execute('INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), int(blocked), enc_p, int(is_owner), int(pv), enc_c, enc_cp, ce))
     db.commit()
     return uid
 
@@ -1290,7 +1306,7 @@ def init():
     if not USE_SUPABASE:
         db.executescript('''
     CREATE TABLE IF NOT EXISTS docs(kind TEXT, id TEXT, json TEXT, PRIMARY KEY(kind,id));
-    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0, phone TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, phone_verified INTEGER DEFAULT 0, cin TEXT DEFAULT '', cin_photo TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0, phone TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, phone_verified INTEGER DEFAULT 0, cin TEXT DEFAULT '', cin_photo TEXT DEFAULT '', contact_email TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
@@ -1322,6 +1338,8 @@ def init():
                 db.execute("ALTER TABLE users ADD COLUMN cin TEXT DEFAULT ''")
             if 'cin_photo' not in cols:
                 db.execute("ALTER TABLE users ADD COLUMN cin_photo TEXT DEFAULT ''")
+            if 'contact_email' not in cols:
+                db.execute("ALTER TABLE users ADD COLUMN contact_email TEXT DEFAULT ''")
         except Exception:
             pass
     if USE_SUPABASE and db.execute("SELECT 1 FROM settings WHERE k='site'").fetchone():
@@ -1779,16 +1797,16 @@ class H(BaseHTTPRequestHandler):
 
         if m == 'POST' and path == 'signup':
             b = self.body()
-            email = clean(b.get('email')).lower()
+            personal_email = clean(b.get('email')).lower()
             pw = str(b.get('password', ''))
             name = clean(b.get('name'), 80)
             phone = clean(b.get('phone'), 40)
             cin = re.sub(r'\D+', '', str(b.get('cin') or '').strip())
             cin_photo = sanitize_cin_photo(b.get('cin_photo'))
             if not valid_name(name):
-                return self.send(400, {'error': 'Nom complet invalide (2 caractères minimum)'})
-            if not valid_email(email):
-                return self.send(400, {'error': 'Adresse email invalide'})
+                return self.send(400, {'error': 'Nom et prénom invalides (2 caractères minimum)'})
+            if not valid_email(personal_email):
+                return self.send(400, {'error': 'Adresse email personnelle invalide'})
             if not valid_phone(phone):
                 return self.send(400, {'error': 'Numéro de téléphone réel obligatoire (ex: +216 21 312 947 ou 8 chiffres valides)'})
             need_sms = bool(site().get('require_phone_verify', True))
@@ -1800,13 +1818,12 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {'error': "Photo de la Carte d'Identité (CIN) obligatoire (format image)"})
             if len(pw) < 6:
                 return self.send(400, {'error': 'Le mot de passe doit contenir au moins 6 caractères'})
-            if db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
-                return self.send(400, {'error': 'Cet email est déjà utilisé'})
-            uid = add_user(email, name, 'client', None, pw, phone=norm_phone(phone), phone_verified=1 if need_sms else 0, cin=cin, cin_photo=cin_photo)
+            login_email = make_excellence_email(name)
+            uid = add_user(login_email, name, 'client', None, pw, phone=norm_phone(phone), phone_verified=1 if need_sms else 0, cin=cin, cin_photo=cin_photo, contact_email=personal_email)
             notify("Bienvenue sur Centre l'Excellence",
-                   'Votre compte vérifié (SMS + CIN) est actif. Suivez ici vos inscriptions et vos commandes bibliothèque.',
+                   f'Votre compte vérifié est actif ! Identifiant de connexion : {login_email}',
                    '#/account', user_id=uid)
-            return self.send(200, {'ok': 1})
+            return self.send(200, {'ok': 1, 'login_email': login_email})
 
         if m == 'POST' and path == 'account/verify-identity':
             if not u:
@@ -1846,9 +1863,10 @@ class H(BaseHTTPRequestHandler):
             self.fails['rst:' + ip] = (rn + 1, time.time())
             email = clean(b.get('email')).lower()
             phone = clean(b.get('phone'), 40)
-            r = db.execute('SELECT id, name, role, phone FROM users WHERE email=?', (email,)).fetchone()
+            r = db.execute('SELECT id, name, role, phone, contact_email FROM users WHERE email=?', (email,)).fetchone()
             if not r:
-                return self.send(404, {'error': 'Aucun compte trouvé avec cet email'})
+                return self.send(404, {'error': 'Aucun compte trouvé avec cet identifiant'})
+            target_mail = (dict(r).get('contact_email') or email).strip()
             if not phone and dict(r).get('phone'):
                 phone = dec_text(dict(r).get('phone'))
             if not phone:
@@ -1871,7 +1889,7 @@ class H(BaseHTTPRequestHandler):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures['email'] = pool.submit(
                     send_real_email,
-                    email,
+                    target_mail,
                     f'{sname} — Code de réinitialisation : {code}',
                     f"Bonjour {r['name']},\n\nVotre code de réinitialisation de mot de passe est : {code}\nCe code est valable 15 minutes.\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez ce message.\n— {sname}",
                 )

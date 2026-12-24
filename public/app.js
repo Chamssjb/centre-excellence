@@ -1670,7 +1670,8 @@ function inscriptionPage() {
             </div>
             ${inscAuthMode === 'signup' ? `
               <form class="form-grid" style="grid-template-columns:1fr" onsubmit="doSignup(event)">
-                <div class="field"><label>Nom complet du parent *</label><input name="name" required minlength="2" placeholder="Ex: Mme Sonia Ben Ali"></div>
+                <div class="field"><label>Nom et prénom du parent *</label><input name="name" required minlength="2" placeholder="Ex: Sonia Ben Ali" oninput="updateExcellenceIdPreview(this.value,'isup-ex-id')"></div>
+                <div id="isup-ex-id" style="font-size:12.5px;color:var(--brand);font-weight:700;margin-top:-6px"></div>
                 ${verifyFieldHtml('phone', 'isup', 'phone', 'Téléphone réel du parent * (vérification SMS)', '', '+216 21 312 947')}
                 <div class="field"><label>Numéro Carte d'Identité (CIN — 8 chiffres) *</label><input name="cin" required maxlength="8" inputmode="numeric" placeholder="Ex: 09123456"></div>
                 <div class="field">
@@ -1678,7 +1679,7 @@ function inscriptionPage() {
                   <label class="att-dropzone">${IC.img} <span>Prendre en photo ou choisir la CIN</span><input type="file" accept="image/*" onchange="pickCinPhoto(event,'isup-cin-prev')" style="display:none"></label>
                   <div id="isup-cin-prev"></div>
                 </div>
-                <div class="field"><label>Email *</label><input type="email" name="email" required placeholder="parent@email.com"></div>
+                <div class="field"><label>Email personnel (Gmail — contact / récupération) *</label><input type="email" name="email" required placeholder="parent@gmail.com"></div>
                 <div class="field"><label>Mot de passe * (6 caractères min.)</label><input type="password" name="password" minlength="6" required placeholder="••••••••"></div>
                 <button class="btn brand lg" style="width:100%">Créer mon compte & Ajouter un élève ${IC.arrow}</button>
               </form>` : `
@@ -1827,11 +1828,11 @@ function loginInnerHtml(inModal = false) {
       <button type="button" class="${authMode === 'up' ? 'on' : ''}" onclick="switchAuthMode('up',${mFlag})">Créer un compte</button>
     </div>
     <form class="form-grid" style="grid-template-columns:1fr" onsubmit="${authMode === 'in' ? 'doLogin' : 'doSignup'}(event)">
-      ${authMode === 'up' ? '<div class="field"><label>Nom complet *</label><input name="name" required minlength="2" placeholder="Ex: Ahmed Ben Ali"></div>' : ''}
+      ${authMode === 'up' ? '<div class="field"><label>Nom et prénom *</label><input name="name" required minlength="2" placeholder="Ex: Ahmed Ben Ali" oninput="updateExcellenceIdPreview(this.value,\'sup-ex-id\')"></div><div id="sup-ex-id" style="font-size:12.5px;color:var(--brand);font-weight:700;margin-top:-6px"></div>' : ''}
       ${authMode === 'up' ? verifyFieldHtml('phone', 'sup', 'phone', 'Téléphone réel * (vérification SMS)', '', '+216 21 312 947') : ''}
       ${authMode === 'up' ? '<div class="field"><label>Numéro Carte d\'Identité (CIN — 8 chiffres) *</label><input name="cin" required maxlength="8" inputmode="numeric" placeholder="Ex: 09123456"></div>' : ''}
       ${authMode === 'up' ? `<div class="field"><label>Photo Carte d'Identité (CIN Recto) *</label><label class="att-dropzone">${IC.img} <span>Prendre en photo ou choisir la CIN</span><input type="file" accept="image/*" onchange="pickCinPhoto(event,'sup-cin-prev')" style="display:none"></label><div id="sup-cin-prev"></div></div>` : ''}
-      <div class="field"><label>Email *</label><input type="email" name="email" required placeholder="votre@gmail.com"></div>
+      <div class="field"><label>${authMode === 'in' ? 'Identifiant de connexion (@excellence.tn)' : 'Email personnel (Gmail — contact / récupération) *'}</label><input type="email" name="email" required placeholder="${authMode === 'in' ? 'nom.prenom@excellence.tn' : 'votre@gmail.com'}"></div>
       <div class="field"><label>Mot de passe *</label><input type="password" name="password" required minlength="6" placeholder="••••••••"></div>
       ${authMode === 'in' ? `<div style="text-align:right;margin-top:-6px"><a href="#" onclick="switchAuthMode('reset',${mFlag});return false" style="font-size:13px;font-weight:600">Mot de passe oublié ?</a></div>` : ''}
       <button class="btn brand lg">${authMode === 'in' ? 'Se connecter' : 'Créer mon compte vérifié'}</button>
@@ -1861,6 +1862,12 @@ async function doLogin(e) {
     if (btn) { btn.disabled = false; btn.textContent = btn.dataset.orig || 'Se connecter'; }
   }
 }
+window.updateExcellenceIdPreview = function updateExcellenceIdPreview(name, boxId) {
+  const el = document.getElementById(boxId);
+  if (!el) return;
+  const slug = String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '').slice(0, 40);
+  el.innerHTML = slug ? `🆔 Identifiant de connexion : <code style="background:rgba(37,99,235,.12);padding:2px 7px;border-radius:6px">${esc(slug)}@excellence.tn</code>` : '';
+};
 async function doSignup(e) {
   e.preventDefault();
   if (_authBusy) return;
@@ -1883,11 +1890,13 @@ async function doSignup(e) {
   const btn = e.target.querySelector('button[type="submit"], button:not([type])');
   if (btn) { btn.disabled = true; btn.dataset.orig = btn.textContent; btn.textContent = 'Création…'; }
   try {
-    await api('signup', 'POST', { ...o, cin: cleanCin, cin_photo: _pendingCinPhoto, phone_verify_token: VERIFY_STATE.phone.token });
+    const res = await api('signup', 'POST', { ...o, cin: cleanCin, cin_photo: _pendingCinPhoto, phone_verify_token: VERIFY_STATE.phone.token });
+    const loginEmail = res.login_email || o.email;
     _pendingCinPhoto = '';
     resetVerifyState();
-    const d = await api('login', 'POST', { email: o.email, password: o.password });
+    const d = await api('login', 'POST', { email: loginEmail, password: o.password });
     await finishLogin(d.user, true);
+    toast(`✅ Votre identifiant de connexion : ${loginEmail}`);
   } finally {
     _authBusy = false;
     if (btn) { btn.disabled = false; btn.textContent = btn.dataset.orig || 'Créer mon compte vérifié'; }
@@ -2556,7 +2565,7 @@ async function accountPage() {
 
   $('#view').innerHTML = `<div class="wrap"><section class="sec">
     <div class="sec-head">
-      <div><div class="eyebrow">Espace Parent / Client</div><h2>Bonjour, ${esc(U.name)}</h2></div>
+      <div><div class="eyebrow">Espace Parent / Client</div><h2>Bonjour, ${esc(U.name)}</h2><div style="font-size:12.5px;color:var(--muted);margin-top:2px">🆔 Identifiant de connexion : <b>${esc(U.email)}</b></div></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <a class="btn gold" href="#/student/jeux">${IC.game} Jeux & Cadeaux</a>
         <a class="btn soft" href="#/student/emp">${IC.cal} Emploi & Examens</a>
