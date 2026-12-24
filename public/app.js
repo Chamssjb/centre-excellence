@@ -145,10 +145,18 @@ async function confirmVerifyCode(kind, prefix) {
 }
 function verifyFieldHtml(kind, prefix, name, label, defaultVal, placeholder) {
   const isMail = kind === 'email';
+  const val = defaultVal || (isMail ? (U?.email || '') : (U?.phone || ''));
+  if (!S?.require_otp_verify) {
+    const cleanLabel = String(label || '').replace(/\s*\(vérification requise\)/i, '');
+    return `<div class="field ${isMail ? 'full' : ''}">
+      <label>${cleanLabel}</label>
+      <input id="${prefix}-${kind}-inp" type="${isMail ? 'email' : 'tel'}" name="${name}" required value="${esc(val)}" placeholder="${esc(placeholder)}">
+    </div>`;
+  }
   return `<div class="field ${isMail ? 'full' : ''}">
     <label>${label}</label>
     <div style="display:flex;gap:6px">
-      <input id="${prefix}-${kind}-inp" type="${isMail ? 'email' : 'tel'}" name="${name}" required value="${esc(defaultVal || '')}" placeholder="${esc(placeholder)}" oninput="onVerifyInputChange(${jse(kind)},${jse(prefix)},this.value)" style="flex:1">
+      <input id="${prefix}-${kind}-inp" type="${isMail ? 'email' : 'tel'}" name="${name}" required value="${esc(val)}" placeholder="${esc(placeholder)}" oninput="onVerifyInputChange(${jse(kind)},${jse(prefix)},this.value)" style="flex:1">
       <button type="button" class="btn sm soft" onclick="sendVerifyCode(${jse(kind)},${jse(prefix)})">Vérifier</button>
     </div>
     <div id="${prefix}-${kind}-vbox"><div style="font-size:11.5px;color:var(--muted);margin-top:4px">Vérification obligatoire avant l'envoi.</div></div>
@@ -164,7 +172,7 @@ function validateRegPayload(o, matieres) {
   if (!isValidPhoneClient(o.tel)) { toast('Numéro de téléphone invalide (ex: 22 123 456)', 'err'); return false; }
   const em = (o.email || U?.email || '').trim();
   if (!isValidEmailClient(em)) { toast('Adresse email invalide', 'err'); return false; }
-  if (!(U && U.role === 'admin')) {
+  if (S?.require_otp_verify && !(U && U.role === 'admin')) {
     if (!isVerifiedFor('phone', o.tel)) { toast('Veuillez vérifier votre numéro de téléphone (bouton Vérifier)', 'err'); return false; }
     if (!isVerifiedFor('email', em)) { toast('Veuillez vérifier votre adresse email (bouton Vérifier)', 'err'); return false; }
   }
@@ -4015,7 +4023,9 @@ const AV = {
         <div style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--line);display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <button type="button" class="btn ghost sm" onclick="testMessagingCfg('email')">📧 Tester Gmail</button>
           <button type="button" class="btn ghost sm" onclick="testMessagingCfg('sms')">📱 Tester SMS TextBee</button>
-          <span style="font-size:12px;color:var(--muted)">Astuce : Enregistrez d'abord vos clés, puis cliquez sur Tester.</span>
+          <button type="button" class="btn sm ${S?.require_otp_verify ? 'ok' : 'ghost'}" onclick="toggleOtpVerify()">
+            ${S?.require_otp_verify ? '✅ Vérif. OTP Inscription : Active (Désactiver)' : '⏸️ Vérif. OTP Inscription : Désactivée (Activer)'}
+          </button>
         </div>
       </div>
 
@@ -4311,6 +4321,12 @@ async function addNewBranch(e) {
 async function saveMessagingConfig(e) {
   const o = fd(e);
   await mut(() => api('admin/messaging', 'PUT', o), 'Configuration Gmail / SMS TextBee enregistrée !');
+}
+async function toggleOtpVerify() {
+  const next = !S?.require_otp_verify;
+  S = await api('site', 'PUT', { require_otp_verify: next });
+  toast(next ? 'Vérification OTP Email/SMS activée !' : 'Vérification OTP Email/SMS désactivée.');
+  renderAdmin();
 }
 async function testMessagingCfg(kind) {
   const def = kind === 'email' ? (A.messaging_status?.smtp_user || 'chamssjb@gmail.com') : (S.phone || '+21621312947');
