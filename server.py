@@ -2833,6 +2833,75 @@ class H(BaseHTTPRequestHandler):
             notify('Mot de passe modifié', "Votre mot de passe a été mis à jour par l'administration.", '#/account', user_id=uid)
             return self.send(200, {'ok': 1, 'id': uid})
 
+        if m == 'POST' and path.startswith('admin/users/') and path.endswith('/edit'):
+            uid = path.split('/')[2]
+            target = db.execute('SELECT id, email, name, role, phone, is_owner FROM users WHERE id=?', (uid,)).fetchone()
+            if not target:
+                return self.send(404, {'error': 'Utilisateur introuvable'})
+            if (target['is_owner'] or target['role'] == 'admin') and not u.get('is_owner'):
+                return self.send(403, {'error': 'Seul le Propriétaire peut modifier un compte Administrateur'})
+            b = self.body()
+            new_name = clean(b.get('name') or target['name'], 80)
+            new_email = clean(b.get('email') or target['email'], 120).lower()
+            new_phone_raw = clean(b.get('phone'), 40)
+            new_role = clean(b.get('role') or target['role'], 20).lower()
+            new_pw = str(b.get('password') or '')
+            if not valid_name(new_name):
+                return self.send(400, {'error': 'Nom complet invalide'})
+            if not valid_email(new_email):
+                return self.send(400, {'error': 'Adresse email invalide'})
+            if new_email != target['email'] and db.execute('SELECT 1 FROM users WHERE email=? AND id!=?', (new_email, uid)).fetchone():
+                return self.send(400, {'error': 'Cet email est déjà utilisé par un autre compte'})
+            if new_phone_raw and not valid_phone(new_phone_raw):
+                return self.send(400, {'error': 'Numéro de téléphone réel invalide'})
+            if new_role not in ('admin', 'prof', 'client'):
+                new_role = target['role']
+            if target['is_owner']:
+                new_role = 'admin'
+            if new_role == 'admin' and not u.get('is_owner'):
+                return self.send(403, {'error': 'Seul le Propriétaire peut promouvoir un compte en Administrateur'})
+            enc_p = enc_text(norm_phone(new_phone_raw)) if new_phone_raw else (target['phone'] or '')
+            if new_pw:
+                if len(new_pw) < 6:
+                    return self.send(400, {'error': 'Le mot de passe doit contenir au moins 6 caractères'})
+                salt = secrets.token_hex(16)
+                db.execute('UPDATE users SET name=?, email=?, phone=?, role=?, salt=?, hash=? WHERE id=?',
+                           (new_name, new_email, enc_p, new_role, salt, hash_pw(new_pw, salt), uid))
+                db.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
+            else:
+                db.execute('UPDATE users SET name=?, email=?, phone=?, role=? WHERE id=?',
+                           (new_name, new_email, enc_p, new_role, uid))
+                if new_email != target['email'] or new_role != target['role']:
+                    db.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
+            db.commit()
+            _cache_clear('u:')
+            return self.send(200, {'ok': 1, 'id': uid, 'email': new_email, 'role': new_role})
+
+        if m == 'POST' and path == 'admin/users/create':
+            b = self.body()
+            name = clean(b.get('name'), 80)
+            email = clean(b.get('email'), 120).lower()
+            phone = clean(b.get('phone'), 40)
+            pw = str(b.get('password') or '')
+            role = clean(b.get('role') or 'admin', 20).lower()
+            if role not in ('admin', 'prof', 'client'):
+                role = 'client'
+            if role == 'admin' and not u.get('is_owner'):
+                return self.send(403, {'error': 'Seul le Propriétaire peut créer un compte Administrateur'})
+            if not valid_name(name):
+                return self.send(400, {'error': 'Nom complet invalide'})
+            if not valid_email(email):
+                return self.send(400, {'error': 'Adresse email invalide'})
+            if phone and not valid_phone(phone):
+                return self.send(400, {'error': 'Numéro de téléphone réel invalide'})
+            if len(pw) < 6:
+                return self.send(400, {'error': 'Mot de passe de 6 caractères minimum requis'})
+            if db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
+                return self.send(400, {'error': 'Cet email est déjà utilisé'})
+            uid = add_user(email, name, role, None, pw, phone=norm_phone(phone) if phone else '')
+            _cache_clear('u:')
+            return self.send(200, {'ok': 1, 'id': uid, 'email': email, 'role': role})
+
         # Bulk CSV/Sheet Import (Students & Finance/Invoices)
         if m == 'POST' and path == 'import/students':
             rows = self.body().get('rows') or []

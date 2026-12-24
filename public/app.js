@@ -3514,7 +3514,10 @@ const AV = {
     const q = usrQ.toLowerCase();
     const users = (A.users || []).filter(u => !q || (u.name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q) || (u.phone || '').toLowerCase().includes(q) || (u.role || '').toLowerCase().includes(q));
     const roleChip = u => u.is_owner ? '<span class="chip gold">👑 Propriétaire</span>' : u.role === 'admin' ? '<span class="chip brand">Admin</span>' : u.role === 'prof' ? '<span class="chip gold">Professeur</span>' : '<span class="chip">Parent / Client</span>';
-    return `<div class="main-head"><h2>Gestion des Utilisateurs, Mots de passe & Blocage</h2></div>
+    return `<div class="main-head">
+        <h2>Gestion des Utilisateurs, Admins & Blocage</h2>
+        ${U?.is_owner ? '<button class="btn brand sm" onclick="openCreateAdminModal()">+ Ajouter un Admin</button>' : ''}
+      </div>
       <div class="card">
         <div class="filter-bar">
           <input placeholder="Rechercher par nom, email, téléphone ou rôle..." value="${esc(usrQ)}" oninput="usrQ=this.value;renderAdmin()">
@@ -3522,6 +3525,7 @@ const AV = {
         <div class="tbl"><table>
           <tr><th>Utilisateur</th><th>Email</th><th>Téléphone</th><th>Rôle</th><th>Statut</th><th>Actions (Admin)</th></tr>
           ${users.map(u => {
+            const canEditAcc = (!u.is_owner && u.role !== 'admin') || U?.is_owner;
             const canEditPw = !u.is_owner || U?.is_owner;
             const canBlock = !u.is_owner && u.id !== U?.id && (u.role !== 'admin' || U?.is_owner);
             return `<tr>
@@ -3531,7 +3535,8 @@ const AV = {
             <td>${roleChip(u)}</td>
             <td>${u.blocked ? '<span class="chip bad">Bloqué</span>' : '<span class="chip ok">Actif</span>'}</td>
             <td style="display:flex;gap:6px;flex-wrap:wrap">
-              ${canEditPw ? `<button class="btn sm ghost" onclick="adminChangeUserPw(${jse(u.id)},${jse(u.name)})">🔑 Changer MDP</button>` : ''}
+              ${canEditAcc ? `<button class="btn sm brand" onclick="openEditUserModal(${jse(u.id)})">✏️ ${u.role === 'admin' ? 'Modifier Admin' : 'Modifier / Rôle'}</button>` : ''}
+              ${canEditPw ? `<button class="btn sm ghost" onclick="adminChangeUserPw(${jse(u.id)},${jse(u.name)})">🔑 MDP</button>` : ''}
               ${canBlock
                 ? (u.blocked
                   ? `<button class="btn sm ok" onclick="toggleBlockUser(${jse(u.id)},false)">Débloquer</button>`
@@ -4100,6 +4105,47 @@ async function adminChangeUserPw(uid, name) {
   if (!pw) return;
   if (pw.length < 6) { toast('6 caractères minimum requis', 'err'); return; }
   await mut(() => api('admin/users/' + uid + '/password', 'POST', { password: pw }), `Mot de passe de ${name} mis à jour !`);
+}
+function openEditUserModal(uid) {
+  const u = (A.users || []).find(x => x.id === uid);
+  if (!u) return;
+  openFloatWindow(u.role === 'admin' ? 'Modifier compte Administrateur' : 'Modifier compte & rôle', `
+    <form class="form-grid" style="grid-template-columns:1fr" onsubmit="submitEditUser(event,${jse(uid)})">
+      <div class="field"><label>Nom complet *</label><input name="name" required value="${esc(u.name)}"></div>
+      <div class="field"><label>Email *</label><input type="email" name="email" required value="${esc(u.email)}"></div>
+      <div class="field"><label>Téléphone réel (+216...)</label><input type="tel" name="phone" value="${esc(u.phone || '')}" placeholder="+216 ..."></div>
+      ${U?.is_owner && !u.is_owner ? `
+        <div class="field"><label>Rôle du compte</label>
+          <select name="role">
+            <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>🛡️ Administrateur</option>
+            <option value="prof" ${u.role === 'prof' ? 'selected' : ''}>👨‍🏫 Professeur</option>
+            <option value="client" ${u.role === 'client' ? 'selected' : ''}>👤 Parent / Client</option>
+          </select>
+        </div>` : `<input type="hidden" name="role" value="${esc(u.role)}">`}
+      <div class="field"><label>Nouveau mot de passe (laisser vide pour ne pas changer)</label><input type="password" name="password" minlength="6" placeholder="••••••••"></div>
+      <button class="btn brand lg">Enregistrer les modifications</button>
+    </form>`, 'sm');
+}
+async function submitEditUser(e, uid) {
+  const o = fd(e);
+  await mut(() => api('admin/users/' + uid + '/edit', 'POST', o), 'Compte mis à jour avec succès !');
+  closeFloatWindow();
+}
+function openCreateAdminModal() {
+  openFloatWindow('Créer un nouveau compte Administrateur', `
+    <form class="form-grid" style="grid-template-columns:1fr" onsubmit="submitCreateAdmin(event)">
+      <div class="field"><label>Nom complet *</label><input name="name" required placeholder="Ex: Direction Centre"></div>
+      <div class="field"><label>Email *</label><input type="email" name="email" required placeholder="admin2@excellence.tn"></div>
+      <div class="field"><label>Téléphone réel (+216...)</label><input type="tel" name="phone" placeholder="+216 21 312 947"></div>
+      <div class="field"><label>Mot de passe (6+ caractères) *</label><input type="password" name="password" required minlength="6" placeholder="••••••••"></div>
+      <input type="hidden" name="role" value="admin">
+      <button class="btn brand lg">Créer l'Administrateur</button>
+    </form>`, 'sm');
+}
+async function submitCreateAdmin(e) {
+  const o = fd(e);
+  await mut(() => api('admin/users/create', 'POST', o), 'Nouveau compte Admin créé !');
+  closeFloatWindow();
 }
 const addDoc = async (e, k) => { const o = fd(e); await mut(() => api('c/' + k, 'POST', o), 'Ajouté avec succès'); };
 async function addProduct(e) { const o = fd(e); if (uploadedImg) o.image = uploadedImg; uploadedImg = ''; await mut(() => api('c/products', 'POST', o), 'Produit ajouté'); }
