@@ -785,9 +785,17 @@ def _norm_tn_phone(raw_phone):
     return p
 
 
+def _sms_ascii(text):
+    import unicodedata
+    s = str(text or '').replace('—', '-').replace('–', '-').replace("’", "'").replace('«', '"').replace('»', '"')
+    s = unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode('ascii')
+    return re.sub(r'\s+', ' ', s).strip()[:150]
+
+
 def send_real_sms(to_phone, text_body):
     cfg = get_messaging_cfg()
     norm_phone = _norm_tn_phone(to_phone)
+    clean_body = _sms_ascii(text_body)
     if not norm_phone:
         return False, 'Numéro de téléphone invalide'
     if cfg['textbee_key']:
@@ -796,11 +804,11 @@ def send_real_sms(to_phone, text_body):
         if dev_id:
             endpoints.append((
                 f"https://api.textbee.dev/api/v1/gateway/devices/{urllib.parse.quote(dev_id, safe='')}/send-sms",
-                {'recipients': [norm_phone], 'message': text_body},
+                {'recipients': [norm_phone], 'message': clean_body, 'simSlotIndex': 0},
             ))
         endpoints.append((
             'https://api.textbee.dev/api/v1/gateway/send-sms',
-            {'recipients': [norm_phone], 'message': text_body, **({'deviceId': dev_id} if dev_id else {})},
+            {'recipients': [norm_phone], 'message': clean_body, 'simSlotIndex': 0, **({'deviceId': dev_id} if dev_id else {})},
         ))
         last_err = ''
         for url, body_obj in endpoints:
@@ -1882,7 +1890,7 @@ class H(BaseHTTPRequestHandler):
                     f"Bonjour,\n\nVotre code de vérification {cname} est : {code}\nCe code est valable pendant 15 minutes.\n\nL'équipe {cname}"
                 )
             else:
-                sent, err = send_real_sms(norm_val, f"{cname} — Votre code de vérification : {code} (valable 15 min)")
+                sent, err = send_real_sms(norm_val, f"Centre Excellence: Code {code} (valable 15 min)")
             res = {'ok': 1, 'sent': sent, 'challenge': challenge, 'normalized': norm_val, 'expires_min': 15}
             if not sent:
                 return self.send(400, {'error': f"Impossible d'envoyer le code ({err}). Contactez l'administration."})
