@@ -20,6 +20,8 @@ import android.webkit.*
 import java.io.File
 import java.io.FileOutputStream
 import androidx.appcompat.app.AppCompatActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.firebase.messaging.FirebaseMessaging
@@ -209,11 +211,61 @@ class MainActivity : AppCompatActivity() {
                 false
             }
         }
+
+        @JavascriptInterface
+        fun isBiometricAvailable(): Boolean {
+            return try {
+                val bm = BiometricManager.from(this@MainActivity)
+                val res = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                res == BiometricManager.BIOMETRIC_SUCCESS
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun authenticateBiometric(title: String, subtitle: String) {
+            runOnUiThread {
+                try {
+                    val executor = ContextCompat.getMainExecutor(this@MainActivity)
+                    val prompt = BiometricPrompt(this@MainActivity, executor, object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                            webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(true);", null)
+                        }
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                            webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(false);", null)
+                        }
+                        override fun onAuthenticationFailed() {}
+                    })
+                    val info = BiometricPrompt.PromptInfo.Builder()
+                        .setTitle(title.ifBlank { "Centre l'Excellence" })
+                        .setSubtitle(subtitle.ifBlank { "Déverrouillez avec votre empreinte ou Face ID" })
+                        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                        .build()
+                    prompt.authenticate(info)
+                } catch (_: Throwable) {
+                    webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(false);", null)
+                }
+            }
+        }
     }
 
+    private var pausedAtMs: Long = 0L
+
     override fun onPause() {
+        pausedAtMs = System.currentTimeMillis()
         CookieManager.getInstance().flush()
         super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (pausedAtMs > 0L) {
+            pausedAtMs = 0L
+            webView.post {
+                webView.evaluateJavascript("window.__onNativeScreenResume && window.__onNativeScreenResume();", null)
+            }
+        }
     }
 
     @Deprecated("Deprecated in Java")

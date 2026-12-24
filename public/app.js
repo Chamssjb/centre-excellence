@@ -5490,8 +5490,10 @@ setInterval(async () => {
   try { await loadAll(); await renderAdmin(); } catch {}
 }, 6000);
 
-/* ==================== APP LOCK: CODE PIN + FACE ID / EMPREINTE (WEBAUTHN) ==================== */
-let _lockBuf = '', _lockHiddenAt = 0, _lockShown = false;
+/* ==================== APP LOCK: CODE PIN + FACE ID / EMPREINTE (NATIVE + WEBAUTHN) ==================== */
+let _lockBuf = '', _lockShown = false, _lastActivityAt = Date.now();
+let _pinSetupMode = null, _pinSetupFirst = '', _pinSetupBuf = '';
+let _nativeBioResolve = null;
 
 function _lockKey(uid) { return 'ce_applock_v1_' + (uid || U?.id || 'anon'); }
 function getLockCfg(uid) {
@@ -5499,6 +5501,28 @@ function getLockCfg(uid) {
 }
 function saveLockCfg(cfg, uid) {
   try { localStorage.setItem(_lockKey(uid), JSON.stringify(cfg)); } catch {}
+}
+function hasNativeBiometric() {
+  try { return !!(window.ExcellenceNative && typeof window.ExcellenceNative.authenticateBiometric === 'function' && (!window.ExcellenceNative.isBiometricAvailable || window.ExcellenceNative.isBiometricAvailable())); } catch { return false; }
+}
+function hasWebAuthnBiometric() {
+  return !!(window.PublicKeyCredential && navigator.credentials);
+}
+window.__onNativeBiometricResult = function(ok) {
+  const fn = _nativeBioResolve;
+  _nativeBioResolve = null;
+  if (fn) fn(!!ok);
+};
+function requestNativeBiometric(title, subtitle) {
+  return new Promise(res => {
+    _nativeBioResolve = res;
+    try {
+      window.ExcellenceNative.authenticateBiometric(title || "Centre l'Excellence", subtitle || 'Confirmez avec votre empreinte ou Face ID');
+    } catch {
+      _nativeBioResolve = null;
+      res(false);
+    }
+  });
 }
 async function hashPin(pin, uid) {
   const raw = new TextEncoder().encode((uid || U?.id || '') + '::ce-pin::' + String(pin));
@@ -5523,24 +5547,23 @@ window.renderSecurityLockCard = function renderSecurityLockCard() {
   if (!U) return '';
   const cfg = getLockCfg();
   const hasPin = !!cfg.pinHash;
-  const hasBio = !!cfg.bioCredId;
-  const bioAvail = !!(window.PublicKeyCredential && navigator.credentials);
-  return `<div class="card" style="margin-bottom:20px;border:1.5px solid rgba(37,99,235,.22)">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+  const hasBio = !!(cfg.bioCredId || cfg.nativeBio);
+  return `<div class="card sec-lock-card">
+    <div class="sec-lock-head">
       <div>
-        <h3>🔒 Sécurité Maximale : Verrouillage Code PIN & Face ID / Empreinte</h3>
-        <p style="color:var(--muted);font-size:13px;margin:4px 0 0">Verrouille automatiquement l'application dès que vous quittez et revenez. Données chiffrées AES-256 côté serveur.</p>
+        <h3 style="margin:0 0 4px">🔒 Verrouillage Code PIN & Face ID / Empreinte</h3>
+        <p style="color:var(--muted);font-size:13px;margin:0">Verrouille automatiquement l'app si l'écran s'éteint ou après <b>60 secondes</b> d'inactivité. Données chiffrées AES-256.</p>
       </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <span class="chip ${hasPin ? 'ok' : 'gold'}">PIN : ${hasPin ? 'Actif' : 'Désactivé'}</span>
-        <span class="chip ${hasBio ? 'ok' : 'gold'}">Face ID / Empreinte : ${hasBio ? 'Actif' : 'Désactivé'}</span>
+      <div class="sec-lock-chips">
+        <span class="chip ${hasPin ? 'ok' : 'gold'}">🔢 PIN : ${hasPin ? 'Actif' : 'Inactif'}</span>
+        <span class="chip ${hasBio ? 'ok' : 'gold'}">🧬 Face ID / Empreinte : ${hasBio ? 'Actif' : 'Inactif'}</span>
       </div>
     </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button type="button" class="btn brand sm" onclick="setupAppPin()">🔢 ${hasPin ? 'Modifier le Code PIN' : 'Activer un Code PIN (4-6 chiffres)'}</button>
-      ${bioAvail ? `<button type="button" class="btn ok sm" onclick="setupAppBiometric()">🧬 ${hasBio ? 'Ré-enregistrer Face ID / Empreinte' : 'Activer Face ID / Empreinte'}</button>` : ''}
-      ${(hasPin || hasBio) ? `<button type="button" class="btn ghost sm" onclick="showAppLock(true)">🔒 Verrouiller maintenant</button>` : ''}
-      ${(hasPin || hasBio) ? `<button type="button" class="btn bad sm" onclick="disableAppLock()">Désactiver le verrouillage</button>` : ''}
+    <div class="sec-lock-actions">
+      <button type="button" class="btn brand" onclick="setupAppPin()">🔢 ${hasPin ? 'Modifier le Code PIN' : 'Activer le Code PIN'}</button>
+      <button type="button" class="btn ok" onclick="setupAppBiometric()">🧬 ${hasBio ? 'Biométrie activée ✓' : 'Activer Face ID / Empreinte'}</button>
+      ${(hasPin || hasBio) ? `<button type="button" class="btn ghost" onclick="showAppLock(true)">🔒 Verrouiller maintenant</button>` : ''}
+      ${(hasPin || hasBio) ? `<button type="button" class="btn bad" onclick="disableAppLock()">✕ Désactiver</button>` : ''}
     </div>
   </div>`;
 };
@@ -5549,52 +5572,113 @@ window.openSecurityLockModal = function openSecurityLockModal() {
   openFloatWindow('Sécurité PIN & Face ID', renderSecurityLockCard(), 'sm');
 };
 
-window.setupAppPin = async function setupAppPin() {
+const _PIN_SUBS = { 1: '', 2: 'ABC', 3: 'DEF', 4: 'GHI', 5: 'JKL', 6: 'MNO', 7: 'PQRS', 8: 'TUV', 9: 'WXYZ', 0: '' };
+function _pinPadHtml(tapFn, backFn, leftBtnHtml = '') {
+  return `<div class="pin-pad">
+    ${[1,2,3,4,5,6,7,8,9].map(n => `<button type="button" class="pin-key" onclick="${tapFn}('${n}')"><b>${n}</b><span>${_PIN_SUBS[n]}</span></button>`).join('')}
+    ${leftBtnHtml || '<span class="pin-spacer"></span>'}
+    <button type="button" class="pin-key" onclick="${tapFn}('0')"><b>0</b><span></span></button>
+    <button type="button" class="pin-key pin-alt" onclick="${backFn}()">⌫</button>
+  </div>`;
+}
+
+function renderPinSetupModal() {
+  const stepTitle = _pinSetupMode === 'step1' ? 'Choisissez votre Code PIN (4 chiffres)' : 'Confirmez votre Code PIN';
+  const stepSub = _pinSetupMode === 'step1' ? 'Ce code sera demandé à chaque reprise ou après 60s d\'inactivité.' : 'Saisissez le même code à 4 chiffres une deuxième fois.';
+  openFloatWindow('Configuration du Code PIN', `
+    <div class="pin-setup-wrap">
+      <div class="pin-setup-title">${stepTitle}</div>
+      <div class="pin-setup-sub">${stepSub}</div>
+      <div class="pin-dots setup" id="ce-setup-dots">${Array.from({ length: 4 }, (_, i) => `<span class="${i < _pinSetupBuf.length ? 'filled' : ''}"></span>`).join('')}</div>
+      ${_pinPadHtml('pinSetupTap', 'pinSetupBack')}
+    </div>`, 'sm');
+}
+
+window.setupAppPin = function setupAppPin() {
   if (!U) return;
-  const p1 = prompt('Choisissez votre Code PIN secret (4 à 6 chiffres) :');
-  if (!p1) return;
-  if (!/^\d{4,6}$/.test(p1.trim())) { toast('Le PIN doit contenir 4 à 6 chiffres uniquement.', 'err'); return; }
-  const p2 = prompt('Confirmez votre Code PIN :');
-  if (p1.trim() !== (p2 || '').trim()) { toast('Les deux codes PIN ne correspondent pas.', 'err'); return; }
-  const cfg = getLockCfg();
-  cfg.pinHash = await hashPin(p1.trim(), U.id);
-  cfg.pinLen = p1.trim().length;
-  cfg.enabled = true;
-  saveLockCfg(cfg);
-  toast('🔒 Code PIN activé avec succès !');
-  if (location.hash.startsWith('#/admin')) renderAdmin();
-  else if ($('#float-win-ov')?.classList.contains('open')) openSecurityLockModal();
+  _pinSetupMode = 'step1';
+  _pinSetupFirst = '';
+  _pinSetupBuf = '';
+  renderPinSetupModal();
+};
+
+window.pinSetupTap = async function pinSetupTap(d) {
+  if (_pinSetupBuf.length >= 4) return;
+  _pinSetupBuf += d;
+  document.querySelectorAll('#ce-setup-dots span').forEach((s, i) => s.classList.toggle('filled', i < _pinSetupBuf.length));
+  if (_pinSetupBuf.length < 4) return;
+  if (_pinSetupMode === 'step1') {
+    _pinSetupFirst = _pinSetupBuf;
+    _pinSetupBuf = '';
+    _pinSetupMode = 'step2';
+    setTimeout(renderPinSetupModal, 140);
+  } else {
+    if (_pinSetupBuf !== _pinSetupFirst) {
+      const dots = document.getElementById('ce-setup-dots');
+      if (dots) { dots.classList.add('shake'); setTimeout(() => dots.classList.remove('shake'), 400); }
+      _pinSetupBuf = '';
+      setTimeout(() => document.querySelectorAll('#ce-setup-dots span').forEach(s => s.classList.remove('filled')), 220);
+      toast('Les deux codes PIN ne correspondent pas', 'err');
+      return;
+    }
+    const cfg = getLockCfg();
+    cfg.pinHash = await hashPin(_pinSetupBuf, U.id);
+    cfg.pinLen = 4;
+    cfg.enabled = true;
+    saveLockCfg(cfg);
+    _pinSetupMode = null; _pinSetupFirst = ''; _pinSetupBuf = '';
+    closeFloatWindow();
+    toast('🔒 Code PIN activé avec succès !');
+    if (location.hash.startsWith('#/admin')) renderAdmin();
+  }
+};
+window.pinSetupBack = function pinSetupBack() {
+  _pinSetupBuf = _pinSetupBuf.slice(0, -1);
+  document.querySelectorAll('#ce-setup-dots span').forEach((s, i) => s.classList.toggle('filled', i < _pinSetupBuf.length));
 };
 
 window.setupAppBiometric = async function setupAppBiometric() {
-  if (!U || !window.PublicKeyCredential || !navigator.credentials) {
-    toast('Face ID / Empreinte non supporté sur ce navigateur.', 'err');
-    return;
-  }
-  try {
-    const challenge = crypto.getRandomValues(new Uint8Array(32));
-    const userId = new TextEncoder().encode(U.id);
-    const cred = await navigator.credentials.create({
-      publicKey: {
-        challenge,
-        rp: { name: "Centre l'Excellence", id: location.hostname },
-        user: { id: userId, name: U.email, displayName: U.name },
-        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' },
-        timeout: 60000,
-      }
-    });
-    if (!cred) return;
+  if (!U) return;
+  if (hasNativeBiometric()) {
+    const ok = await requestNativeBiometric("Activer Face ID / Empreinte", "Confirmez votre identité pour activer le déverrouillage biométrique");
+    if (!ok) { toast('Vérification biométrique annulée', 'err'); return; }
     const cfg = getLockCfg();
-    cfg.bioCredId = bytesToB64u(cred.rawId);
+    cfg.nativeBio = true;
     cfg.enabled = true;
     saveLockCfg(cfg);
-    toast('🧬 Face ID / Empreinte activé !');
+    toast('🧬 Empreinte / Face ID activé avec succès !');
     if (location.hash.startsWith('#/admin')) renderAdmin();
     else if ($('#float-win-ov')?.classList.contains('open')) openSecurityLockModal();
-  } catch (e) {
-    toast('Impossible d\'activer Face ID / Empreinte : ' + (e.message || 'annulé'), 'err');
+    return;
   }
+  if (hasWebAuthnBiometric()) {
+    try {
+      const challenge = crypto.getRandomValues(new Uint8Array(32));
+      const userId = new TextEncoder().encode(U.id);
+      const cred = await navigator.credentials.create({
+        publicKey: {
+          challenge,
+          rp: { name: "Centre l'Excellence", id: location.hostname },
+          user: { id: userId, name: U.email, displayName: U.name },
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+          authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' },
+          timeout: 60000,
+        }
+      });
+      if (!cred) return;
+      const cfg = getLockCfg();
+      cfg.bioCredId = bytesToB64u(cred.rawId);
+      cfg.enabled = true;
+      saveLockCfg(cfg);
+      toast('🧬 Face ID / Empreinte activé !');
+      if (location.hash.startsWith('#/admin')) renderAdmin();
+      else if ($('#float-win-ov')?.classList.contains('open')) openSecurityLockModal();
+    } catch (e) {
+      toast('Face ID / Empreinte annulé ou non configuré sur cet appareil', 'err');
+    }
+    return;
+  }
+  toast("Mettez à jour l'APK Android (ou ouvrez dans Chrome/Safari) pour activer l'Empreinte / Face ID.", 'err');
 };
 
 window.disableAppLock = function disableAppLock() {
@@ -5607,8 +5691,10 @@ window.disableAppLock = function disableAppLock() {
 
 window.showAppLock = function showAppLock(manual = false) {
   if (!U || _lockShown) return;
+  if (CALL && !manual) return; // Never block an active voice call!
   const cfg = getLockCfg();
-  if (!cfg.enabled || (!cfg.pinHash && !cfg.bioCredId)) return;
+  const hasBio = !!(cfg.nativeBio || cfg.bioCredId);
+  if (!cfg.enabled || (!cfg.pinHash && !hasBio)) return;
   _lockShown = true;
   _lockBuf = '';
   let ov = document.getElementById('ce-lock-screen');
@@ -5618,24 +5704,21 @@ window.showAppLock = function showAppLock(manual = false) {
     document.body.appendChild(ov);
   }
   const len = cfg.pinLen || 4;
+  const bioKeyBtn = hasBio ? `<button type="button" class="pin-key pin-alt pin-bio-ic" onclick="unlockWithBiometric()" title="Face ID / Empreinte">🧬</button>` : '';
   ov.innerHTML = `
     <div class="lock-box">
+      <div class="lock-badge">🔒 SÉCURITÉ ACTIVE</div>
       <img src="/img/logo.jpg" class="lock-logo" alt="Logo">
       <h3>Application verrouillée</h3>
-      <p style="color:#94a3b8;font-size:13px;margin:4px 0 18px">${esc(U.name)} · ${esc(U.email)}</p>
+      <p class="lock-user">${esc(U.name)}<br><small>${esc(U.email)}</small></p>
       ${cfg.pinHash ? `
         <div class="pin-dots" id="ce-pin-dots">${Array.from({ length: len }, () => '<span></span>').join('')}</div>
-        <div class="pin-pad">
-          ${[1,2,3,4,5,6,7,8,9].map(n => `<button type="button" onclick="pinTap('${n}')">${n}</button>`).join('')}
-          <button type="button" class="pin-alt" onclick="${cfg.bioCredId ? 'unlockWithBiometric()' : ''}">${cfg.bioCredId ? '🧬' : ''}</button>
-          <button type="button" onclick="pinTap('0')">0</button>
-          <button type="button" class="pin-alt" onclick="pinBack()">⌫</button>
-        </div>` : ''}
-      ${cfg.bioCredId ? `<button type="button" class="btn brand lg" style="width:100%;margin-top:14px" onclick="unlockWithBiometric()">🧬 Déverrouiller avec Face ID / Empreinte</button>` : ''}
-      <button type="button" class="btn ghost sm" style="margin-top:14px;color:#cbd5e1;border-color:#334155" onclick="unlockByLogout()">Se déconnecter</button>
+        ${_pinPadHtml('pinTap', 'pinBack', bioKeyBtn)}` : ''}
+      ${hasBio ? `<button type="button" class="lock-bio-btn" onclick="unlockWithBiometric()">🧬 Déverrouiller avec Face ID / Empreinte</button>` : ''}
+      <button type="button" class="lock-logout-btn" onclick="unlockByLogout()">Se déconnecter</button>
     </div>`;
   ov.classList.add('open');
-  if (cfg.bioCredId && !manual) setTimeout(() => unlockWithBiometric(), 350);
+  if (hasBio && !manual) setTimeout(() => unlockWithBiometric(), 350);
 };
 
 window.pinTap = async function pinTap(d) {
@@ -5664,23 +5747,30 @@ function updatePinDots() {
 }
 window.unlockWithBiometric = async function unlockWithBiometric() {
   const cfg = getLockCfg();
-  if (!cfg.bioCredId || !navigator.credentials) return;
-  try {
-    const assertion = await navigator.credentials.get({
-      publicKey: {
-        challenge: crypto.getRandomValues(new Uint8Array(32)),
-        rpId: location.hostname,
-        allowCredentials: [{ type: 'public-key', id: b64uToBytes(cfg.bioCredId) }],
-        userVerification: 'required',
-        timeout: 60000,
-      }
-    });
-    if (assertion) hideAppLock();
-  } catch {}
+  if (cfg.nativeBio && hasNativeBiometric()) {
+    const ok = await requestNativeBiometric("Centre l'Excellence", "Déverrouillez avec votre empreinte ou Face ID");
+    if (ok) hideAppLock();
+    return;
+  }
+  if (cfg.bioCredId && hasWebAuthnBiometric()) {
+    try {
+      const assertion = await navigator.credentials.get({
+        publicKey: {
+          challenge: crypto.getRandomValues(new Uint8Array(32)),
+          rpId: location.hostname,
+          allowCredentials: [{ type: 'public-key', id: b64uToBytes(cfg.bioCredId) }],
+          userVerification: 'required',
+          timeout: 60000,
+        }
+      });
+      if (assertion) hideAppLock();
+    } catch {}
+  }
 };
 function hideAppLock() {
   _lockShown = false;
   _lockBuf = '';
+  _lastActivityAt = Date.now();
   const ov = document.getElementById('ce-lock-screen');
   if (ov) ov.classList.remove('open');
 }
@@ -5689,12 +5779,17 @@ window.unlockByLogout = async function unlockByLogout() {
   try { await doLogout(); } catch { location.reload(); }
 };
 
+// Track user activity for 60-second auto-lock
+function _touchActivity() { _lastActivityAt = Date.now(); }
+['pointerdown', 'keydown', 'touchstart', 'scroll'].forEach(ev => window.addEventListener(ev, _touchActivity, { passive: true }));
+setInterval(() => {
+  if (!U || _lockShown || CALL || document.hidden) return;
+  if (Date.now() - _lastActivityAt >= 60000) showAppLock(false);
+}, 5000);
+
+// Lock immediately whenever screen turns off or user leaves & returns to app
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    _lockHiddenAt = Date.now();
-  } else if (U && _lockHiddenAt && (Date.now() - _lockHiddenAt) >= 3000) {
-    showAppLock(false);
-  }
+  if (!document.hidden && U && !CALL) showAppLock(false);
 });
-// Lock on fresh page open if already logged in and lock is configured
-setTimeout(() => { if (U) showAppLock(false); }, 900);
+window.__onNativeScreenResume = () => { if (U && !CALL) showAppLock(false); };
+setTimeout(() => { if (U && !CALL) showAppLock(false); }, 900);
