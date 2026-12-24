@@ -2,6 +2,7 @@ package tn.excellence.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Context
@@ -216,8 +217,15 @@ class MainActivity : AppCompatActivity() {
         fun isBiometricAvailable(): Boolean {
             return try {
                 val bm = BiometricManager.from(this@MainActivity)
-                val res = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-                res == BiometricManager.BIOMETRIC_SUCCESS
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS ||
+                        bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS ||
+                        km.isDeviceSecure
+                } else {
+                    bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS ||
+                        km.isDeviceSecure
+                }
             } catch (_: Throwable) {
                 false
             }
@@ -227,24 +235,35 @@ class MainActivity : AppCompatActivity() {
         fun authenticateBiometric(title: String, subtitle: String) {
             runOnUiThread {
                 try {
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                    if (!km.isDeviceSecure && BiometricManager.from(this@MainActivity).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) != BiometricManager.BIOMETRIC_SUCCESS) {
+                        webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(false, 'Activez une empreinte ou un code dans les Paramètres Android');", null)
+                        return@runOnUiThread
+                    }
                     val executor = ContextCompat.getMainExecutor(this@MainActivity)
                     val prompt = BiometricPrompt(this@MainActivity, executor, object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                            webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(true);", null)
+                            webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(true, '');", null)
                         }
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                            webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(false);", null)
+                            val safe = errString.toString().replace("'", "").replace("\n", " ")
+                            webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(false, '$safe');", null)
                         }
                         override fun onAuthenticationFailed() {}
                     })
-                    val info = BiometricPrompt.PromptInfo.Builder()
+                    val builder = BiometricPrompt.PromptInfo.Builder()
                         .setTitle(title.ifBlank { "Centre l'Excellence" })
                         .setSubtitle(subtitle.ifBlank { "Déverrouillez avec votre empreinte ou Face ID" })
-                        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-                        .build()
-                    prompt.authenticate(info)
-                } catch (_: Throwable) {
-                    webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(false);", null)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        builder.setDeviceCredentialAllowed(true)
+                    }
+                    prompt.authenticate(builder.build())
+                } catch (e: Throwable) {
+                    val safe = (e.message ?: "Erreur biométrie").replace("'", "").replace("\n", " ")
+                    webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(false, '$safe');", null)
                 }
             }
         }

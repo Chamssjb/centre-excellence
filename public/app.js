@@ -5503,15 +5503,15 @@ function saveLockCfg(cfg, uid) {
   try { localStorage.setItem(_lockKey(uid), JSON.stringify(cfg)); } catch {}
 }
 function hasNativeBiometric() {
-  try { return !!(window.ExcellenceNative && typeof window.ExcellenceNative.authenticateBiometric === 'function' && (!window.ExcellenceNative.isBiometricAvailable || window.ExcellenceNative.isBiometricAvailable())); } catch { return false; }
+  try { return !!(window.ExcellenceNative && typeof window.ExcellenceNative.authenticateBiometric === 'function'); } catch { return false; }
 }
 function hasWebAuthnBiometric() {
   return !!(window.PublicKeyCredential && navigator.credentials);
 }
-window.__onNativeBiometricResult = function(ok) {
+window.__onNativeBiometricResult = function(ok, err) {
   const fn = _nativeBioResolve;
   _nativeBioResolve = null;
-  if (fn) fn(!!ok);
+  if (fn) fn({ ok: !!ok, err: err || '' });
 };
 function requestNativeBiometric(title, subtitle) {
   return new Promise(res => {
@@ -5520,7 +5520,7 @@ function requestNativeBiometric(title, subtitle) {
       window.ExcellenceNative.authenticateBiometric(title || "Centre l'Excellence", subtitle || 'Confirmez avec votre empreinte ou Face ID');
     } catch {
       _nativeBioResolve = null;
-      res(false);
+      res({ ok: false, err: '' });
     }
   });
 }
@@ -5640,8 +5640,8 @@ window.pinSetupBack = function pinSetupBack() {
 window.setupAppBiometric = async function setupAppBiometric() {
   if (!U) return;
   if (hasNativeBiometric()) {
-    const ok = await requestNativeBiometric("Activer Face ID / Empreinte", "Confirmez votre identité pour activer le déverrouillage biométrique");
-    if (!ok) { toast('Vérification biométrique annulée', 'err'); return; }
+    const res = await requestNativeBiometric("Activer Face ID / Empreinte", "Confirmez votre identité pour activer le déverrouillage biométrique");
+    if (!res.ok) { toast(res.err || 'Vérification biométrique annulée', 'err'); return; }
     const cfg = getLockCfg();
     cfg.nativeBio = true;
     cfg.enabled = true;
@@ -5748,8 +5748,8 @@ function updatePinDots() {
 window.unlockWithBiometric = async function unlockWithBiometric() {
   const cfg = getLockCfg();
   if (cfg.nativeBio && hasNativeBiometric()) {
-    const ok = await requestNativeBiometric("Centre l'Excellence", "Déverrouillez avec votre empreinte ou Face ID");
-    if (ok) hideAppLock();
+    const res = await requestNativeBiometric("Centre l'Excellence", "Déverrouillez avec votre empreinte ou Face ID");
+    if (res.ok) hideAppLock();
     return;
   }
   if (cfg.bioCredId && hasWebAuthnBiometric()) {
