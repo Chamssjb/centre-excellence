@@ -12,6 +12,11 @@ try:
     HAS_WEBPUSH = True
 except Exception:
     HAS_WEBPUSH = False
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    HAS_CRYPTO = True
+except Exception:
+    HAS_CRYPTO = False
 
 VAPID_PUBLIC_KEY = os.environ.get('VAPID_PUBLIC_KEY', 'BGjZ_0rJZ78q7Doj82EoYlHFPLACe8F1Vugy7Oy70YW2HCRW2Np7wjxVoZo-MeIb8p2EmKS2drpQtqPiM0GYK6w')
 VAPID_PRIVATE_KEY = os.environ.get('VAPID_PRIVATE_KEY', 'U9yUE5PoZOILh0H603btLN3ogfcrDoO8f27YxC2Ew_M')
@@ -38,6 +43,49 @@ SUPABASE_URL = os.environ.get('SUPABASE_URL', 'https://abrwmnapsrqrncojhwmt.supa
 SUPABASE_KEY = os.environ.get('SUPABASE_KEY', 'sb_publishable_DgrwhhhERAYeSfOxCjqDxA_R7kXQSam')
 SUPABASE_RPC_SECRET = os.environ.get('SUPABASE_RPC_SECRET', 'ce_sb_9f4a8e2c7d1b6035a9e4c8f2b1d7e6034a5c9b2e8f1d4a7c')
 USE_SUPABASE = bool(SUPABASE_URL and SUPABASE_KEY and SUPABASE_RPC_SECRET and (IS_VERCEL or os.environ.get('USE_SUPABASE') == '1'))
+DATA_ENC_KEY = hashlib.sha256((os.environ.get('DATA_ENCRYPTION_KEY') or (SUPABASE_RPC_SECRET + '::ce-aes256-v1')).encode()).digest()
+_AESGCM = AESGCM(DATA_ENC_KEY) if HAS_CRYPTO else None
+
+
+def enc_text(plain):
+    s = '' if plain is None else str(plain)
+    if not s or not _AESGCM:
+        return s
+    if s.startswith('enc:v1:'):
+        return s
+    nonce = os.urandom(12)
+    ct = _AESGCM.encrypt(nonce, s.encode('utf-8'), None)
+    return 'enc:v1:' + base64.urlsafe_b64encode(nonce + ct).decode('ascii')
+
+
+def dec_text(val):
+    if val is None:
+        return ''
+    s = str(val)
+    if not s.startswith('enc:v1:') or not _AESGCM:
+        return s
+    try:
+        raw = base64.urlsafe_b64decode(s[7:].encode('ascii'))
+        return _AESGCM.decrypt(raw[:12], raw[12:], None).decode('utf-8')
+    except Exception:
+        return ''
+
+
+def enc_doc(doc):
+    raw_json = json.dumps(doc, separators=(',', ':'), ensure_ascii=False)
+    if not _AESGCM:
+        return raw_json
+    return json.dumps({'_enc': enc_text(raw_json)}, separators=(',', ':'))
+
+
+def dec_doc(raw):
+    if raw is None:
+        return {}
+    obj = json.loads(raw) if isinstance(raw, str) else raw
+    if isinstance(obj, dict) and '_enc' in obj and len(obj) == 1:
+        pt = dec_text(obj['_enc'])
+        return json.loads(pt) if pt else {}
+    return obj if isinstance(obj, dict) else {}
 
 
 class _PgCursor:
@@ -60,7 +108,7 @@ class SupabaseDB:
     _UPSERT_META = {
         'docs': ('kind,id', ['kind', 'id', 'json']),
         'settings': ('k', ['k', 'v']),
-        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked']),
+        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked', 'phone', 'is_owner']),
         'notifications': ('id', ['id', 'user_id', 'role', 'title', 'body', 'link', 'read', 'created_at']),
         'presence': ('sid', ['sid', 'user_id', 'name', 'email', 'role', 'page', 'device', 'last_seen']),
         'reset_codes': ('email', ['email', 'code', 'exp']),
@@ -438,18 +486,19 @@ def verify_token(tok):
         return None
 
 
-def add_user(email, name, role, teacher_id, pw, blocked=0):
+def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0):
     salt = secrets.token_hex(16)
     uid = uuid.uuid4().hex[:10]
-    db.execute('INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked) VALUES(?,?,?,?,?,?,?,?)',
-               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), int(blocked)))
+    enc_p = enc_text(_norm_tn_phone(phone)) if phone else ''
+    db.execute('INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner) VALUES(?,?,?,?,?,?,?,?,?,?)',
+               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), int(blocked), enc_p, int(is_owner)))
     db.commit()
     return uid
 
 
 def put(kind, doc):
     doc.setdefault('id', uuid.uuid4().hex[:10])
-    db.execute('INSERT OR REPLACE INTO docs VALUES(?,?,?)', (kind, doc['id'], json.dumps(doc)))
+    db.execute('INSERT OR REPLACE INTO docs VALUES(?,?,?)', (kind, doc['id'], enc_doc(doc)))
     db.commit()
     _cache_clear('docs')
     return doc
@@ -458,7 +507,7 @@ def put(kind, doc):
 def lst(kind):
     if USE_SUPABASE:
         return lst_all().get(kind, [])
-    return [json.loads(r['json']) for r in db.execute('SELECT json FROM docs WHERE kind=? ORDER BY rowid', (kind,))]
+    return [dec_doc(r['json']) for r in db.execute('SELECT json FROM docs WHERE kind=? ORDER BY rowid', (kind,))]
 
 
 def lst_all():
@@ -469,7 +518,7 @@ def lst_all():
     for r in db.execute('SELECT kind, json FROM docs ORDER BY rowid').fetchall():
         k = r['kind']
         if k in out:
-            out[k].append(json.loads(r['json']))
+            out[k].append(dec_doc(r['json']))
     _cache_set('docs_all', out)
     return {k: list(v) for k, v in out.items()}
 
@@ -483,7 +532,7 @@ def get(kind, id):
                     return dict(item)
             return None
     r = db.execute('SELECT json FROM docs WHERE kind=? AND id=?', (kind, id)).fetchone()
-    return json.loads(r['json']) if r else None
+    return dec_doc(r['json']) if r else None
 
 
 def rm(kind, id):
@@ -617,16 +666,24 @@ def norm_phone(s):
         digits = '+216' + digits[5:]
     elif digits.startswith('216') and len(digits) == 11:
         digits = '+' + digits
-    elif len(digits) == 8 and digits[0] in '24579':
+    elif len(digits) == 8 and digits[0] in '234579':
         digits = '+216' + digits
     return digits
 
 
 def valid_phone(s):
     p = norm_phone(s)
-    if re.fullmatch(r'\+216[24579]\d{7}', p):
+    if not p:
+        return False
+    # Reject fake repeated or sequential numbers (e.g. 22222222, 12345678, 00000000)
+    core = p[4:] if p.startswith('+216') else p.lstrip('+')
+    if len(set(core)) <= 2:
+        return False
+    if core in ('12345678', '87654321', '23456789', '98765432', '20000000', '50000000', '90000000'):
+        return False
+    if re.fullmatch(r'\+216[234579]\d{7}', p):
         return True
-    return bool(re.fullmatch(r'\+?\d{8,15}', p))
+    return bool(re.fullmatch(r'\+[1-9]\d{8,14}', p))
 
 
 def valid_email(s):
@@ -653,7 +710,7 @@ def get_messaging_cfg():
     try:
         r = db.execute("SELECT v FROM settings WHERE k='messaging'").fetchone()
         if r:
-            saved = json.loads(r['v'])
+            saved = dec_doc(r['v'])
     except Exception:
         saved = {}
     def _v(env_k, key, default=''):
@@ -1189,7 +1246,7 @@ def init():
     if not USE_SUPABASE:
         db.executescript('''
     CREATE TABLE IF NOT EXISTS docs(kind TEXT, id TEXT, json TEXT, PRIMARY KEY(kind,id));
-    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0, phone TEXT DEFAULT '', is_owner INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
@@ -1211,39 +1268,18 @@ def init():
             cols = [r['name'] for r in db.execute('PRAGMA table_info(users)').fetchall()]
             if 'blocked' not in cols:
                 db.execute('ALTER TABLE users ADD COLUMN blocked INTEGER DEFAULT 0')
+            if 'phone' not in cols:
+                db.execute("ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ''")
+            if 'is_owner' not in cols:
+                db.execute('ALTER TABLE users ADD COLUMN is_owner INTEGER DEFAULT 0')
         except Exception:
             pass
     if USE_SUPABASE and db.execute("SELECT 1 FROM settings WHERE k='site'").fetchone():
         return
     if not db.execute("SELECT 1 FROM users WHERE role='admin'").fetchone():
-        add_user('admin@excellence.tn', 'Administrateur', 'admin', None, 'admin123')
+        add_user('chamssjb@gmail.com', 'Chamss Eddine Jbeniany', 'admin', None, 'azel125', phone='+21621312947', is_owner=1)
     if not db.execute("SELECT 1 FROM settings WHERE k='site'").fetchone():
         db.execute("INSERT INTO settings VALUES('site',?)", (json.dumps(DEFAULT_SITE),))
-    existing_prods = lst('products')
-    if not existing_prods:
-        for p in DEFAULT_PRODUCTS:
-            put('products', dict(p))
-    else:
-        img_map = [('/img/book-maths.jpg', 'Mathématiques', '3ème Secondaire', DEFAULT_PRODUCTS[0]['description']),
-                   ('/img/book-physique.jpg', 'Physique-Chimie', '2ème & 3ème', DEFAULT_PRODUCTS[1]['description']),
-                   ('/img/book-bac.jpg', 'Packs Examen', 'Baccalauréat', DEFAULT_PRODUCTS[2]['description'])]
-        for idx, p in enumerate(existing_prods):
-            changed = False
-            if not p.get('image'):
-                p['image'] = img_map[idx % len(img_map)][0]; changed = True
-            if not p.get('category'):
-                p['category'] = img_map[idx % len(img_map)][1]; changed = True
-            if not p.get('level'):
-                p['level'] = img_map[idx % len(img_map)][2]; changed = True
-            if not p.get('description'):
-                p['description'] = img_map[idx % len(img_map)][3]; changed = True
-            if changed:
-                put('products', p)
-    if not lst('timetable'):
-        for idx, item in enumerate(DEFAULT_TIMETABLE, 1):
-            put('timetable', {'id': f'tt-{idx}', **item})
-    if not lst('students') and not lst('teachers'):
-        seed_demo_data()
     db.commit()
 
 
@@ -1456,6 +1492,11 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(b)))
         self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'strict-origin-when-cross-origin')
+        self.send_header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+        self.send_header('Permissions-Policy', 'camera=(), geolocation=(self), microphone=(self)')
+        self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -1483,8 +1524,13 @@ class H(BaseHTTPRequestHandler):
             d = _cache_get(ukey, 15)
             if d is None:
                 r = db.execute('SELECT * FROM users WHERE email=?', (em,)).fetchone()
-                d = dict(r) if r else data
-                _cache_set(ukey, d)
+                d = dict(r) if r else None
+                if d:
+                    _cache_set(ukey, d)
+            if not d:
+                return None
+            if data.get('pv') and d.get('salt') and not secrets.compare_digest(str(data.get('pv')), str(d.get('salt'))[:8]):
+                return None
             if d.get('blocked'):
                 self._blocked_user = True
                 return None
@@ -1501,7 +1547,16 @@ class H(BaseHTTPRequestHandler):
         return None
 
     def pub(self, u):
-        return {'id': u['id'], 'email': u['email'], 'name': u['name'], 'role': u['role'], 'teacher_id': u['teacher_id'], 'blocked': bool(u.get('blocked'))}
+        return {
+            'id': u['id'],
+            'email': u['email'],
+            'name': u['name'],
+            'role': u['role'],
+            'teacher_id': u.get('teacher_id'),
+            'blocked': bool(u.get('blocked')),
+            'phone': dec_text(u.get('phone', '')),
+            'is_owner': bool(u.get('is_owner')),
+        }
 
     def do_GET(self):
         p = urlparse(self.path)
@@ -1542,6 +1597,10 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(data)))
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'strict-origin-when-cross-origin')
+        self.send_header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
         self.end_headers()
         self.wfile.write(data)
 
@@ -1571,7 +1630,7 @@ class H(BaseHTTPRequestHandler):
                 _cache_set('site', s_norm)
                 return self.send(200, {
                     'site': s_norm,
-                    'products': b.get('products') or [],
+                    'products': [dec_doc(p) for p in (b.get('products') or [])],
                     'programs': DEFAULT_PROGRAMS,
                     'tips': DEFAULT_TIPS,
                     'testimonials': DEFAULT_TESTIMONIALS,
@@ -1631,18 +1690,20 @@ class H(BaseHTTPRequestHandler):
         if m == 'POST' and path == 'login':
             b = self.body()
             ip = self.client_address[0] if self.client_address else '0.0.0.0'
-            n, t0 = self.fails.get(ip, (0, 0))
-            if n >= 8 and time.time() - t0 < 300:
-                return self.send(429, {'error': 'Trop de tentatives, réessayez dans 5 minutes'})
-            r = db.execute('SELECT * FROM users WHERE email=?', (clean(b.get('email')).lower(),)).fetchone()
+            em_try = clean(b.get('email')).lower()
+            rl_key = f'login:{ip}:{em_try}'
+            n, t0 = self.fails.get(rl_key, (0, 0))
+            if n >= 5 and time.time() - t0 < 600:
+                return self.send(429, {'error': 'Trop de tentatives échouées. Compte protégé, réessayez dans 10 minutes.'})
+            r = db.execute('SELECT * FROM users WHERE email=?', (em_try,)).fetchone()
             if not r or not secrets.compare_digest(hash_pw(str(b.get('password', '')), r['salt']), r['hash']):
-                self.fails[ip] = (n + 1, time.time())
+                self.fails[rl_key] = (n + 1, time.time())
                 return self.send(401, {'error': 'Email ou mot de passe incorrect'})
             if dict(r).get('blocked'):
                 return self.send(403, {'error': "Votre compte a été bloqué par l'administration."})
-            self.fails.pop(ip, None)
+            self.fails.pop(rl_key, None)
             u_pub = self.pub(dict(r))
-            tok = sign_token({**u_pub, 'exp': time.time() + 7 * 86400})
+            tok = sign_token({**u_pub, 'pv': str(r['salt'])[:8], 'exp': time.time() + 7 * 86400})
             sec = '; Secure' if IS_VERCEL else ''
             return self.send(200, {'user': u_pub},
                              {'Set-Cookie': f'sid={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{sec}'})
@@ -1664,29 +1725,43 @@ class H(BaseHTTPRequestHandler):
             email = clean(b.get('email')).lower()
             pw = str(b.get('password', ''))
             name = clean(b.get('name'), 80)
-            if '@' not in email or len(pw) < 6 or not name:
-                return self.send(400, {'error': 'Nom, email valide et mot de passe (6+ caractères) requis'})
+            phone = clean(b.get('phone'), 40)
+            if not valid_name(name):
+                return self.send(400, {'error': 'Nom complet invalide (2 caractères minimum)'})
+            if not valid_email(email):
+                return self.send(400, {'error': 'Adresse email invalide'})
+            if not valid_phone(phone):
+                return self.send(400, {'error': 'Numéro de téléphone réel obligatoire (ex: +216 21 312 947 ou 8 chiffres valides)'})
+            if len(pw) < 6:
+                return self.send(400, {'error': 'Le mot de passe doit contenir au moins 6 caractères'})
             if db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
                 return self.send(400, {'error': 'Cet email est déjà utilisé'})
-            uid = add_user(email, name, 'client', None, pw)
+            uid = add_user(email, name, 'client', None, pw, phone=norm_phone(phone))
             notify("Bienvenue sur Centre l'Excellence",
-                   'Votre compte est actif. Suivez ici vos inscriptions et vos commandes bibliothèque.',
+                   'Votre compte sécurisé est actif. Suivez ici vos inscriptions et vos commandes bibliothèque.',
                    '#/account', user_id=uid)
             return self.send(200, {'ok': 1})
 
         # ----- RESET PASSWORD -----
         if m == 'POST' and path == 'reset/request':
             b = self.body()
+            ip = self.client_address[0] if self.client_address else '0.0.0.0'
+            rn, rt = self.fails.get('rst:' + ip, (0, 0))
+            if rn >= 5 and time.time() - rt < 600:
+                return self.send(429, {'error': 'Trop de demandes de réinitialisation. Réessayez dans 10 minutes.'})
+            self.fails['rst:' + ip] = (rn + 1, time.time())
             email = clean(b.get('email')).lower()
             phone = clean(b.get('phone'), 40)
-            r = db.execute('SELECT id, name, role FROM users WHERE email=?', (email,)).fetchone()
+            r = db.execute('SELECT id, name, role, phone FROM users WHERE email=?', (email,)).fetchone()
             if not r:
                 return self.send(404, {'error': 'Aucun compte trouvé avec cet email'})
+            if not phone and dict(r).get('phone'):
+                phone = dec_text(dict(r).get('phone'))
             if not phone:
                 for col in ('students', 'teachers', 'registrations'):
                     for item in lst(col):
-                        if str(item.get('email') or '').strip().lower() == email and item.get('phone'):
-                            phone = clean(item.get('phone'), 40)
+                        if str(item.get('email') or '').strip().lower() == email and (item.get('phone') or item.get('tel')):
+                            phone = clean(item.get('phone') or item.get('tel'), 40)
                             break
                     if phone:
                         break
@@ -1736,7 +1811,11 @@ class H(BaseHTTPRequestHandler):
                 'sms_err': '' if sms_ok else sms_err,
             }
             if not email_ok and not sms_ok:
-                resp_out['demo_code'] = code
+                return self.send(400, {
+                    'error': "Envoi du code impossible (Gmail/SMS non configurés). Contactez l'administration pour réinitialiser votre mot de passe.",
+                    'email_err': email_err,
+                    'sms_err': sms_err,
+                })
             return self.send(200, resp_out)
 
         if m == 'POST' and path == 'reset/confirm':
@@ -1791,8 +1870,7 @@ class H(BaseHTTPRequestHandler):
                 sent, err = send_real_sms(norm_val, f"{cname} — Votre code de vérification : {code} (valable 15 min)")
             res = {'ok': 1, 'sent': sent, 'challenge': challenge, 'normalized': norm_val, 'expires_min': 15}
             if not sent:
-                res['demo_code'] = code
-                res['reason'] = err
+                return self.send(400, {'error': f"Impossible d'envoyer le code ({err}). Contactez l'administration."})
             return self.send(200, res)
 
         if m == 'POST' and path == 'verify/check':
@@ -2592,7 +2670,7 @@ class H(BaseHTTPRequestHandler):
                 for row in (b.get('docs') or []):
                     k = row.get('kind')
                     if k in out:
-                        out[k].append(row.get('doc'))
+                        out[k].append(dec_doc(row.get('doc')))
                 out['chats'].sort(key=lambda c: (c.get('at') or '', float(c.get('ts') or 0), c.get('id') or ''))
                 s_norm = normalize_site_dict(b.get('site'))
                 _cache_set('site', s_norm)
@@ -2601,7 +2679,7 @@ class H(BaseHTTPRequestHandler):
                 online_rows = b.get('online_rows') or []
                 online_uids = {r['user_id'] for r in online_rows if r.get('user_id')}
                 out['online_user_ids'] = list(online_uids)
-                all_users = [{**r, 'online': r['id'] in online_uids} for r in (b.get('users') or [])]
+                all_users = [{**r, 'phone': dec_text(r.get('phone', '')), 'is_owner': bool(r.get('is_owner')), 'online': r['id'] in online_uids} for r in (b.get('users') or [])]
                 out['users'] = all_users
                 out['chat_contacts'] = [r for r in all_users if r.get('role') != 'admin']
                 nitems = b.get('notifications') or []
@@ -2633,7 +2711,7 @@ class H(BaseHTTPRequestHandler):
                     'by_page': vw.get('by_page') or [],
                     'by_day': [{'day': day_offset(i), 'count': by_day_map.get(day_offset(i), (0, 0))[0], 'unique': by_day_map.get(day_offset(i), (0, 0))[1]} for i in range(6, -1, -1)],
                 }
-                saved_m = b.get('messaging') or {}
+                saved_m = dec_doc(b.get('messaging') or {})
                 def _mv(ek, mk, df=''):
                     return (os.environ.get(ek) or saved_m.get(mk) or df).strip()
                 out['messaging_status'] = {
@@ -2654,8 +2732,8 @@ class H(BaseHTTPRequestHandler):
             out['site'] = site()
             online_uids = {r['user_id'] for r in db.execute('SELECT DISTINCT user_id FROM presence WHERE user_id IS NOT NULL AND last_seen>?', (time.time() - 95,)).fetchall()}
             out['online_user_ids'] = list(online_uids)
-            out['chat_contacts'] = [{**dict(r), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
-            out['users'] = [{**dict(r), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked FROM users ORDER BY role, name").fetchall()]
+            out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
+            out['users'] = [{**dict(r), 'phone': dec_text(r['phone']), 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner FROM users ORDER BY is_owner DESC, role, name").fetchall()]
             rows = db.execute(
                 'SELECT * FROM notifications WHERE user_id=? OR role=? ORDER BY created_at DESC, rowid DESC LIMIT 40',
                 (u['id'], u['role'])
@@ -2684,7 +2762,7 @@ class H(BaseHTTPRequestHandler):
             try:
                 r = db.execute("SELECT v FROM settings WHERE k='messaging'").fetchone()
                 if r:
-                    cur = json.loads(r['v'])
+                    cur = dec_doc(r['v'])
             except Exception:
                 cur = {}
             for k in ('smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_from', 'resend_key', 'textbee_key', 'textbee_device', 'twilio_sid', 'twilio_token', 'twilio_from'):
@@ -2693,7 +2771,7 @@ class H(BaseHTTPRequestHandler):
                     if k == 'smtp_pass':
                         val = val.replace(' ', '')
                     cur[k] = val
-            db.execute("INSERT OR REPLACE INTO settings VALUES('messaging',?)", (json.dumps(cur),))
+            db.execute("INSERT OR REPLACE INTO settings VALUES('messaging',?)", (enc_doc(cur),))
             db.commit()
             mcfg = get_messaging_cfg()
             return self.send(200, {
@@ -2722,11 +2800,11 @@ class H(BaseHTTPRequestHandler):
 
         if m == 'POST' and path.startswith('admin/users/') and path.endswith('/block'):
             uid = path.split('/')[2]
-            target = db.execute('SELECT id, email, name, role, blocked FROM users WHERE id=?', (uid,)).fetchone()
+            target = db.execute('SELECT id, email, name, role, blocked, is_owner FROM users WHERE id=?', (uid,)).fetchone()
             if not target:
                 return self.send(404, {'error': 'Utilisateur introuvable'})
-            if target['role'] == 'admin' or target['id'] == u['id']:
-                return self.send(400, {'error': 'Impossible de bloquer un compte administrateur'})
+            if target['is_owner'] or target['id'] == u['id'] or (target['role'] == 'admin' and not u.get('is_owner')):
+                return self.send(403, {'error': 'Compte Propriétaire / Administrateur protégé'})
             b = self.body()
             new_val = (1 if b['blocked'] else 0) if 'blocked' in b else (0 if target['blocked'] else 1)
             db.execute('UPDATE users SET blocked=? WHERE id=?', (new_val, uid))
@@ -2735,6 +2813,25 @@ class H(BaseHTTPRequestHandler):
             db.commit()
             _cache_clear('u:')
             return self.send(200, {'ok': 1, 'id': uid, 'blocked': bool(new_val)})
+
+        if m == 'POST' and path.startswith('admin/users/') and path.endswith('/password'):
+            uid = path.split('/')[2]
+            target = db.execute('SELECT id, email, name, role, is_owner FROM users WHERE id=?', (uid,)).fetchone()
+            if not target:
+                return self.send(404, {'error': 'Utilisateur introuvable'})
+            if target['is_owner'] and not u.get('is_owner'):
+                return self.send(403, {'error': 'Seul le Propriétaire peut modifier son propre mot de passe'})
+            b = self.body()
+            new_pw = str(b.get('password') or '')
+            if len(new_pw) < 6:
+                return self.send(400, {'error': 'Le nouveau mot de passe doit contenir au moins 6 caractères'})
+            salt = secrets.token_hex(16)
+            db.execute('UPDATE users SET salt=?, hash=? WHERE id=?', (salt, hash_pw(new_pw, salt), uid))
+            db.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
+            db.commit()
+            _cache_clear('u:')
+            notify('Mot de passe modifié', "Votre mot de passe a été mis à jour par l'administration.", '#/account', user_id=uid)
+            return self.send(200, {'ok': 1, 'id': uid})
 
         # Bulk CSV/Sheet Import (Students & Finance/Invoices)
         if m == 'POST' and path == 'import/students':

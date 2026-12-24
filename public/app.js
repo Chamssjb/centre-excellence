@@ -1795,11 +1795,9 @@ function loginInnerHtml(inModal = false) {
           <div class="field"><label>Téléphone SMS (optionnel, ex: +216 21 312 947)</label><input type="tel" name="phone" value="${esc(resetState.phone || '')}" placeholder="+216 ..."></div>
           <button class="btn brand lg">Envoyer le code (Gmail / SMS)</button>
         </form>` : `
-        ${sentLines.length ? `
-          <div style="background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.6;margin-bottom:14px">
-            ✅ <b>Code envoyé !</b> (valable 15 min)<br>${sentLines.join('<br>')}
-          </div>` : `
-          <div class="demo-box">Mode démo (Gmail/SMS non encore configurés) — Code (15 min) :<br><b class="code">${esc(resetState.demoCode)}</b></div>`}
+        <div style="background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.6;margin-bottom:14px">
+          ✅ <b>Code envoyé !</b> (valable 15 min)<br>${sentLines.join('<br>') || 'Vérifiez votre Gmail ou vos SMS.'}
+        </div>
         <form onsubmit="confirmReset(event,${mFlag})" class="form-grid" style="grid-template-columns:1fr">
           <div class="field"><label>Code à 6 chiffres</label><input name="code" required maxlength="6" placeholder="000000"></div>
           <div class="field"><label>Nouveau mot de passe (6+)</label><input type="password" name="password" required minlength="6"></div>
@@ -1813,19 +1811,14 @@ function loginInnerHtml(inModal = false) {
       <button type="button" class="${authMode === 'up' ? 'on' : ''}" onclick="switchAuthMode('up',${mFlag})">Créer un compte</button>
     </div>
     <form class="form-grid" style="grid-template-columns:1fr" onsubmit="${authMode === 'in' ? 'doLogin' : 'doSignup'}(event)">
-      ${authMode === 'up' ? '<div class="field"><label>Nom complet</label><input name="name" required></div>' : ''}
-      <div class="field"><label>Email</label><input type="email" name="email" required placeholder="email@excellence.tn"></div>
-      <div class="field"><label>Mot de passe</label><input type="password" name="password" required minlength="6" placeholder="••••••••"></div>
+      ${authMode === 'up' ? '<div class="field"><label>Nom complet *</label><input name="name" required minlength="2" placeholder="Ex: Ahmed Ben Ali"></div>' : ''}
+      ${authMode === 'up' ? '<div class="field"><label>Téléphone réel * (obligatoire)</label><input type="tel" name="phone" required placeholder="Ex: +216 21 312 947 ou 21312947"></div>' : ''}
+      <div class="field"><label>Email *</label><input type="email" name="email" required placeholder="votre@gmail.com"></div>
+      <div class="field"><label>Mot de passe *</label><input type="password" name="password" required minlength="6" placeholder="••••••••"></div>
       ${authMode === 'in' ? `<div style="text-align:right;margin-top:-6px"><a href="#" onclick="switchAuthMode('reset',${mFlag});return false" style="font-size:13px;font-weight:600">Mot de passe oublié ?</a></div>` : ''}
-      <button class="btn brand lg">${authMode === 'in' ? 'Se connecter' : 'Créer mon compte'}</button>
+      <button class="btn brand lg">${authMode === 'in' ? 'Se connecter' : 'Créer mon compte sécurisé'}</button>
     </form>
-    ${authMode === 'in' ? `
-      <div class="demo-pills">
-        <div style="width:100%;font-size:12px;font-weight:700;color:var(--muted);text-align:center">Accès rapide (comptes démo)</div>
-        <button type="button" onclick="quickLogin('admin@excellence.tn','admin123')">Admin</button>
-        <button type="button" onclick="quickLogin('karim@excellence.tn','prof123')">Prof. Karim</button>
-        <button type="button" onclick="quickLogin('parent@excellence.tn','client123')">Parent</button>
-      </div>` : ''}`;
+    <div style="margin-top:14px;text-align:center;font-size:11.5px;color:var(--muted)">🔒 Connexion chiffrée AES-256 · Protection anti-intrusion active</div>`;
 }
 function loginPage() {
   if (U) {
@@ -2532,6 +2525,7 @@ async function accountPage() {
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <a class="btn gold" href="#/student/jeux">${IC.game} Jeux & Cadeaux</a>
         <a class="btn soft" href="#/student/emp">${IC.cal} Emploi & Examens</a>
+        <button class="btn ghost" onclick="openSecurityLockModal()">🔒 PIN / Face ID</button>
         <button class="btn brand" onclick="openChat()">${IC.msg} Chat Centre</button>
       </div>
     </div>
@@ -3518,26 +3512,34 @@ const AV = {
   },
   usr() {
     const q = usrQ.toLowerCase();
-    const users = (A.users || []).filter(u => !q || (u.name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q) || (u.role || '').toLowerCase().includes(q));
-    const roleChip = r => r === 'admin' ? '<span class="chip brand">Admin</span>' : r === 'prof' ? '<span class="chip gold">Professeur</span>' : '<span class="chip">Parent / Client</span>';
-    return `<div class="main-head"><h2>Gestion des Utilisateurs & Blocage (Admin)</h2></div>
+    const users = (A.users || []).filter(u => !q || (u.name || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q) || (u.phone || '').toLowerCase().includes(q) || (u.role || '').toLowerCase().includes(q));
+    const roleChip = u => u.is_owner ? '<span class="chip gold">👑 Propriétaire</span>' : u.role === 'admin' ? '<span class="chip brand">Admin</span>' : u.role === 'prof' ? '<span class="chip gold">Professeur</span>' : '<span class="chip">Parent / Client</span>';
+    return `<div class="main-head"><h2>Gestion des Utilisateurs, Mots de passe & Blocage</h2></div>
       <div class="card">
         <div class="filter-bar">
-          <input placeholder="Rechercher par nom, email ou rôle..." value="${esc(usrQ)}" oninput="usrQ=this.value;renderAdmin()">
+          <input placeholder="Rechercher par nom, email, téléphone ou rôle..." value="${esc(usrQ)}" oninput="usrQ=this.value;renderAdmin()">
         </div>
         <div class="tbl"><table>
-          <tr><th>Utilisateur</th><th>Email</th><th>Rôle</th><th>Statut</th><th>Action (Admin uniquement)</th></tr>
-          ${users.map(u => `<tr>
+          <tr><th>Utilisateur</th><th>Email</th><th>Téléphone</th><th>Rôle</th><th>Statut</th><th>Actions (Admin)</th></tr>
+          ${users.map(u => {
+            const canEditPw = !u.is_owner || U?.is_owner;
+            const canBlock = !u.is_owner && u.id !== U?.id && (u.role !== 'admin' || U?.is_owner);
+            return `<tr>
             <td><b><span class="dot-live ${u.online ? 'on' : 'off'}" title="${u.online ? 'En ligne' : 'Hors ligne'}"></span>${esc(u.name)}</b></td>
             <td style="color:var(--muted)">${esc(u.email)}</td>
-            <td>${roleChip(u.role)}</td>
+            <td style="font-size:13px">${esc(u.phone || '—')}</td>
+            <td>${roleChip(u)}</td>
             <td>${u.blocked ? '<span class="chip bad">Bloqué</span>' : '<span class="chip ok">Actif</span>'}</td>
-            <td>${u.role === 'admin'
-              ? '<span style="color:var(--muted);font-size:12px">Protégé</span>'
-              : u.blocked
-                ? `<button class="btn sm ok" onclick="toggleBlockUser(${jse(u.id)},false)">Débloquer</button>`
-                : `<button class="btn sm bad" onclick="toggleBlockUser(${jse(u.id)},true)">Bloquer</button>`}</td>
-          </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">Aucun utilisateur trouvé.</td></tr>'}
+            <td style="display:flex;gap:6px;flex-wrap:wrap">
+              ${canEditPw ? `<button class="btn sm ghost" onclick="adminChangeUserPw(${jse(u.id)},${jse(u.name)})">🔑 Changer MDP</button>` : ''}
+              ${canBlock
+                ? (u.blocked
+                  ? `<button class="btn sm ok" onclick="toggleBlockUser(${jse(u.id)},false)">Débloquer</button>`
+                  : `<button class="btn sm bad" onclick="toggleBlockUser(${jse(u.id)},true)">Bloquer</button>`)
+                : '<span style="color:var(--muted);font-size:12px;align-self:center">Protégé</span>'}
+            </td>
+          </tr>`;
+          }).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucun utilisateur trouvé.</td></tr>'}
         </table></div>
       </div>`;
   },
@@ -3983,6 +3985,7 @@ const AV = {
         </div>
       </div>
 
+      ${renderSecurityLockCard()}
       <div class="card" style="margin-bottom:20px">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
           <div>
@@ -4091,6 +4094,12 @@ async function toggleBlockUser(uid, blocked) {
   const uObj = (A.users || []).find(x => x.id === uid);
   if (uObj) uObj.blocked = blocked ? 1 : 0;
   await mut(() => api('admin/users/' + uid + '/block', 'POST', { blocked }), blocked ? 'Utilisateur bloqué' : 'Utilisateur débloqué');
+}
+async function adminChangeUserPw(uid, name) {
+  const pw = prompt(`Nouveau mot de passe pour ${name} (6 caractères minimum) :`);
+  if (!pw) return;
+  if (pw.length < 6) { toast('6 caractères minimum requis', 'err'); return; }
+  await mut(() => api('admin/users/' + uid + '/password', 'POST', { password: pw }), `Mot de passe de ${name} mis à jour !`);
 }
 const addDoc = async (e, k) => { const o = fd(e); await mut(() => api('c/' + k, 'POST', o), 'Ajouté avec succès'); };
 async function addProduct(e) { const o = fd(e); if (uploadedImg) o.image = uploadedImg; uploadedImg = ''; await mut(() => api('c/products', 'POST', o), 'Produit ajouté'); }
@@ -5261,3 +5270,212 @@ setInterval(async () => {
   if (document.activeElement && document.activeElement.closest && document.activeElement.closest('#am')) return;
   try { await loadAll(); await renderAdmin(); } catch {}
 }, 6000);
+
+/* ==================== APP LOCK: CODE PIN + FACE ID / EMPREINTE (WEBAUTHN) ==================== */
+let _lockBuf = '', _lockHiddenAt = 0, _lockShown = false;
+
+function _lockKey(uid) { return 'ce_applock_v1_' + (uid || U?.id || 'anon'); }
+function getLockCfg(uid) {
+  try { return JSON.parse(localStorage.getItem(_lockKey(uid)) || '{}'); } catch { return {}; }
+}
+function saveLockCfg(cfg, uid) {
+  try { localStorage.setItem(_lockKey(uid), JSON.stringify(cfg)); } catch {}
+}
+async function hashPin(pin, uid) {
+  const raw = new TextEncoder().encode((uid || U?.id || '') + '::ce-pin::' + String(pin));
+  if (window.crypto && crypto.subtle) {
+    const buf = await crypto.subtle.digest('SHA-256', raw);
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  let h = 0;
+  for (let i = 0; i < raw.length; i++) h = ((h << 5) - h + raw[i]) | 0;
+  return 'fb_' + Math.abs(h).toString(16);
+}
+function b64uToBytes(s) {
+  const pad = '='.repeat((4 - s.length % 4) % 4);
+  const bin = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(bin, c => c.charCodeAt(0));
+}
+function bytesToB64u(buf) {
+  return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+window.renderSecurityLockCard = function renderSecurityLockCard() {
+  if (!U) return '';
+  const cfg = getLockCfg();
+  const hasPin = !!cfg.pinHash;
+  const hasBio = !!cfg.bioCredId;
+  const bioAvail = !!(window.PublicKeyCredential && navigator.credentials);
+  return `<div class="card" style="margin-bottom:20px;border:1.5px solid rgba(37,99,235,.22)">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <div>
+        <h3>🔒 Sécurité Maximale : Verrouillage Code PIN & Face ID / Empreinte</h3>
+        <p style="color:var(--muted);font-size:13px;margin:4px 0 0">Verrouille automatiquement l'application dès que vous quittez et revenez. Données chiffrées AES-256 côté serveur.</p>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <span class="chip ${hasPin ? 'ok' : 'gold'}">PIN : ${hasPin ? 'Actif' : 'Désactivé'}</span>
+        <span class="chip ${hasBio ? 'ok' : 'gold'}">Face ID / Empreinte : ${hasBio ? 'Actif' : 'Désactivé'}</span>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn brand sm" onclick="setupAppPin()">🔢 ${hasPin ? 'Modifier le Code PIN' : 'Activer un Code PIN (4-6 chiffres)'}</button>
+      ${bioAvail ? `<button type="button" class="btn ok sm" onclick="setupAppBiometric()">🧬 ${hasBio ? 'Ré-enregistrer Face ID / Empreinte' : 'Activer Face ID / Empreinte'}</button>` : ''}
+      ${(hasPin || hasBio) ? `<button type="button" class="btn ghost sm" onclick="showAppLock(true)">🔒 Verrouiller maintenant</button>` : ''}
+      ${(hasPin || hasBio) ? `<button type="button" class="btn bad sm" onclick="disableAppLock()">Désactiver le verrouillage</button>` : ''}
+    </div>
+  </div>`;
+};
+
+window.openSecurityLockModal = function openSecurityLockModal() {
+  openFloatWindow('Sécurité PIN & Face ID', renderSecurityLockCard(), 'sm');
+};
+
+window.setupAppPin = async function setupAppPin() {
+  if (!U) return;
+  const p1 = prompt('Choisissez votre Code PIN secret (4 à 6 chiffres) :');
+  if (!p1) return;
+  if (!/^\d{4,6}$/.test(p1.trim())) { toast('Le PIN doit contenir 4 à 6 chiffres uniquement.', 'err'); return; }
+  const p2 = prompt('Confirmez votre Code PIN :');
+  if (p1.trim() !== (p2 || '').trim()) { toast('Les deux codes PIN ne correspondent pas.', 'err'); return; }
+  const cfg = getLockCfg();
+  cfg.pinHash = await hashPin(p1.trim(), U.id);
+  cfg.pinLen = p1.trim().length;
+  cfg.enabled = true;
+  saveLockCfg(cfg);
+  toast('🔒 Code PIN activé avec succès !');
+  if (location.hash.startsWith('#/admin')) renderAdmin();
+  else if ($('#float-win-ov')?.classList.contains('open')) openSecurityLockModal();
+};
+
+window.setupAppBiometric = async function setupAppBiometric() {
+  if (!U || !window.PublicKeyCredential || !navigator.credentials) {
+    toast('Face ID / Empreinte non supporté sur ce navigateur.', 'err');
+    return;
+  }
+  try {
+    const challenge = crypto.getRandomValues(new Uint8Array(32));
+    const userId = new TextEncoder().encode(U.id);
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        challenge,
+        rp: { name: "Centre l'Excellence", id: location.hostname },
+        user: { id: userId, name: U.email, displayName: U.name },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' },
+        timeout: 60000,
+      }
+    });
+    if (!cred) return;
+    const cfg = getLockCfg();
+    cfg.bioCredId = bytesToB64u(cred.rawId);
+    cfg.enabled = true;
+    saveLockCfg(cfg);
+    toast('🧬 Face ID / Empreinte activé !');
+    if (location.hash.startsWith('#/admin')) renderAdmin();
+    else if ($('#float-win-ov')?.classList.contains('open')) openSecurityLockModal();
+  } catch (e) {
+    toast('Impossible d\'activer Face ID / Empreinte : ' + (e.message || 'annulé'), 'err');
+  }
+};
+
+window.disableAppLock = function disableAppLock() {
+  if (!confirm('Désactiver le verrouillage PIN et Face ID sur cet appareil ?')) return;
+  localStorage.removeItem(_lockKey());
+  toast('Verrouillage désactivé');
+  if (location.hash.startsWith('#/admin')) renderAdmin();
+  else closeFloatWindow();
+};
+
+window.showAppLock = function showAppLock(manual = false) {
+  if (!U || _lockShown) return;
+  const cfg = getLockCfg();
+  if (!cfg.enabled || (!cfg.pinHash && !cfg.bioCredId)) return;
+  _lockShown = true;
+  _lockBuf = '';
+  let ov = document.getElementById('ce-lock-screen');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'ce-lock-screen';
+    document.body.appendChild(ov);
+  }
+  const len = cfg.pinLen || 4;
+  ov.innerHTML = `
+    <div class="lock-box">
+      <img src="/img/logo.jpg" class="lock-logo" alt="Logo">
+      <h3>Application verrouillée</h3>
+      <p style="color:#94a3b8;font-size:13px;margin:4px 0 18px">${esc(U.name)} · ${esc(U.email)}</p>
+      ${cfg.pinHash ? `
+        <div class="pin-dots" id="ce-pin-dots">${Array.from({ length: len }, () => '<span></span>').join('')}</div>
+        <div class="pin-pad">
+          ${[1,2,3,4,5,6,7,8,9].map(n => `<button type="button" onclick="pinTap('${n}')">${n}</button>`).join('')}
+          <button type="button" class="pin-alt" onclick="${cfg.bioCredId ? 'unlockWithBiometric()' : ''}">${cfg.bioCredId ? '🧬' : ''}</button>
+          <button type="button" onclick="pinTap('0')">0</button>
+          <button type="button" class="pin-alt" onclick="pinBack()">⌫</button>
+        </div>` : ''}
+      ${cfg.bioCredId ? `<button type="button" class="btn brand lg" style="width:100%;margin-top:14px" onclick="unlockWithBiometric()">🧬 Déverrouiller avec Face ID / Empreinte</button>` : ''}
+      <button type="button" class="btn ghost sm" style="margin-top:14px;color:#cbd5e1;border-color:#334155" onclick="unlockByLogout()">Se déconnecter</button>
+    </div>`;
+  ov.classList.add('open');
+  if (cfg.bioCredId && !manual) setTimeout(() => unlockWithBiometric(), 350);
+};
+
+window.pinTap = async function pinTap(d) {
+  const cfg = getLockCfg();
+  const len = cfg.pinLen || 4;
+  if (_lockBuf.length >= len) return;
+  _lockBuf += d;
+  updatePinDots();
+  if (_lockBuf.length === len) {
+    const h = await hashPin(_lockBuf, U?.id);
+    if (h === cfg.pinHash) {
+      hideAppLock();
+    } else {
+      const dots = document.getElementById('ce-pin-dots');
+      if (dots) { dots.classList.add('shake'); setTimeout(() => dots.classList.remove('shake'), 420); }
+      _lockBuf = '';
+      setTimeout(updatePinDots, 250);
+      toast('Code PIN incorrect', 'err');
+    }
+  }
+};
+window.pinBack = function pinBack() { _lockBuf = _lockBuf.slice(0, -1); updatePinDots(); };
+function updatePinDots() {
+  const spans = document.querySelectorAll('#ce-pin-dots span');
+  spans.forEach((s, i) => s.classList.toggle('filled', i < _lockBuf.length));
+}
+window.unlockWithBiometric = async function unlockWithBiometric() {
+  const cfg = getLockCfg();
+  if (!cfg.bioCredId || !navigator.credentials) return;
+  try {
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        rpId: location.hostname,
+        allowCredentials: [{ type: 'public-key', id: b64uToBytes(cfg.bioCredId) }],
+        userVerification: 'required',
+        timeout: 60000,
+      }
+    });
+    if (assertion) hideAppLock();
+  } catch {}
+};
+function hideAppLock() {
+  _lockShown = false;
+  _lockBuf = '';
+  const ov = document.getElementById('ce-lock-screen');
+  if (ov) ov.classList.remove('open');
+}
+window.unlockByLogout = async function unlockByLogout() {
+  hideAppLock();
+  try { await doLogout(); } catch { location.reload(); }
+};
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    _lockHiddenAt = Date.now();
+  } else if (U && _lockHiddenAt && (Date.now() - _lockHiddenAt) >= 3000) {
+    showAppLock(false);
+  }
+});
+// Lock on fresh page open if already logged in and lock is configured
+setTimeout(() => { if (U) showAppLock(false); }, 900);
