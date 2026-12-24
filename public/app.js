@@ -4687,14 +4687,10 @@ boot();
 const RTC_CFG = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.relay.metered.ca:80' },
-    { urls: 'turn:global.relay.metered.ca:80', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
-    { urls: 'turn:global.relay.metered.ca:80?transport=tcp', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
     { urls: 'turn:global.relay.metered.ca:443', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
-    { urls: 'turns:global.relay.metered.ca:443?transport=tcp', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
+    { urls: 'turn:global.relay.metered.ca:443?transport=tcp', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
   ],
-  iceCandidatePoolSize: 4,
+  iceCandidatePoolSize: 6,
 };
 let CALL = null;
 const CALL_DISMISSED = new Set();
@@ -5063,10 +5059,10 @@ function renderCallUi(status) {
       </button>
     </div>`, isLive ? 'En communication' : (CALL.waiting ? 'En attente' : 'Appel vocal'));
 }
-function waitIceComplete(pc, ms = 700) {
+function waitIceComplete(pc, ms = 1100) {
   return new Promise(res => {
     if (pc.iceGatheringState === 'complete') return res();
-    let settled = false, hasRemoteCand = false;
+    let settled = false, hasRelay = false;
     const finish = () => {
       if (settled) return;
       settled = true;
@@ -5078,9 +5074,9 @@ function waitIceComplete(pc, ms = 700) {
     const onCand = ev => {
       if (!ev.candidate) { finish(); return; }
       const c = ev.candidate.candidate || '';
-      if ((c.includes('relay') || c.includes('srflx')) && !hasRemoteCand) {
-        hasRemoteCand = true;
-        setTimeout(finish, 140);
+      if (c.includes('relay') && !hasRelay) {
+        hasRelay = true;
+        setTimeout(finish, 60);
       }
     };
     pc.addEventListener('icegatheringstatechange', chk);
@@ -5250,8 +5246,8 @@ async function startVoiceCall(threadId = '', name = '') {
       } catch {} finally {
         _busyPoll = false;
         if (CALL) {
-          // Fast 550ms poll while ringing so answer is detected instantly (<1s), 2000ms once connected!
-          CALL.poll = setTimeout(pollCallerOnce, (!CALL.connected && !CALL.waiting) ? 550 : 2000);
+          // Ultra-fast 400ms poll while ringing so answer is detected almost instantly, 2000ms once connected!
+          CALL.poll = setTimeout(pollCallerOnce, (!CALL.connected && !CALL.waiting) ? 400 : 2000);
         }
       }
     };
@@ -5266,6 +5262,7 @@ async function startVoiceCall(threadId = '', name = '') {
 async function acceptIncomingCall(id, name, offerStr) {
   if (CALL || _answeringCall) return;
   _answeringCall = true;
+  CALL_DISMISSED.add(id); // Never let pollIncomingCall re-open the ringing screen for this call!
   stopRingtone();
   stopCallVibration();
   clearSwCallNotif();
@@ -5346,6 +5343,8 @@ async function pollIncomingCall() {
   _pollingCall = true;
   try {
     const r = await fetch('/api/call/poll').then(x => x.ok ? x.json() : null);
+    // CRITICAL: Re-check after await fetch! If user tapped Répondre while fetch was in flight, DO NOT overwrite the active call screen!
+    if (!U || CALL || _answeringCall) return;
     window.__incomingOffers = window.__incomingOffers || {};
     (r?.incoming || []).forEach(c => { window.__incomingOffers[c.id] = c.offer; });
     const inc = (r?.incoming || []).find(c => !CALL_DISMISSED.has(c.id));
@@ -5408,6 +5407,7 @@ window.onNativeCallAction = async function(action, callId) {
   if (!U) { window._pendingNativeCall = { action, callId }; return; }
   if (action === 'decline') { await declineIncomingCall(callId); return; }
   if (action === 'answer') {
+    CALL_DISMISSED.add(callId);
     try {
       const r = await fetch('/api/call/poll?id=' + encodeURIComponent(callId)).then(x => x.ok ? x.json() : null);
       if (r && r.call && r.call.offer && r.call.status === 'ringing') {
