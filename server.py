@@ -587,7 +587,8 @@ def normalize_site_dict(s):
     rc, rl = normalize_rooms(s.get('rooms_count', len(s.get('rooms') or []) or 5), s.get('rooms'))
     s['rooms_count'] = rc
     s['rooms'] = rl
-    s['require_otp_verify'] = bool(s.get('require_otp_verify', False))
+    s['require_phone_verify'] = bool(s.get('require_phone_verify', True))
+    s['require_email_verify'] = bool(s.get('require_email_verify', False))
     s['subject_colors'] = sanitize_color_map(s.get('subject_colors'), DEFAULT_SITE['subject_colors'])
     s['level_colors'] = sanitize_color_map(s.get('level_colors'), DEFAULT_SITE['level_colors'])
     bs_raw = s.get('branch_subjects')
@@ -2115,11 +2116,14 @@ class H(BaseHTTPRequestHandler):
             if not niveau or not matieres:
                 return self.send(400, {'error': 'Niveau et au moins une matière sont obligatoires'})
             is_admin = bool(u and u['role'] == 'admin')
-            if not is_admin and bool(site().get('require_otp_verify')):
-                if not check_verify_token(b.get('email_verify_token'), 'email', email):
-                    return self.send(400, {'error': "Veuillez vérifier votre adresse email avant de valider l'inscription."})
-                if not check_verify_token(b.get('phone_verify_token'), 'phone', tel):
-                    return self.send(400, {'error': "Veuillez vérifier votre numéro de téléphone avant de valider l'inscription."})
+            if not is_admin:
+                scfg = site()
+                if bool(scfg.get('require_email_verify')):
+                    if not check_verify_token(b.get('email_verify_token'), 'email', email):
+                        return self.send(400, {'error': "Veuillez vérifier votre adresse email avant de valider l'inscription."})
+                if bool(scfg.get('require_phone_verify', True)):
+                    if not check_verify_token(b.get('phone_verify_token'), 'phone', tel):
+                        return self.send(400, {'error': "Veuillez vérifier votre numéro de téléphone par SMS avant de valider l'inscription."})
             reg_doc = {
                 'date': today(), 'status': 'acceptée' if is_admin else 'attente', 'user': u['id'] if u else None,
                 **{k: clean(b.get(k)) for k in ['nom', 'prenom', 'naissance', 'niveau', 'matieres', 'parent', 'tel', 'email', 'notes']}
@@ -2555,11 +2559,13 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {'error': "Date de naissance invalide"})
             if not niveau or not matieres:
                 return self.send(400, {'error': "Niveau et au moins une matière sont obligatoires"})
-            if bool(site().get('require_otp_verify')):
+            scfg = site()
+            if bool(scfg.get('require_email_verify')):
                 if not check_verify_token(b.get('email_verify_token'), 'email', email):
                     return self.send(400, {'error': "Veuillez vérifier votre adresse email avant d'ajouter l'enfant."})
+            if bool(scfg.get('require_phone_verify', True)):
                 if not check_verify_token(b.get('phone_verify_token'), 'phone', tel):
-                    return self.send(400, {'error': "Veuillez vérifier votre numéro de téléphone avant d'ajouter l'enfant."})
+                    return self.send(400, {'error': "Veuillez vérifier votre numéro de téléphone par SMS avant d'ajouter l'enfant."})
             rec = put('registrations', {
                 'date': today(), 'status': 'attente', 'user': u['id'],
                 'nom': nom, 'prenom': prenom, 'naissance': clean(b.get('naissance'), 20),
@@ -3146,10 +3152,12 @@ class H(BaseHTTPRequestHandler):
             b = self.body()
             s = site()
             for k in DEFAULT_SITE:
-                if k in b and k not in ('rooms_count', 'rooms', 'subject_colors', 'level_colors', 'branch_subjects', 'require_otp_verify'):
+                if k in b and k not in ('rooms_count', 'rooms', 'subject_colors', 'level_colors', 'branch_subjects', 'require_otp_verify', 'require_phone_verify', 'require_email_verify'):
                     s[k] = clean(b.get(k), 800)
-            if 'require_otp_verify' in b:
-                s['require_otp_verify'] = bool(b.get('require_otp_verify'))
+            if 'require_phone_verify' in b:
+                s['require_phone_verify'] = bool(b.get('require_phone_verify'))
+            if 'require_email_verify' in b:
+                s['require_email_verify'] = bool(b.get('require_email_verify'))
             if 'rooms_count' in b or 'rooms' in b:
                 rc, rl = normalize_rooms(b.get('rooms_count', len(b.get('rooms')) if isinstance(b.get('rooms'), list) else s.get('rooms_count', 5)), b.get('rooms', s.get('rooms')))
                 s['rooms_count'] = rc
