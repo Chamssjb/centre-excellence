@@ -665,6 +665,8 @@ def get_messaging_cfg():
         'smtp_pass': _v('SMTP_PASS', 'smtp_pass', ''),
         'smtp_from': _v('SMTP_FROM', 'smtp_from', ''),
         'resend_key': _v('RESEND_API_KEY', 'resend_key', ''),
+        'textbee_key': _v('TEXTBEE_API_KEY', 'textbee_key', ''),
+        'textbee_device': _v('TEXTBEE_DEVICE_ID', 'textbee_device', ''),
         'twilio_sid': _v('TWILIO_SID', 'twilio_sid', ''),
         'twilio_token': _v('TWILIO_TOKEN', 'twilio_token', ''),
         'twilio_from': _v('TWILIO_FROM', 'twilio_from', ''),
@@ -709,12 +711,67 @@ def send_real_email(to_email, subject, text_body):
     return False, 'SMTP / Resend non configuré'
 
 
+def _norm_tn_phone(raw_phone):
+    p = re.sub(r'[\s\-\.\(\)]+', '', str(raw_phone or '').strip())
+    if not p:
+        return ''
+    if p.startswith('00'):
+        p = '+' + p[2:]
+    elif p.startswith('216') and len(p) == 11:
+        p = '+' + p
+    elif re.fullmatch(r'\d{8}', p):
+        p = '+216' + p
+    elif not p.startswith('+'):
+        p = '+' + p
+    return p
+
+
 def send_real_sms(to_phone, text_body):
     cfg = get_messaging_cfg()
+    norm_phone = _norm_tn_phone(to_phone)
+    if not norm_phone:
+        return False, 'Numéro de téléphone invalide'
+    if cfg['textbee_key']:
+        endpoints = []
+        dev_id = cfg['textbee_device']
+        if dev_id:
+            endpoints.append((
+                f"https://api.textbee.dev/api/v1/gateway/devices/{urllib.parse.quote(dev_id, safe='')}/send-sms",
+                {'recipients': [norm_phone], 'message': text_body},
+            ))
+        endpoints.append((
+            'https://api.textbee.dev/api/v1/gateway/send-sms',
+            {'recipients': [norm_phone], 'message': text_body, **({'deviceId': dev_id} if dev_id else {})},
+        ))
+        last_err = ''
+        for url, body_obj in endpoints:
+            try:
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(body_obj).encode(),
+                    headers={
+                        'x-api-key': cfg['textbee_key'],
+                        'Content-Type': 'application/json',
+                        'User-Agent': 'CentreExcellence/1.0',
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    if 200 <= resp.status < 300:
+                        return True, ''
+            except urllib.error.HTTPError as e:
+                last_err = f'Erreur SMS TextBee ({e.code})'
+                if e.code == 404 and len(endpoints) > 1:
+                    continue
+                return False, last_err
+            except Exception as e:
+                last_err = f'Erreur SMS TextBee: {e}'
+                break
+        if last_err:
+            return False, last_err
     if cfg['twilio_sid'] and cfg['twilio_token'] and cfg['twilio_from']:
         try:
             url = f"https://api.twilio.com/2010-04-01/Accounts/{cfg['twilio_sid']}/Messages.json"
-            data = urllib.parse.urlencode({'To': to_phone, 'From': cfg['twilio_from'], 'Body': text_body}).encode()
+            data = urllib.parse.urlencode({'To': norm_phone, 'From': cfg['twilio_from'], 'Body': text_body}).encode()
             auth = base64.b64encode(f"{cfg['twilio_sid']}:{cfg['twilio_token']}".encode()).decode()
             req = urllib.request.Request(url, data=data, headers={'Authorization': f'Basic {auth}'})
             with urllib.request.urlopen(req, timeout=10) as resp:
@@ -722,7 +779,7 @@ def send_real_sms(to_phone, text_body):
                     return True, ''
         except Exception as e:
             return False, f'Erreur SMS Twilio: {e}'
-    return False, 'Fournisseur SMS (Twilio) non configuré'
+    return False, 'Fournisseur SMS (TextBee / Twilio) non configuré'
 
 
 def send_web_push(title, body, link='#/', user_id=None, role=None, extra=None):
@@ -1621,16 +1678,66 @@ class H(BaseHTTPRequestHandler):
         if m == 'POST' and path == 'reset/request':
             b = self.body()
             email = clean(b.get('email')).lower()
-            r = db.execute('SELECT id, name FROM users WHERE email=?', (email,)).fetchone()
+            phone = clean(b.get('phone'), 40)
+            r = db.execute('SELECT id, name, role FROM users WHERE email=?', (email,)).fetchone()
             if not r:
                 return self.send(404, {'error': 'Aucun compte trouvé avec cet email'})
+            if not phone:
+                for col in ('students', 'teachers', 'registrations'):
+                    for item in lst(col):
+                        if str(item.get('email') or '').strip().lower() == email and item.get('phone'):
+                            phone = clean(item.get('phone'), 40)
+                            break
+                    if phone:
+                        break
+                if not phone and r['role'] == 'admin':
+                    phone = clean(site().get('phone'), 40)
             code = '%06d' % secrets.randbelow(1_000_000)
             db.execute('INSERT OR REPLACE INTO reset_codes VALUES(?,?,?)', (email, code, time.time() + 900))
             db.commit()
+            sname = site().get('name', "Centre l'Excellence")
+            email_ok, email_err = False, ''
+            sms_ok, sms_err = False, ''
+            futures = {}
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures['email'] = pool.submit(
+                    send_real_email,
+                    email,
+                    f'{sname} — Code de réinitialisation : {code}',
+                    f"Bonjour {r['name']},\n\nVotre code de réinitialisation de mot de passe est : {code}\nCe code est valable 15 minutes.\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez ce message.\n— {sname}",
+                )
+                if phone:
+                    futures['sms'] = pool.submit(
+                        send_real_sms,
+                        phone,
+                        f"{sname} : votre code de reinitialisation est {code} (valable 15 min).",
+                    )
+                try:
+                    email_ok, email_err = futures['email'].result(timeout=9)
+                except Exception as e:
+                    email_err = str(e)
+                if 'sms' in futures:
+                    try:
+                        sms_ok, sms_err = futures['sms'].result(timeout=9)
+                    except Exception as e:
+                        sms_err = str(e)
+            norm_p = _norm_tn_phone(phone) if phone else ''
+            masked_phone = (norm_p[:4] + ' •••• ' + norm_p[-2:]) if len(norm_p) >= 8 else ''
             notify('Demande de réinitialisation',
                    f"{r['name']} ({email}) a demandé un code de réinitialisation de mot de passe.",
                    '#/admin/dash', role='admin')
-            return self.send(200, {'ok': 1, 'demo_code': code, 'expires_min': 15})
+            resp_out = {
+                'ok': 1,
+                'expires_min': 15,
+                'email_sent': email_ok,
+                'sms_sent': sms_ok,
+                'masked_phone': masked_phone,
+                'email_err': '' if email_ok else email_err,
+                'sms_err': '' if sms_ok else sms_err,
+            }
+            if not email_ok and not sms_ok:
+                resp_out['demo_code'] = code
+            return self.send(200, resp_out)
 
         if m == 'POST' and path == 'reset/confirm':
             b = self.body()
@@ -2531,7 +2638,9 @@ class H(BaseHTTPRequestHandler):
                     return (os.environ.get(ek) or saved_m.get(mk) or df).strip()
                 out['messaging_status'] = {
                     'email_ready': bool(_mv('RESEND_API_KEY', 'resend_key') or (_mv('SMTP_USER', 'smtp_user') and _mv('SMTP_PASS', 'smtp_pass'))),
-                    'sms_ready': bool(_mv('TWILIO_SID', 'twilio_sid') and _mv('TWILIO_TOKEN', 'twilio_token') and _mv('TWILIO_FROM', 'twilio_from')),
+                    'sms_ready': bool(_mv('TEXTBEE_API_KEY', 'textbee_key') or (_mv('TWILIO_SID', 'twilio_sid') and _mv('TWILIO_TOKEN', 'twilio_token') and _mv('TWILIO_FROM', 'twilio_from'))),
+                    'textbee_ready': bool(_mv('TEXTBEE_API_KEY', 'textbee_key')),
+                    'textbee_device': _mv('TEXTBEE_DEVICE_ID', 'textbee_device'),
                     'smtp_host': _mv('SMTP_HOST', 'smtp_host', 'smtp.gmail.com'),
                     'smtp_port': int(_mv('SMTP_PORT', 'smtp_port', '587') or '587'),
                     'smtp_user': _mv('SMTP_USER', 'smtp_user'),
@@ -2557,7 +2666,9 @@ class H(BaseHTTPRequestHandler):
             mcfg = get_messaging_cfg()
             out['messaging_status'] = {
                 'email_ready': bool(mcfg['resend_key'] or (mcfg['smtp_user'] and mcfg['smtp_pass'])),
-                'sms_ready': bool(mcfg['twilio_sid'] and mcfg['twilio_token'] and mcfg['twilio_from']),
+                'sms_ready': bool(mcfg['textbee_key'] or (mcfg['twilio_sid'] and mcfg['twilio_token'] and mcfg['twilio_from'])),
+                'textbee_ready': bool(mcfg['textbee_key']),
+                'textbee_device': mcfg['textbee_device'],
                 'smtp_host': mcfg['smtp_host'],
                 'smtp_port': mcfg['smtp_port'],
                 'smtp_user': mcfg['smtp_user'],
@@ -2576,17 +2687,38 @@ class H(BaseHTTPRequestHandler):
                     cur = json.loads(r['v'])
             except Exception:
                 cur = {}
-            for k in ('smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_from', 'resend_key', 'twilio_sid', 'twilio_token', 'twilio_from'):
+            for k in ('smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'smtp_from', 'resend_key', 'textbee_key', 'textbee_device', 'twilio_sid', 'twilio_token', 'twilio_from'):
                 if k in b and str(b.get(k) or '').strip() != '':
-                    cur[k] = clean(b.get(k), 200)
+                    val = clean(b.get(k), 200)
+                    if k == 'smtp_pass':
+                        val = val.replace(' ', '')
+                    cur[k] = val
             db.execute("INSERT OR REPLACE INTO settings VALUES('messaging',?)", (json.dumps(cur),))
             db.commit()
             mcfg = get_messaging_cfg()
             return self.send(200, {
                 'ok': 1,
                 'email_ready': bool(mcfg['resend_key'] or (mcfg['smtp_user'] and mcfg['smtp_pass'])),
-                'sms_ready': bool(mcfg['twilio_sid'] and mcfg['twilio_token'] and mcfg['twilio_from']),
+                'sms_ready': bool(mcfg['textbee_key'] or (mcfg['twilio_sid'] and mcfg['twilio_token'] and mcfg['twilio_from'])),
+                'textbee_ready': bool(mcfg['textbee_key']),
             })
+
+        if m == 'POST' and path == 'admin/messaging/test':
+            b = self.body()
+            kind = clean(b.get('kind'), 10).lower()
+            target = clean(b.get('target'), 120)
+            sname = site().get('name', "Centre l'Excellence")
+            if kind == 'email':
+                if not target or '@' not in target:
+                    return self.send(400, {'error': 'Entrez une adresse Gmail valide pour le test'})
+                ok, err = send_real_email(target, f'{sname} — Test Gmail réussi ✅', f'Bravo ! Votre configuration Gmail SMTP fonctionne parfaitement sur {sname}.')
+                return self.send(200 if ok else 400, {'ok': 1, 'message': f'Email de test envoyé à {target}'} if ok else {'error': err})
+            if kind == 'sms':
+                if not target:
+                    return self.send(400, {'error': 'Entrez un numéro de téléphone (+216...) pour le test'})
+                ok, err = send_real_sms(target, f'{sname} : Test SMS gratuit TextBee reussi !')
+                return self.send(200 if ok else 400, {'ok': 1, 'message': f'SMS de test envoyé à {_norm_tn_phone(target)}'} if ok else {'error': err})
+            return self.send(400, {'error': 'Type de test invalide'})
 
         if m == 'POST' and path.startswith('admin/users/') and path.endswith('/block'):
             uid = path.split('/')[2]

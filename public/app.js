@@ -1783,15 +1783,23 @@ function switchAuthMode(m, inModal) {
 function loginInnerHtml(inModal = false) {
   const mFlag = inModal ? 'true' : 'false';
   if (authMode === 'reset') {
+    const sentLines = [];
+    if (resetState.emailSent) sentLines.push(`📧 Email envoyé à <b>${esc(resetState.email)}</b>`);
+    if (resetState.smsSent) sentLines.push(`📱 SMS envoyé au <b>${esc(resetState.maskedPhone || 'votre numéro')}</b>`);
     return `
       <h3 style="margin-bottom:6px">Réinitialiser le mot de passe</h3>
-      <p style="color:var(--muted);font-size:13.5px;margin:0 0 18px">${resetState.step === 1 ? 'Entrez votre email pour recevoir un code à 6 chiffres.' : 'Entrez le code reçu et votre nouveau mot de passe.'}</p>
+      <p style="color:var(--muted);font-size:13.5px;margin:0 0 18px">${resetState.step === 1 ? 'Entrez votre email (et optionnellement votre numéro SMS) pour recevoir un code à 6 chiffres.' : 'Entrez le code reçu et votre nouveau mot de passe.'}</p>
       ${resetState.step === 1 ? `
         <form onsubmit="reqReset(event,${mFlag})" class="form-grid" style="grid-template-columns:1fr">
-          <div class="field"><label>Email du compte</label><input type="email" name="email" required value="${esc(resetState.email)}" placeholder="vous@exemple.com"></div>
-          <button class="btn brand lg">Envoyer le code</button>
+          <div class="field"><label>Email du compte *</label><input type="email" name="email" required value="${esc(resetState.email)}" placeholder="vous@gmail.com"></div>
+          <div class="field"><label>Téléphone SMS (optionnel, ex: +216 21 312 947)</label><input type="tel" name="phone" value="${esc(resetState.phone || '')}" placeholder="+216 ..."></div>
+          <button class="btn brand lg">Envoyer le code (Gmail / SMS)</button>
         </form>` : `
-        <div class="demo-box">Code de vérification généré (15 min) :<br><b class="code">${esc(resetState.demoCode)}</b></div>
+        ${sentLines.length ? `
+          <div style="background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.6;margin-bottom:14px">
+            ✅ <b>Code envoyé !</b> (valable 15 min)<br>${sentLines.join('<br>')}
+          </div>` : `
+          <div class="demo-box">Mode démo (Gmail/SMS non encore configurés) — Code (15 min) :<br><b class="code">${esc(resetState.demoCode)}</b></div>`}
         <form onsubmit="confirmReset(event,${mFlag})" class="form-grid" style="grid-template-columns:1fr">
           <div class="field"><label>Code à 6 chiffres</label><input name="code" required maxlength="6" placeholder="000000"></div>
           <div class="field"><label>Nouveau mot de passe (6+)</label><input type="password" name="password" required minlength="6"></div>
@@ -1884,10 +1892,30 @@ async function finishLogin(user, isNewAccount = false) {
   if (isNewAccount) setTimeout(() => maybeStartTutorial(), 550);
 }
 async function reqReset(e, inModal) {
-  const o = fd(e); const d = await api('reset/request', 'POST', o);
-  resetState = { step: 2, email: o.email, demoCode: d.demo_code };
-  toast('Code généré');
-  inModal ? openFloatWindow("Réinitialisation", loginInnerHtml(true), 'sm') : route();
+  const o = fd(e);
+  const btn = e.target.querySelector('button');
+  if (btn) { btn.disabled = true; btn.textContent = 'Envoi en cours…'; }
+  try {
+    const d = await api('reset/request', 'POST', o);
+    resetState = {
+      step: 2,
+      email: o.email,
+      phone: o.phone || '',
+      demoCode: d.demo_code || '',
+      emailSent: !!d.email_sent,
+      smsSent: !!d.sms_sent,
+      maskedPhone: d.masked_phone || '',
+    };
+    const msg = (d.email_sent && d.sms_sent)
+      ? 'Code envoyé par Gmail et SMS !'
+      : d.email_sent ? 'Code envoyé par Gmail !'
+      : d.sms_sent ? 'Code envoyé par SMS !'
+      : 'Code généré (mode démo)';
+    toast(msg);
+    inModal ? openFloatWindow("Réinitialisation", loginInnerHtml(true), 'sm') : route();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Envoyer le code (Gmail / SMS)'; }
+  }
 }
 async function confirmReset(e, inModal) {
   const o = fd(e);
@@ -3958,24 +3986,28 @@ const AV = {
       <div class="card" style="margin-bottom:20px">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
           <div>
-            <h3>Envoi réel des codes de vérification (Email SMTP & SMS)</h3>
-            <p style="color:var(--muted);font-size:13px;margin:4px 0 0">Configurez Gmail SMTP (avec mot de passe d'application) et/ou Twilio SMS (ou ajoutez-les dans Vercel Environment Variables) pour envoyer les vrais codes par email et SMS.</p>
+            <h3>Envoi GRATUIT des codes (Gmail SMTP & SMS TextBee Android)</h3>
+            <p style="color:var(--muted);font-size:13px;margin:4px 0 0">Utilisé pour <b>Mot de passe oublié</b> et <b>Vérification inscription</b>. Gmail SMTP = 500 emails/jour gratuits (avec Mot de passe d'application Google). <b>TextBee.dev</b> = vrais SMS +216 gratuits via votre téléphone Android (50 SMS/jour gratuits).</p>
           </div>
-          <div style="display:flex;gap:6px">
-            <span class="chip ${A.messaging_status?.email_ready ? 'ok' : 'gold'}">Email : ${A.messaging_status?.email_ready ? 'Actif' : 'Mode démo'}</span>
-            <span class="chip ${A.messaging_status?.sms_ready ? 'ok' : 'gold'}">SMS : ${A.messaging_status?.sms_ready ? 'Actif' : 'Mode démo'}</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <span class="chip ${A.messaging_status?.email_ready ? 'ok' : 'gold'}">Gmail : ${A.messaging_status?.email_ready ? 'Actif' : 'Mode démo'}</span>
+            <span class="chip ${A.messaging_status?.textbee_ready ? 'ok' : (A.messaging_status?.sms_ready ? 'ok' : 'gold')}">SMS : ${A.messaging_status?.textbee_ready ? 'TextBee Actif' : (A.messaging_status?.sms_ready ? 'Actif' : 'Mode démo')}</span>
           </div>
         </div>
         <form class="form-grid" onsubmit="saveMessagingConfig(event)">
-          <div class="field"><label>Serveur SMTP (ex: smtp.gmail.com)</label><input name="smtp_host" value="${esc(A.messaging_status?.smtp_host || 'smtp.gmail.com')}"></div>
-          <div class="field"><label>Port SMTP (587 ou 465)</label><input name="smtp_port" value="${esc(A.messaging_status?.smtp_port || '587')}"></div>
-          <div class="field"><label>Email SMTP (ex: centre@gmail.com)</label><input name="smtp_user" value="${esc(A.messaging_status?.smtp_user || '')}" placeholder="votre-email@gmail.com"></div>
-          <div class="field"><label>Mot de passe d'application SMTP</label><input type="password" name="smtp_pass" placeholder="Laisser vide pour ne pas modifier"></div>
-          <div class="field"><label>Twilio Account SID (SMS)</label><input name="twilio_sid" value="${esc(A.messaging_status?.twilio_sid || '')}" placeholder="ACxxxxxxxx..."></div>
-          <div class="field"><label>Twilio Auth Token (SMS)</label><input type="password" name="twilio_token" placeholder="Laisser vide pour ne pas modifier"></div>
-          <div class="field"><label>Numéro expéditeur Twilio (SMS)</label><input name="twilio_from" value="${esc(A.messaging_status?.twilio_from || '')}" placeholder="+1xxxxxxxxxx"></div>
-          <div class="field" style="justify-content:end"><button class="btn brand">Enregistrer Email / SMS</button></div>
+          <div class="field"><label>Serveur SMTP (Gmail : smtp.gmail.com)</label><input name="smtp_host" value="${esc(A.messaging_status?.smtp_host || 'smtp.gmail.com')}"></div>
+          <div class="field"><label>Port SMTP (587)</label><input name="smtp_port" value="${esc(A.messaging_status?.smtp_port || '587')}"></div>
+          <div class="field"><label>Email Gmail (ex: chamssjb@gmail.com)</label><input name="smtp_user" value="${esc(A.messaging_status?.smtp_user || '')}" placeholder="chamssjb@gmail.com"></div>
+          <div class="field"><label>Mot de passe d'application Gmail (16 lettres)</label><input type="password" name="smtp_pass" placeholder="Laisser vide pour ne pas modifier"></div>
+          <div class="field"><label>TextBee API Key (SMS gratuit Android)</label><input type="password" name="textbee_key" placeholder="${A.messaging_status?.textbee_ready ? 'Configuré (laisser vide pour garder)' : 'Clé API depuis textbee.dev'}"></div>
+          <div class="field"><label>TextBee Device ID (ID de votre téléphone)</label><input name="textbee_device" value="${esc(A.messaging_status?.textbee_device || '')}" placeholder="Optionnel ou ID appareil TextBee"></div>
+          <div class="field" style="justify-content:end"><button class="btn brand">Enregistrer Gmail / TextBee</button></div>
         </form>
+        <div style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--line);display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn ghost sm" onclick="testMessagingCfg('email')">📧 Tester Gmail</button>
+          <button type="button" class="btn ghost sm" onclick="testMessagingCfg('sms')">📱 Tester SMS TextBee</button>
+          <span style="font-size:12px;color:var(--muted)">Astuce : Enregistrez d'abord vos clés, puis cliquez sur Tester.</span>
+        </div>
       </div>
 
       <div class="card" style="margin-bottom:20px">
@@ -4222,7 +4254,18 @@ async function addNewBranch(e) {
 }
 async function saveMessagingConfig(e) {
   const o = fd(e);
-  await mut(() => api('admin/messaging', 'PUT', o), 'Configuration Email / SMS enregistrée !');
+  await mut(() => api('admin/messaging', 'PUT', o), 'Configuration Gmail / SMS TextBee enregistrée !');
+}
+async function testMessagingCfg(kind) {
+  const def = kind === 'email' ? (A.messaging_status?.smtp_user || 'chamssjb@gmail.com') : (S.phone || '+21621312947');
+  const target = prompt(kind === 'email' ? 'Adresse Gmail de destination pour le test :' : 'Numéro de téléphone (+216...) pour tester le SMS TextBee :', def);
+  if (!target) return;
+  try {
+    const r = await api('admin/messaging/test', 'POST', { kind, target });
+    toast(r.message || 'Test réussi !');
+  } catch (err) {
+    toast(err.message || 'Erreur lors du test', true);
+  }
 }
 async function downloadFullBackup() {
   const snap = await api('backup/export');
