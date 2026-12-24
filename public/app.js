@@ -1661,7 +1661,8 @@ function inscriptionPage() {
             </div>
             ${inscAuthMode === 'signup' ? `
               <form class="form-grid" style="grid-template-columns:1fr" onsubmit="doSignup(event)">
-                <div class="field"><label>Nom complet du parent *</label><input name="name" required placeholder="Ex: Mme Sonia Ben Ali"></div>
+                <div class="field"><label>Nom complet du parent *</label><input name="name" required minlength="2" placeholder="Ex: Mme Sonia Ben Ali"></div>
+                <div class="field"><label>Téléphone réel du parent * (obligatoire)</label><input type="tel" name="phone" required placeholder="Ex: +216 21 312 947 ou 21312947"></div>
                 <div class="field"><label>Email *</label><input type="email" name="email" required placeholder="parent@email.com"></div>
                 <div class="field"><label>Mot de passe * (6 caractères min.)</label><input type="password" name="password" minlength="6" required placeholder="••••••••"></div>
                 <button class="btn brand lg" style="width:100%">Créer mon compte & Ajouter un élève ${IC.arrow}</button>
