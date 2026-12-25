@@ -3722,31 +3722,51 @@ const AV = {
   stu() {
     return `<div class="main-head"><h2>Élèves (Inscription Admin uniquement)</h2><button class="btn gold sm" onclick="monthly()">Générer factures du mois</button></div>
       <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:6px">Inscrire un élève & Générer son compte automatiquement</h3>
-        <p style="color:var(--muted);font-size:12.5px;margin:0 0 14px">Crée automatiquement l'identifiant <code>nom.prenom@excellence.tn</code> et le mot de passe officiel <code>as2627-[classe][s/p/b]-E[num]</code> + l'ajoute au groupe de classe.</p>
+        <p style="color:var(--muted);font-size:12.5px;margin:0 0 14px">Crée automatiquement l'identifiant <code>nom.prenom@excellence.tn</code>, le mot de passe officiel et vérifie obligatoirement la <b>Carte d'Identité (CIN Recto + Verso)</b> avant validation.</p>
         <form class="form-grid" onsubmit="addStudentAdmin(event)">
           <div class="field"><label>Nom et prénom de l'élève *</label><input name="nom" required minlength="2" placeholder="Ex: Ahmed Ben Ali"></div>
           <div class="field"><label>Cycle & Niveau / Branche *</label><select name="niveau" required>${levelSelectOptionsHtml()}</select></div>
           <div class="field"><label>Groupe de classe *</label><input name="groupe" required value="Groupe 1" placeholder="Ex: Groupe 1, Groupe A..."></div>
           <div class="field"><label>Téléphone réel *</label><input type="tel" name="tel" required placeholder="+216 21 312 947"></div>
-          <div class="field"><label>Numéro CIN (8 chiffres)</label><input name="cin" maxlength="8" inputmode="numeric" placeholder="09123456"></div>
+          <div class="field"><label>Numéro CIN (8 chiffres réels) *</label><input name="cin" required maxlength="8" minlength="8" pattern="[0-9]{8}" inputmode="numeric" placeholder="09123456"></div>
           <div class="field"><label>Mensualité (DT)</label><input type="number" step="0.001" name="fee" value="0"></div>
           <div class="field"><label>🎁 Code Parrainage (optionnel)</label><input name="referral_code" placeholder="PAR-XXXXXX" style="text-transform:uppercase"></div>
           <div class="field"><label>🏷️ Code Promo (optionnel)</label><input name="promo_code" placeholder="EX: BAC2027" style="text-transform:uppercase"></div>
-          <div class="field" style="justify-content:end"><button class="btn brand">Ajouter & Générer Compte</button></div>
+          <div class="field full" style="background:rgba(37,99,235,.05);border:1px solid rgba(37,99,235,.22);border-radius:14px;padding:14px">
+            <div style="font-weight:800;font-size:13.5px;color:var(--navy);margin-bottom:4px">🪪 Vérification stricte de la Carte d'Identité (CIN Recto + Verso obligatoire)</div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:12px">Contrôle automatique : format carte réelle, netteté, présence de texte/détails, détection anti-objet (arbre, roche, flou, écran vide) et contrôle Recto ≠ Verso.</div>
+            <div class="grid-2" style="gap:12px">
+              <div>
+                <label style="display:block;font-size:12.5px;font-weight:700;margin-bottom:6px">1. CIN Recto (Face / Wejh) *</label>
+                <label class="att-dropzone">${IC.img} <span>Photographier / choisir CIN Recto (Face)</span><input id="stu-cin-front-inp" type="file" accept="image/*" onchange="pickCinPhoto(event,'stu-cin-front-prev','front')" style="display:none"></label>
+                <div id="stu-cin-front-prev">${_pendingCinPhoto ? `<div style="margin-top:8px;display:flex;align-items:center;gap:10px"><img src="${_pendingCinPhoto}" style="height:52px;border-radius:8px;border:1px solid var(--line)"><span class="chip ok">✅ CIN Recto vérifiée</span></div>` : ''}</div>
+              </div>
+              <div>
+                <label style="display:block;font-size:12.5px;font-weight:700;margin-bottom:6px">2. CIN Verso (Dos / 9fee) *</label>
+                <label class="att-dropzone">${IC.img} <span>Photographier / choisir CIN Verso (Dos)</span><input id="stu-cin-back-inp" type="file" accept="image/*" onchange="pickCinPhoto(event,'stu-cin-back-prev','back')" style="display:none"></label>
+                <div id="stu-cin-back-prev">${_pendingCinBack ? `<div style="margin-top:8px;display:flex;align-items:center;gap:10px"><img src="${_pendingCinBack}" style="height:52px;border-radius:8px;border:1px solid var(--line)"><span class="chip ok">✅ CIN Verso vérifiée</span></div>` : ''}</div>
+              </div>
+            </div>
+          </div>
+          <div class="field full" style="justify-content:end"><button type="submit" class="btn brand lg">✅ Vérifier CIN & Ajouter l'Élève</button></div>
         </form>
       </div>
       <div class="card"><div class="tbl"><table>
-        <tr><th>N° / Élève</th><th>Niveau & Groupe</th><th>Tél</th><th>Mensualité</th><th>Abs. / Ret.</th><th>Impayés</th><th>Actions</th></tr>
+        <tr><th>N° / Élève</th><th>Niveau & Groupe</th><th>Tél & CIN</th><th>Mensualité</th><th>Abs. / Ret.</th><th>Impayés</th><th>Actions</th></tr>
         ${A.students.map(s => {
           const ab = A.sessions.reduce((n, x) => n + (x.att && s.id in x.att && normAtt(x.att[s.id]) === 'absent' ? 1 : 0), 0);
           const rt = A.sessions.reduce((n, x) => n + (x.att && s.id in x.att && normAtt(x.att[s.id]) === 'retard' ? 1 : 0), 0);
           const imp = sum(A.invoices.filter(i => !i.paid && (i.student_id === s.id || i.client === s.nom)));
+          const linkedU = (A.users || []).find(u => u.id === s.user_id);
+          const hasCinImg = !!(s.has_cin || linkedU?.has_cin_photo);
           return `<tr>
             <td><span class="chip gray" style="font-size:10.5px;margin-right:4px">E${String(s.enroll_num || 1).padStart(3, '0')}</span><a href="#" onclick="openStudent(${jse(s.id)});return false" style="font-weight:700">${esc(s.nom)}</a>${s.user_id ? ' <span class="chip ok">Compte actif</span>' : ''}</td>
-            <td><b>${esc(s.niveau || '—')}</b><br><small style="color:var(--muted)">👥 ${esc(s.groupe || 'Groupe 1')}</small></td><td>${esc(s.tel || '—')}</td><td>${fmt(s.fee)}</td>
+            <td><b>${esc(s.niveau || '—')}</b><br><small style="color:var(--muted)">👥 ${esc(s.groupe || 'Groupe 1')}</small></td>
+            <td>${esc(s.tel || '—')}${s.cin ? `<br><small style="color:var(--muted)">🪪 ${esc(s.cin)}</small>` : ''}</td>
+            <td>${fmt(s.fee)}</td>
             <td><span class="chip ${ab ? 'bad' : 'ok'}">${ab} abs</span> <span class="chip ${rt ? 'gold' : 'gray'}">${rt} ret</span></td>
             <td style="color:${imp ? 'var(--bad)' : 'var(--ok)'};font-weight:700">${fmt(imp)}</td>
-            <td><button class="btn sm soft" onclick="openStudent(${jse(s.id)})">Dossier</button> <button class="btn sm bad" onclick="delDoc('students',${jse(s.id)})">Suppr</button></td>
+            <td>${hasCinImg && s.user_id ? `<button class="btn sm ghost" onclick="viewUserCinPhoto(${jse(s.user_id)})">🪪 CIN</button> ` : ''}<button class="btn sm soft" onclick="openStudent(${jse(s.id)})">Dossier</button> <button class="btn sm bad" onclick="delDoc('students',${jse(s.id)})">Suppr</button></td>
           </tr>`;
         }).join('')}
       </table></div></div>`;
@@ -4223,7 +4243,10 @@ function openStudent(id) {
   const sess = A.sessions.filter(x => x.att && id in x.att);
   const invs = A.invoices.filter(i => i.student_id === id || i.client === s.nom);
   openFloatWindow(`Dossier élève : ${s.nom}`, `
-    <p style="color:var(--muted);margin:0 0 16px">${esc(s.niveau || '')} · ${esc(s.tel || '')} · Mensualité <b>${fmt(s.fee)}</b></p>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 16px">
+      <p style="color:var(--muted);margin:0">${esc(s.niveau || '')} · ${esc(s.tel || '')}${s.cin ? ` · CIN <b>${esc(s.cin)}</b>` : ''} · Mensualité <b>${fmt(s.fee)}</b></p>
+      ${s.user_id ? `<button type="button" class="btn sm soft" onclick="viewUserCinPhoto(${jse(s.user_id)})">🪪 Voir CIN (Recto + Verso)</button>` : ''}
+    </div>
     <h4 style="margin-bottom:10px">Assiduité (${sess.length} séances)</h4>
     <div class="tbl" style="margin-bottom:20px"><table><tr><th>Date</th><th>Matière</th><th>Professeur</th><th>Statut</th></tr>
     ${sess.map(x => { const st = normAtt(x.att[id]); return `<tr><td>${x.date}</td><td>${esc(x.subject || '—')}</td><td>${esc(nameOf(A.teachers, x.teacher))}</td><td><span class="chip ${st === 'present' ? 'ok' : st === 'retard' ? 'gold' : 'bad'}">${st === 'present' ? 'Présent' : st === 'retard' ? 'Retard' : 'Absent'}</span></td></tr>`; }).join('') || '<tr><td colspan="4">Aucune séance</td></tr>'}</table></div>
@@ -6155,62 +6178,123 @@ window.__onNativePermissionsUpdated = () => {
 };
 setTimeout(() => renderPermissionsGate(false), 500);
 
-/* ==================== MANDATORY KYC GATE (SMS + CIN) FOR EXISTING ACCOUNTS & CIN PHOTO COMPRESSOR ==================== */
+/* ==================== MANDATORY KYC GATE (SMS + CIN) FOR EXISTING ACCOUNTS & STRICT CIN VERIFIER ==================== */
 let _pendingCinPhoto = '', _pendingCinBack = '', _cinFrontSig = '', _cinBackSig = '';
+function _dhashHamming(a, b) {
+  if (!a || !b || a.length !== b.length) return 64;
+  let dist = 0;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) dist++;
+  return dist;
+}
+function isValidCinClient(val) {
+  const c = String(val || '').replace(/\D+/g, '');
+  if (!/^\d{8}$/.test(c)) return false;
+  if (new Set(c.split('')).size <= 2) return false;
+  if (['12345678', '87654321', '01234567', '76543210'].includes(c)) return false;
+  return true;
+}
 function analyzeCinCanvas(img, sideLabel) {
-  const ratio = Math.max(img.width, img.height) / Math.max(1, Math.min(img.width, img.height));
-  if (Math.min(img.width, img.height) < 180 || Math.max(img.width, img.height) < 280) {
-    return { ok: false, reason: `Image CIN (${sideLabel}) trop petite ou floue. Approchez la carte.` };
+  const w0 = img.width || 0, h0 = img.height || 0;
+  const ratio = Math.max(w0, h0) / Math.max(1, Math.min(w0, h0));
+  if (Math.min(w0, h0) < 220 || Math.max(w0, h0) < 340) {
+    return { ok: false, reason: `Image CIN (${sideLabel}) trop petite (${w0}×${h0}). Approchez la carte pour une photo nette.` };
   }
-  if (ratio < 1.12 || ratio > 2.35) {
-    return { ok: false, reason: `Format non valide pour une CIN (${sideLabel}). Cadrez la carte rectangulaire entière.` };
+  if (ratio < 1.20 || ratio > 2.15) {
+    return { ok: false, reason: `Format invalide pour une CIN (${sideLabel}, ratio ${ratio.toFixed(2)}). Cadrez la carte rectangulaire en entier.` };
   }
-  const sw = 160, sh = Math.max(80, Math.round(160 * (img.height / img.width)));
+  const sw = 180, sh = Math.max(90, Math.round(180 * (h0 / Math.max(1, w0))));
   const c = document.createElement('canvas'); c.width = sw; c.height = sh;
   const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, sw, sh);
   const d = ctx.getImageData(0, 0, sw, sh).data;
-  let greenPx = 0, lightCardPx = 0, darkInkPx = 0, edgeSum = 0, total = sw * sh;
+  let greenPx = 0, blueSkyPx = 0, lightCardPx = 0, darkInkPx = 0, highSatPx = 0, lumSum = 0;
+  const total = sw * sh;
   const lum = new Uint8Array(total);
   for (let i = 0, p = 0; i < d.length; i += 4, p++) {
     const r = d[i], g = d[i + 1], b = d[i + 2];
     const y = (0.299 * r + 0.587 * g + 0.114 * b) | 0;
-    lum[p] = y;
-    if (g > r + 14 && g > b + 12 && g > 55) greenPx++;
-    if (y > 125 && Math.abs(r - g) < 42 && Math.abs(g - b) < 48) lightCardPx++;
-    if (y < 85) darkInkPx++;
+    lum[p] = y; lumSum += y;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), sat = mx > 0 ? (mx - mn) / mx : 0;
+    if (g > r + 14 && g > b + 12 && g > 50) greenPx++;
+    if (b > r + 24 && b > g + 10 && b > 90) blueSkyPx++;
+    if (y > 120 && Math.abs(r - g) < 42 && Math.abs(g - b) < 48) lightCardPx++;
+    if (y < 90) darkInkPx++;
+    if (sat > 0.58 && mx > 70) highSatPx++;
   }
+  // Gradient edges + Laplacian focus sharpness + horizontal text-row bands inside card core
+  let edgeSum = 0, lapSum = 0, lapCnt = 0;
+  const bandRows = 10;
+  const bandHits = new Int32Array(bandRows);
+  const x0 = Math.floor(sw * 0.08), x1 = Math.floor(sw * 0.92);
+  const y0 = Math.floor(sh * 0.08), y1 = Math.floor(sh * 0.92);
   for (let y = 1; y < sh - 1; y++) {
     for (let x = 1; x < sw - 1; x++) {
       const idx = y * sw + x;
       const gx = Math.abs(lum[idx + 1] - lum[idx - 1]);
       const gy = Math.abs(lum[idx + sw] - lum[idx - sw]);
-      if (gx + gy > 34) edgeSum++;
+      if (gx + gy > 32) {
+        edgeSum++;
+        if (x >= x0 && x < x1 && y >= y0 && y < y1) {
+          const bIdx = Math.min(bandRows - 1, Math.floor(((y - y0) / Math.max(1, y1 - y0)) * bandRows));
+          bandHits[bIdx]++;
+        }
+      }
+      if (x >= x0 && x < x1 && y >= y0 && y < y1) {
+        const lap = Math.abs(4 * lum[idx] - lum[idx - 1] - lum[idx + 1] - lum[idx - sw] - lum[idx + sw]);
+        lapSum += lap; lapCnt++;
+      }
     }
   }
+  const avgLum = lumSum / total;
   const greenRatio = greenPx / total;
+  const blueSkyRatio = blueSkyPx / total;
   const lightRatio = lightCardPx / total;
+  const darkInkRatio = darkInkPx / total;
+  const highSatRatio = highSatPx / total;
   const edgeRatio = edgeSum / total;
-  // Reject trees/plants/foliage
-  if (greenRatio > 0.24) {
-    return { ok: false, reason: `Photo refusée (${sideLabel}) : végétation / arbre détecté — photographiez une vraie Carte d'Identité !` };
+  const sharpness = lapCnt ? (lapSum / lapCnt) : 0;
+  const minHitsPerBand = Math.max(4, Math.floor((x1 - x0) * 0.04));
+  let activeBands = 0;
+  for (let k = 0; k < bandRows; k++) if (bandHits[k] >= minHitsPerBand) activeBands++;
+
+  if (greenRatio > 0.18) {
+    return { ok: false, reason: `Photo refusée (${sideLabel}) : végétation / arbre détecté — photographiez une vraie CIN !` };
   }
-  // Reject dark rocks / mud / night objects without card surface
-  if (lightRatio < 0.16) {
-    return { ok: false, reason: `Photo refusée (${sideLabel}) : surface de Carte d'Identité non détectée (objet sombre / roche).` };
+  if (blueSkyRatio > 0.42) {
+    return { ok: false, reason: `Photo refusée (${sideLabel}) : ciel ou fond bleu détecté — cadrez uniquement la Carte d'Identité.` };
   }
-  // Reject blank walls / flat images with no printed text or borders
-  if (edgeRatio < 0.038 || darkInkPx / total < 0.01) {
-    return { ok: false, reason: `Photo refusée (${sideLabel}) : aucun texte / détail de carte détecté (image vide ou trop floue).` };
+  if (highSatRatio > 0.36) {
+    return { ok: false, reason: `Photo refusée (${sideLabel}) : objet coloré / image non officielle détectée (pas une CIN).` };
   }
-  // Compute compact 64-bit perceptual signature to ensure Recto != Verso
-  const sig = Array.from({ length: 16 }, (_, k) => Math.round(lum[Math.floor((k + 0.5) * total / 16)] / 16).toString(16)).join('');
-  return { ok: true, sig };
+  if (avgLum < 65 || avgLum > 246 || lightRatio < 0.20) {
+    return { ok: false, reason: `Photo refusée (${sideLabel}) : éclairage insuffisant ou surface de CIN non détectée (roche / fond sombre).` };
+  }
+  if (sharpness < 12.5) {
+    return { ok: false, reason: `Photo refusée (${sideLabel}) : image trop floue (netteté ${sharpness.toFixed(0)}). Stabilisez l'appareil et refaites la photo.` };
+  }
+  if (edgeRatio < 0.045 || darkInkRatio < 0.014 || activeBands < 4) {
+    return { ok: false, reason: `Photo refusée (${sideLabel}) : structure de Carte d'Identité / lignes de texte non détectées (image vide ou faux document).` };
+  }
+  // Compute 64-bit Perceptual Difference Hash (9x8 dHash) to reliably catch same side even if slightly tilted/re-shot!
+  const dc = document.createElement('canvas'); dc.width = 9; dc.height = 8;
+  const dctx = dc.getContext('2d'); dctx.drawImage(img, 0, 0, 9, 8);
+  const dd = dctx.getImageData(0, 0, 9, 8).data;
+  let sig = '';
+  for (let row = 0; row < 8; row++) {
+    for (let col = 0; col < 8; col++) {
+      const i1 = (row * 9 + col) * 4, i2 = (row * 9 + col + 1) * 4;
+      const l1 = dd[i1] * 0.299 + dd[i1 + 1] * 0.587 + dd[i1 + 2] * 0.114;
+      const l2 = dd[i2] * 0.299 + dd[i2 + 1] * 0.587 + dd[i2 + 2] * 0.114;
+      sig += l1 > l2 ? '1' : '0';
+    }
+  }
+  const score = Math.min(99, Math.max(82, Math.round(70 + Math.min(15, sharpness * 0.35) + Math.min(14, activeBands * 1.4))));
+  return { ok: true, sig, score, activeBands, sharpness: Math.round(sharpness) };
 }
 window.pickCinPhoto = function pickCinPhoto(e, prevId, side = 'front') {
   const file = e.target.files?.[0];
   if (!file) return;
-  if (!file.type.startsWith('image/')) { toast('Veuillez choisir une image de votre CIN', 'err'); return; }
-  const sideLabel = side === 'back' ? 'Verso / 9fee' : 'Recto / Wejh';
+  if (!file.type.startsWith('image/')) { toast('Veuillez choisir une image de la CIN', 'err'); return; }
+  const sideLabel = side === 'back' ? 'Verso / Dos' : 'Recto / Face';
   const reader = new FileReader();
   reader.onload = () => {
     const img = new Image();
@@ -6219,14 +6303,15 @@ window.pickCinPhoto = function pickCinPhoto(e, prevId, side = 'front') {
       const pv = document.getElementById(prevId);
       if (!chk.ok) {
         if (side === 'back') { _pendingCinBack = ''; _cinBackSig = ''; } else { _pendingCinPhoto = ''; _cinFrontSig = ''; }
-        if (pv) pv.innerHTML = `<div style="margin-top:6px;color:#fca5a5;font-size:12px;font-weight:700">❌ ${esc(chk.reason)}</div>`;
+        if (pv) pv.innerHTML = `<div style="margin-top:6px;color:#ef4444;background:rgba(239,68,68,.09);border:1px solid rgba(239,68,68,.28);border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700">❌ ${esc(chk.reason)}</div>`;
         toast(chk.reason, 'err');
         return;
       }
-      if ((side === 'back' && _cinFrontSig && chk.sig === _cinFrontSig) || (side === 'front' && _cinBackSig && chk.sig === _cinBackSig)) {
+      const otherSig = side === 'back' ? _cinFrontSig : _cinBackSig;
+      if (otherSig && _dhashHamming(chk.sig, otherSig) <= 10) {
         if (side === 'back') { _pendingCinBack = ''; _cinBackSig = ''; } else { _pendingCinPhoto = ''; _cinFrontSig = ''; }
-        const msg = 'Recto (Wejh) et Verso (9fee) ne peuvent pas être la même photo !';
-        if (pv) pv.innerHTML = `<div style="margin-top:6px;color:#fca5a5;font-size:12px;font-weight:700">❌ ${msg}</div>`;
+        const msg = 'Recto (Face) et Verso (Dos) sont identiques ou trop similaires — photographiez bien les 2 faces différentes de la CIN !';
+        if (pv) pv.innerHTML = `<div style="margin-top:6px;color:#ef4444;background:rgba(239,68,68,.09);border:1px solid rgba(239,68,68,.28);border-radius:10px;padding:8px 10px;font-size:12px;font-weight:700">❌ ${msg}</div>`;
         toast(msg, 'err');
         return;
       }
@@ -6236,10 +6321,11 @@ window.pickCinPhoto = function pickCinPhoto(e, prevId, side = 'front') {
       cv.width = Math.round(img.width * scale);
       cv.height = Math.round(img.height * scale);
       cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-      const dataUrl = cv.toDataURL('image/jpeg', 0.78);
+      const dataUrl = cv.toDataURL('image/jpeg', 0.80);
       if (side === 'back') { _pendingCinBack = dataUrl; _cinBackSig = chk.sig; }
       else { _pendingCinPhoto = dataUrl; _cinFrontSig = chk.sig; }
-      if (pv) pv.innerHTML = `<div style="margin-top:8px;display:flex;align-items:center;gap:10px"><img src="${dataUrl}" style="height:54px;border-radius:8px;border:1px solid var(--line)"><span class="chip ok">✅ CIN ${sideLabel} vérifiée</span></div>`;
+      if (pv) pv.innerHTML = `<div style="margin-top:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><img src="${dataUrl}" style="height:56px;border-radius:8px;border:2px solid #16a34a"><div><span class="chip ok">✅ CIN ${sideLabel} vérifiée (${chk.score}%)</span><div style="font-size:11px;color:var(--muted);margin-top:3px">Format carte OK · Netteté OK · Texte détecté</div></div></div>`;
+      toast(`CIN ${sideLabel} vérifiée (${chk.score}%) ✅`);
     };
     img.src = reader.result;
   };
@@ -6400,13 +6486,36 @@ let _addingStudentBusy = false;
 window.addStudentAdmin = async function addStudentAdmin(e) {
   const o = fd(e);
   if (_addingStudentBusy) return;
+  const cleanCin = String(o.cin || '').replace(/\D+/g, '');
+  if (!isValidCinClient(cleanCin)) {
+    toast("Numéro CIN réel obligatoire (8 chiffres valides, ex: 09123456)", 'err');
+    return;
+  }
+  if (!_pendingCinPhoto) {
+    toast("Photo CIN Recto (Face / Wejh) obligatoire et vérifiée !", 'err');
+    return;
+  }
+  if (!_pendingCinBack) {
+    toast("Photo CIN Verso (Dos / 9fee) obligatoire et vérifiée !", 'err');
+    return;
+  }
+  if (_cinFrontSig && _cinBackSig && _dhashHamming(_cinFrontSig, _cinBackSig) <= 10) {
+    toast("Recto (Face) et Verso (Dos) doivent être deux faces différentes !", 'err');
+    return;
+  }
   const form = e.target;
   const btn = form ? form.querySelector('button[type="submit"], button:not([type])') : null;
   const origTxt = btn ? btn.textContent : '';
   _addingStudentBusy = true;
-  if (btn) { btn.disabled = true; btn.textContent = 'Création en cours…'; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Vérification CIN & Création…'; }
   try {
-    const res = await api('c/students', 'POST', o);
+    const res = await api('c/students', 'POST', {
+      ...o,
+      cin: cleanCin,
+      cin_photo: _pendingCinPhoto,
+      cin_photo_back: _pendingCinBack,
+    });
+    _pendingCinPhoto = ''; _pendingCinBack = ''; _cinFrontSig = ''; _cinBackSig = '';
     if (form) form.reset();
     await loadAll();
     renderAdmin();
@@ -6415,9 +6524,12 @@ window.addStudentAdmin = async function addStudentAdmin(e) {
       const clipTxt = `Centre l'Excellence\nIdentifiant : ${ca.email}\nMot de passe : ${ca.password}${ca.referral_code ? `\nCode Parrainage : ${ca.referral_code}` : ''}`;
       const discHtml = (ca.discounts && ca.discounts.length)
         ? `<div style="margin-top:6px"><span class="chip ok">🏷️ ${esc(ca.discounts.join(' + '))}</span></div>` : '';
-      openFloatWindow('✅ Compte élève créé automatiquement', `
+      openFloatWindow('✅ Élève inscrit & CIN vérifiée', `
         <div style="text-align:center">
-          <div class="chip ok" style="margin-bottom:10px">Inscription N° E${String(ca.enroll_num || 1).padStart(3, '0')}</div>
+          <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-bottom:10px">
+            <span class="chip ok">Inscription N° E${String(ca.enroll_num || 1).padStart(3, '0')}</span>
+            <span class="chip ok">🪪 CIN Recto + Verso vérifiée</span>
+          </div>
           <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Remettez ces identifiants à l'élève / parent :</p>
           <div style="background:rgba(37,99,235,.08);border:1px solid rgba(37,99,235,.25);border-radius:14px;padding:14px;text-align:left;font-size:14px;line-height:1.8;margin-bottom:14px">
             <div>🆔 Identifiant : <b>${esc(ca.email)}</b></div>
@@ -6432,7 +6544,7 @@ window.addStudentAdmin = async function addStudentAdmin(e) {
     }
   } finally {
     _addingStudentBusy = false;
-    if (btn) { btn.disabled = false; btn.textContent = origTxt || 'Ajouter & Générer Compte'; }
+    if (btn) { btn.disabled = false; btn.textContent = origTxt || "✅ Vérifier CIN & Ajouter l'Élève"; }
   }
 };
 

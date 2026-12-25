@@ -713,20 +713,22 @@ def get_user_class_groups(u):
     return out
 
 
-def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0, phone_verified=0, cin='', cin_photo='', contact_email=''):
+def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0, phone_verified=0, cin='', cin_photo='', contact_email='', cin_photo_back='', cin_status=''):
     salt = secrets.token_hex(16)
     uid = uuid.uuid4().hex[:10]
     enc_p = enc_text(_norm_tn_phone(phone)) if phone else ''
     enc_c = enc_text(clean(cin, 20)) if cin else ''
     enc_cp = enc_text(cin_photo) if cin_photo else ''
+    enc_cb = enc_text(cin_photo_back) if cin_photo_back else ''
     enc_pw = enc_text(pw) if pw else ''
     ce = clean(contact_email, 120).lower()
+    cst = clean(cin_status, 20)
     blk_i = 1 if blocked else 0
     own_i = 1 if is_owner else 0
     pv_i = 1 if (role == 'admin' or phone_verified) else 0
     db.execute(
-        f'INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email, pw_enc) VALUES(?,?,?,?,?,?,?,{blk_i},?,{own_i},{pv_i},?,?,?,?)',
-        (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), enc_p, enc_c, enc_cp, ce, enc_pw)
+        f'INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email, pw_enc, cin_photo_back, cin_status) VALUES(?,?,?,?,?,?,?,{blk_i},?,{own_i},{pv_i},?,?,?,?,?,?)',
+        (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), enc_p, enc_c, enc_cp, ce, enc_pw, enc_cb, cst)
     )
     db.commit()
     return uid
@@ -1000,16 +1002,41 @@ def validate_cin_image(data_url, side='recto'):
         raw = base64.b64decode(b64, validate=False)
     except Exception:
         return False, f"Photo CIN ({side}) corrompue."
-    if len(raw) < 6000:
-        return False, f"Photo CIN ({side}) trop petite ou vide. Photographiez clairement la vraie carte d'identité."
+    if len(raw) < 9000:
+        return False, f"Photo CIN ({side}) trop petite ou vide ({len(raw)} octets). Photographiez clairement la vraie carte d'identité."
     w, h = _img_dimensions(raw)
     if w > 0 and h > 0:
-        if min(w, h) < 160 or max(w, h) < 260:
-            return False, f"Résolution CIN ({side}) trop faible ({w}×{h}). Prenez une photo nette de la carte."
+        if min(w, h) < 200 or max(w, h) < 320:
+            return False, f"Résolution CIN ({side}) trop faible ({w}×{h}). Approchez l'appareil pour une photo nette."
         ratio = max(w, h) / max(1, min(w, h))
-        if ratio < 1.12 or ratio > 2.35:
-            return False, f"Format non reconnu comme Carte d'Identité ({side}). Cadrez la carte rectangulaire en entier."
-    return True, hashlib.sha256(raw).hexdigest()
+        if ratio < 1.18 or ratio > 2.20:
+            return False, f"Format non reconnu comme Carte d'Identité ({side}, ratio {ratio:.2f}). Cadrez la carte rectangulaire en entier."
+        density = len(raw) / float(w * h)
+        if density < 0.015:
+            return False, f"Photo CIN ({side}) vide ou sans détail (surface unie détectée). Photographiez la vraie CIN."
+    return True, {
+        'hash': hashlib.sha256(raw).hexdigest(),
+        'size': len(raw),
+        'w': w,
+        'h': h,
+        'sample': raw[64:1024],
+    }
+
+
+def validate_cin_pair(front_url, back_url):
+    ok_f, res_f = validate_cin_image(front_url, 'Recto / Face')
+    if not ok_f:
+        return False, res_f
+    ok_b, res_b = validate_cin_image(back_url, 'Verso / Dos')
+    if not ok_b:
+        return False, res_b
+    if res_f['hash'] == res_b['hash']:
+        return False, "La photo CIN Recto (Face) et Verso (Dos) ne peuvent pas être identiques !"
+    if (res_f['w'] == res_b['w'] and res_f['h'] == res_b['h']
+            and abs(res_f['size'] - res_b['size']) < 90
+            and res_f['sample'] == res_b['sample']):
+        return False, "Les photos CIN Recto et Verso semblent identiques — photographiez bien les deux faces différentes !"
+    return True, (res_f['hash'], res_b['hash'])
 
 
 def log_audit(actor, action, detail='', ip=''):
@@ -2337,14 +2364,14 @@ class H(BaseHTTPRequestHandler):
                 ok_f, res_f = validate_cin_image(cin_photo, 'Recto / Wejh')
                 if not ok_f:
                     return self.send(400, {'error': res_f})
-                h_front = res_f
+                h_front = res_f['hash']
             elif not existing_photo:
                 return self.send(400, {'error': "Photo CIN Recto (Wejh) obligatoire"})
             if cin_photo_back:
                 ok_b, res_b = validate_cin_image(cin_photo_back, 'Verso / 9fee')
                 if not ok_b:
                     return self.send(400, {'error': res_b})
-                h_back = res_b
+                h_back = res_b['hash']
             elif not existing_back:
                 return self.send(400, {'error': "Photo CIN Verso (9fee) obligatoire"})
             if h_front and h_back and h_front == h_back:
@@ -3841,10 +3868,17 @@ class H(BaseHTTPRequestHandler):
                     niveau = clean(b.get('niveau'), 60)
                     tel = clean(b.get('tel'), 30)
                     cin = re.sub(r'\D+', '', str(b.get('cin') or '').strip())
+                    cin_photo = sanitize_cin_photo(b.pop('cin_photo', ''))
+                    cin_photo_back = sanitize_cin_photo(b.pop('cin_photo_back', ''))
                     if len(nom) < 2:
                         return self.send(400, {'error': "Nom et prénom de l'élève obligatoires (2 caractères min.)"})
                     if not niveau:
-                        return self.send(400, {'error': 'Veuillez sélectionner le niveau / branche de l\'élève'})
+                        return self.send(400, {'error': "Veuillez sélectionner le niveau / branche de l'élève"})
+                    if not valid_cin(cin):
+                        return self.send(400, {'error': "Numéro de Carte d'Identité (CIN) réel obligatoire (8 chiffres valides)"})
+                    ok_cin, err_cin = validate_cin_pair(cin_photo, cin_photo_back)
+                    if not ok_cin:
+                        return self.send(400, {'error': err_cin})
                     b['nom'] = nom
                     b['niveau'] = niveau
                     b['tel'] = tel
@@ -3884,7 +3918,11 @@ class H(BaseHTTPRequestHandler):
                     uid = None
                     for _attempt in range(3):
                         try:
-                            uid = add_user(login_email, nom or login_email, 'client', None, auto_pw, phone=tel, phone_verified=1 if tel else 0, cin=cin)
+                            uid = add_user(
+                                login_email, nom or login_email, 'client', None, auto_pw,
+                                phone=tel, phone_verified=1 if tel else 0,
+                                cin=cin, cin_photo=cin_photo, cin_photo_back=cin_photo_back, cin_status='approved'
+                            )
                             break
                         except Exception as _ue:
                             if 'unique' in str(_ue).lower() or 'users_email_key' in str(_ue).lower():
@@ -3896,8 +3934,11 @@ class H(BaseHTTPRequestHandler):
                     b['user_id'] = uid
                     b['parent_email'] = login_email
                     b['cin'] = cin
+                    b['has_cin'] = True
+                    b['cin_verified'] = True
                     b['my_referral_code'] = user_referral_code(uid)
                     saved_stu = put('students', b)
+                    log_audit(u, 'student_create', f"Élève {nom} (CIN {cin} Recto+Verso vérifiée & chiffrée AES-256)")
                     if referrer:
                         bonus_dt = num(site().get('referral_bonus_dt'), 15.0)
                         put('referrals', {
@@ -3918,7 +3959,7 @@ class H(BaseHTTPRequestHandler):
                                '#/account', user_id=uid, skip_push=True)
                     except Exception:
                         pass
-                    return self.send(200, {**saved_stu, 'created_account': {'email': login_email, 'password': auto_pw, 'enroll_num': enroll_num, 'referral_code': user_referral_code(uid), 'discounts': applied_discounts}})
+                    return self.send(200, {**saved_stu, 'created_account': {'email': login_email, 'password': auto_pw, 'enroll_num': enroll_num, 'referral_code': user_referral_code(uid), 'discounts': applied_discounts, 'cin_verified': True}})
                 elif kind == 'products':
                     b['price'] = num(b.get('price'))
                     b['stock'] = int(num(b.get('stock')))
