@@ -1,5 +1,5 @@
 """Centre l'Excellence - Modern Web App Server (Python stdlib + SQLite, local & Vercel ready)."""
-import base64, hashlib, hmac, json, mimetypes, os, re, secrets, smtplib, sqlite3, ssl, threading, time, urllib.error, urllib.parse, urllib.request, uuid
+import base64, hashlib, hmac, json, mimetypes, os, re, secrets, smtplib, sqlite3, ssl, threading, time, traceback, urllib.error, urllib.parse, urllib.request, uuid
 from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -896,6 +896,11 @@ def restore_snapshot(snap):
 
 def num(x, d=0.0):
     try:
+        if isinstance(x, str):
+            s = x.strip().replace(' ', '').replace(',', '.')
+            if not s:
+                return d
+            return float(s)
         return float(x)
     except (TypeError, ValueError):
         return d
@@ -1503,13 +1508,13 @@ def send_fcm_data(data_map, user_id=None, role=None):
         return 0
 
 
-def notify(title, body, link='', role=None, user_id=None, nid=None):
+def notify(title, body, link='', role=None, user_id=None, nid=None, skip_push=False):
     is_demo = bool(nid)
     nid = nid or uuid.uuid4().hex[:10]
     db.execute('INSERT OR IGNORE INTO notifications VALUES(?,?,?,?,?,?,0,?)',
                (nid, user_id, role, title, body, link, now_iso()))
     db.commit()
-    if not is_demo:
+    if not is_demo and not skip_push:
         send_fcm_data({'type': 'notification', 'title': title, 'body': body, 'link': link or '#/'}, user_id=user_id, role=role)
         send_web_push(title, body, link or '#/', user_id=user_id, role=role)
 
@@ -2163,8 +2168,9 @@ class H(BaseHTTPRequestHandler):
             try:
                 self.route(method, p)
             except Exception as e:
-                print('ERR', e)
-                self.send(500, {'error': 'Erreur serveur'})
+                print('ERR', method, p.path, type(e).__name__, e)
+                traceback.print_exc()
+                self.send(500, {'error': f'Erreur serveur ({type(e).__name__})'})
             finally:
                 if USE_SUPABASE:
                     db.close_conn()
@@ -2782,18 +2788,42 @@ class H(BaseHTTPRequestHandler):
             def _is_online_user(uid=None, role=None):
                 cutoff = now_t - 95
                 if role:
-                    return bool(db.execute('SELECT 1 FROM presence WHERE role=? AND last_seen>?', (role, cutoff)).fetchone()
-                                or db.execute('SELECT 1 FROM push_subs WHERE role=?', (role,)).fetchone()
-                                or db.execute('SELECT 1 FROM fcm_tokens WHERE role=?', (role,)).fetchone())
-                return bool(db.execute('SELECT 1 FROM presence WHERE user_id=? AND last_seen>?', (uid, cutoff)).fetchone()
-                            or db.execute('SELECT 1 FROM push_subs WHERE user_id=?', (uid,)).fetchone()
-                            or db.execute('SELECT 1 FROM fcm_tokens WHERE user_id=?', (uid,)).fetchone())
+                    r_on = db.execute(
+                        'SELECT (EXISTS(SELECT 1 FROM presence WHERE role=? AND last_seen>?) '
+                        'OR EXISTS(SELECT 1 FROM push_subs WHERE role=?) '
+                        'OR EXISTS(SELECT 1 FROM fcm_tokens WHERE role=?)) AS ok',
+                        (role, cutoff, role, role)
+                    ).fetchone()
+                    return bool(r_on and r_on['ok'])
+                r_on = db.execute(
+                    'SELECT (EXISTS(SELECT 1 FROM presence WHERE user_id=? AND last_seen>?) '
+                    'OR EXISTS(SELECT 1 FROM push_subs WHERE user_id=?) '
+                    'OR EXISTS(SELECT 1 FROM fcm_tokens WHERE user_id=?)) AS ok',
+                    (uid, cutoff, uid, uid)
+                ).fetchone()
+                return bool(r_on and r_on['ok'])
 
-            def _expire_stale_calls(t_now):
+            def _expire_stale_calls(t_now, force=False):
+                global _LAST_CALL_PRUNE
+                if not force and (t_now - _LAST_CALL_PRUNE) < 8.0:
+                    return
+                _LAST_CALL_PRUNE = t_now
                 # Active calls poll every 2s; >22s without heartbeat means dead/closed tab -> auto-close so never ghost-busy!
                 db.execute("UPDATE calls SET status='answered', ended_at=updated WHERE status='active' AND updated<?", (t_now - 22,))
                 db.execute("UPDATE calls SET status='missed', ended_at=? WHERE status='ringing' AND updated<?", (t_now, t_now - 50))
                 db.execute("UPDATE calls SET status='busy', ended_at=? WHERE status='waiting' AND updated<?", (t_now, t_now - 25))
+
+            def _notify_promoted_call(nxt):
+                if not nxt:
+                    return
+                def _pf():
+                    send_fcm_data({'type': 'incoming_call', 'call_id': nxt['id'], 'caller_name': nxt['name'], 'thread': nxt['thread']}, role='admin')
+                def _pw():
+                    send_web_push(f"📞 Appel en attente — {nxt['name']}", 'Appel vocal prêt — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': nxt['id']})
+                ex_p = ThreadPoolExecutor(max_workers=2)
+                f1, f2 = ex_p.submit(_pf), ex_p.submit(_pw)
+                futures_wait([f1, f2], timeout=1.2)
+                ex_p.shutdown(wait=False)
 
             def _promote_waiting_call(t_now):
                 has_live = db.execute("SELECT 1 FROM calls WHERE status IN ('active','ringing') AND updated>?", (t_now - 22,)).fetchone()
@@ -2804,12 +2834,11 @@ class H(BaseHTTPRequestHandler):
                     return None
                 db.execute("UPDATE calls SET status='ringing', updated=? WHERE id=?", (t_now, nxt['id']))
                 db.commit()
-                send_fcm_data({'type': 'incoming_call', 'call_id': nxt['id'], 'caller_name': nxt['name'], 'thread': nxt['thread']}, role='admin')
-                send_web_push(f"📞 Appel en attente — {nxt['name']}", 'Appel vocal prêt — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': nxt['id']})
+                _notify_promoted_call(nxt)
                 return nxt
 
             if m == 'POST' and path == 'call/start':
-                _expire_stale_calls(now_t)
+                _expire_stale_calls(now_t, force=False)
                 b = self.body()
                 offer = clean(b.get('offer'), 30000)
                 if not offer:
@@ -2829,9 +2858,8 @@ class H(BaseHTTPRequestHandler):
                         return self.send(409, {'error': f"{target['name']} est hors ligne (déconnecté). Un avis d'appel manqué a été laissé dans le chat.", 'offline': True})
                     initiator, name = 'admin', target['name']
                 else:
-                    # Clean up any stale call from THIS same caller first so they are never ghost-blocked by themselves
-                    db.execute("UPDATE calls SET status='answered', ended_at=? WHERE thread=? AND status='active'", (now_t, u['id']))
-                    db.execute("UPDATE calls SET status='missed', ended_at=? WHERE thread=? AND status IN ('ringing','waiting')", (now_t, u['id']))
+                    # Clean up any stale call from THIS same caller in 1 single query
+                    db.execute("UPDATE calls SET status=CASE WHEN status='active' THEN 'answered' ELSE 'missed' END, ended_at=? WHERE thread=? AND status IN ('active','ringing','waiting')", (now_t, u['id']))
                     # Check if Admin is already in another live active call -> put caller in WAITING queue!
                     busy_row = db.execute("SELECT id FROM calls WHERE status='active' AND thread!=? AND updated>?", (u['id'], now_t - 22)).fetchone()
                     if busy_row:
@@ -2864,22 +2892,35 @@ class H(BaseHTTPRequestHandler):
                             send_web_push("📞 Appel vocal — Centre l'Excellence", 'Le centre vous appelle — Appuyez pour répondre', '#/account', user_id=thread, extra={'type': 'incoming_call', 'call_id': cid})
                     ex_p = ThreadPoolExecutor(max_workers=2)
                     f1, f2 = ex_p.submit(_push_fcm), ex_p.submit(_push_web)
-                    futures_wait([f1, f2], timeout=2.5)
+                    futures_wait([f1, f2], timeout=1.5)
                     ex_p.shutdown(wait=False)
                 return self.send(200, {'ok': 1, 'id': cid, 'waiting': is_waiting})
 
             if m == 'GET' and path == 'call/poll':
-                _expire_stale_calls(now_t)
                 cid = clean(q.get('id'), 20)
+                if USE_SUPABASE:
+                    res = db.rpc('ce_call_poll', {
+                        'p_uid': u['id'], 'p_role': u['role'], 'p_cid': cid, 'p_now': now_t
+                    })
+                    if res.get('promoted'):
+                        _notify_promoted_call(res['promoted'])
+                    if cid:
+                        if not res.get('found'):
+                            return self.send(404, {'error': 'Appel introuvable'})
+                        out_p = {'call': res.get('call')}
+                        if u['role'] == 'admin' and res.get('waiting_calls') is not None:
+                            out_p['waiting_calls'] = res.get('waiting_calls') or []
+                        return self.send(200, out_p)
+                    return self.send(200, {'incoming': res.get('incoming') or []})
+                _expire_stale_calls(now_t, force=False)
                 if cid:
                     row = db.execute('SELECT * FROM calls WHERE id=?', (cid,)).fetchone()
                     if not _call_allowed(row):
                         return self.send(404, {'error': 'Appel introuvable'})
-                    if row['status'] in ('ringing', 'active', 'waiting'):
+                    if row['status'] in ('ringing', 'active', 'waiting') and (now_t - float(row['updated'] or 0)) >= 3.0:
                         db.execute('UPDATE calls SET updated=? WHERE id=?', (now_t, cid))
                         db.commit()
                     if row['status'] == 'waiting':
-                        # Auto-promote if admin finished previous call
                         promoted = _promote_waiting_call(now_t)
                         if promoted and promoted['id'] == cid:
                             row = db.execute('SELECT * FROM calls WHERE id=?', (cid,)).fetchone()
@@ -2897,7 +2938,6 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {'incoming': [_call_view(r) for r in rows]})
 
             if m == 'POST' and path == 'call/answer':
-                _expire_stale_calls(now_t)
                 b = self.body()
                 row = db.execute('SELECT * FROM calls WHERE id=?', (clean(b.get('id'), 20),)).fetchone()
                 if not _call_allowed(row) or row['status'] not in ('ringing', 'waiting'):
@@ -2905,7 +2945,7 @@ class H(BaseHTTPRequestHandler):
                 if (u['role'] == 'admin') == (row['initiator'] == 'admin'):
                     return self.send(400, {'error': 'Vous ne pouvez pas répondre à votre propre appel'})
                 # If Admin answers a waiting call while in another call, cleanly end the previous active call
-                if u['role'] == 'admin':
+                if u['role'] == 'admin' and row['status'] == 'waiting':
                     db.execute("UPDATE calls SET status='answered', ended_at=?, updated=? WHERE status='active' AND id!=?", (now_t, now_t, row['id']))
                 db.execute("UPDATE calls SET answer=?, status='active', answered_at=?, updated=? WHERE id=?", (clean(b.get('answer'), 30000), now_t, now_t, row['id']))
                 db.commit()
@@ -3801,6 +3841,13 @@ class H(BaseHTTPRequestHandler):
                     niveau = clean(b.get('niveau'), 60)
                     tel = clean(b.get('tel'), 30)
                     cin = re.sub(r'\D+', '', str(b.get('cin') or '').strip())
+                    if len(nom) < 2:
+                        return self.send(400, {'error': "Nom et prénom de l'élève obligatoires (2 caractères min.)"})
+                    if not niveau:
+                        return self.send(400, {'error': 'Veuillez sélectionner le niveau / branche de l\'élève'})
+                    b['nom'] = nom
+                    b['niveau'] = niveau
+                    b['tel'] = tel
                     ref_code = clean(b.pop('referral_code', ''), 30).upper()
                     promo_code = clean(b.pop('promo_code', ''), 40).upper()
                     b.pop('email', None)
@@ -3832,9 +3879,20 @@ class H(BaseHTTPRequestHandler):
                     b['fee'] = fee_val
                     enroll_num = next_enroll_num()
                     b['enroll_num'] = enroll_num
-                    login_email = make_excellence_email(nom)
                     auto_pw = generate_student_password(niveau, enroll_num)
-                    uid = add_user(login_email, nom or login_email, 'client', None, auto_pw, phone=tel, phone_verified=1 if tel else 0, cin=cin)
+                    login_email = make_excellence_email(nom)
+                    uid = None
+                    for _attempt in range(3):
+                        try:
+                            uid = add_user(login_email, nom or login_email, 'client', None, auto_pw, phone=tel, phone_verified=1 if tel else 0, cin=cin)
+                            break
+                        except Exception as _ue:
+                            if 'unique' in str(_ue).lower() or 'users_email_key' in str(_ue).lower():
+                                login_email = make_excellence_email(f"{nom} {secrets.token_hex(2)}")
+                                continue
+                            raise
+                    if not uid:
+                        return self.send(500, {'error': "Impossible de générer un identifiant unique, réessayez."})
                     b['user_id'] = uid
                     b['parent_email'] = login_email
                     b['cin'] = cin
@@ -3848,12 +3906,18 @@ class H(BaseHTTPRequestHandler):
                             'referred_id': uid, 'referred_name': nom, 'student_id': saved_stu['id'],
                             'bonus_dt': bonus_dt, 'status': 'en_attente',
                         })
-                        notify("🎉 Nouveau parrainage validé !",
-                               f"Merci {referrer['name']} ! {nom} s'est inscrit avec votre code {ref_code}. Un bonus de {bonus_dt:g} DT a été enregistré sur votre compte.",
-                               '#/account', user_id=referrer['id'])
-                    notify("Bienvenue sur Centre l'Excellence",
-                           f"Votre compte a été créé par l'administration. Identifiant : {login_email}",
-                           '#/account', user_id=uid)
+                        try:
+                            notify("🎉 Nouveau parrainage validé !",
+                                   f"Merci {referrer['name']} ! {nom} s'est inscrit avec votre code {ref_code}. Un bonus de {bonus_dt:g} DT a été enregistré sur votre compte.",
+                                   '#/account', user_id=referrer['id'])
+                        except Exception:
+                            pass
+                    try:
+                        notify("Bienvenue sur Centre l'Excellence",
+                               f"Votre compte a été créé par l'administration. Identifiant : {login_email}",
+                               '#/account', user_id=uid, skip_push=True)
+                    except Exception:
+                        pass
                     return self.send(200, {**saved_stu, 'created_account': {'email': login_email, 'password': auto_pw, 'enroll_num': enroll_num, 'referral_code': user_referral_code(uid), 'discounts': applied_discounts}})
                 elif kind == 'products':
                     b['price'] = num(b.get('price'))

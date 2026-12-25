@@ -4870,10 +4870,12 @@ boot();
 const RTC_CFG = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
     { urls: 'turn:global.relay.metered.ca:443', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
     { urls: 'turn:global.relay.metered.ca:443?transport=tcp', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
   ],
-  iceCandidatePoolSize: 6,
+  iceCandidatePoolSize: 8,
 };
 let CALL = null;
 const CALL_DISMISSED = new Set();
@@ -5127,10 +5129,25 @@ function callTimerText() {
   return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
 }
 function applySpeakerMode(on) {
-  if (CALL) CALL.speaker = !!on;
+  const want = !!on;
+  if (CALL) CALL.speaker = want;
+  const audio = document.getElementById('call-audio');
   if (window.ExcellenceNative && typeof window.ExcellenceNative.setSpeakerMode === 'function') {
-    try { window.ExcellenceNative.setSpeakerMode(!!on); } catch {}
+    try { window.ExcellenceNative.setSpeakerMode(want); } catch {}
+    return true;
   }
+  // Browser fallback: switch audio output sink when supported (Chrome/Edge Android & Desktop)
+  if (audio && typeof audio.setSinkId === 'function' && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+    navigator.mediaDevices.enumerateDevices().then(devs => {
+      const outs = devs.filter(d => d.kind === 'audiooutput');
+      if (!outs.length) return;
+      const target = want
+        ? (outs.find(d => /speaker|haut|loud/i.test(d.label || '')) || outs[outs.length - 1])
+        : (outs.find(d => /earpiece|communications|headset|bluetooth|default/i.test(d.label || '')) || outs[0]);
+      if (target && target.deviceId) audio.setSinkId(target.deviceId).catch(() => {});
+    }).catch(() => {});
+  }
+  return false;
 }
 function resetNativeAudio() {
   if (window.ExcellenceNative && typeof window.ExcellenceNative.resetAudioMode === 'function') {
@@ -5139,9 +5156,17 @@ function resetNativeAudio() {
 }
 function toggleSpeakerCall() {
   if (!CALL) return;
-  applySpeakerMode(!CALL.speaker);
-  renderCallUi(CALL.connected ? ('En communication · ' + callTimerText()) : 'Appel en cours…');
-  toast(CALL.speaker ? 'Haut-parleur activé' : 'Mode écouteur normal');
+  const next = !CALL.speaker;
+  applySpeakerMode(next);
+  // Update button immediately in place for zero-flicker feel
+  const btn = document.getElementById('call-spk-btn');
+  if (btn) {
+    btn.className = 'call-round ' + (next ? 'spk-on' : 'soft');
+    btn.innerHTML = `<span>${next ? '🔊' : '🔈'}</span><small>${next ? 'HP Actif' : 'Haut-parleur'}</small>`;
+  } else {
+    renderCallUi(CALL.connected ? ('En communication · ' + callTimerText()) : 'Appel en cours…');
+  }
+  toast(next ? '🔊 Haut-parleur activé' : '🔈 Mode écouteur normal');
 }
 function toggleRecordCall() {
   if (!CALL || !CALL.connected || !U || U.role !== 'admin') return;
@@ -5211,7 +5236,7 @@ function renderCallUi(status) {
     ? `<button class="call-round ${CALL.muted ? 'muted' : 'soft'}" onclick="toggleMuteCall()" title="${CALL.muted ? 'Activer le micro' : 'Couper le micro'}">
          <span>${CALL.muted ? '🔇' : '🎙️'}</span><small>${CALL.muted ? 'Muet' : 'Micro'}</small>
        </button>` : '';
-  const spkBtn = `<button class="call-round ${CALL.speaker ? 'spk-on' : 'soft'}" onclick="toggleSpeakerCall()" title="Basculer écouteur / haut-parleur">
+  const spkBtn = `<button id="call-spk-btn" class="call-round ${CALL.speaker ? 'spk-on' : 'soft'}" onclick="toggleSpeakerCall()" title="Basculer écouteur / haut-parleur">
       <span>${CALL.speaker ? '🔊' : '🔈'}</span><small>${CALL.speaker ? 'HP Actif' : 'Haut-parleur'}</small>
     </button>`;
   const recBtn = (isLive && isAdm)
@@ -5242,13 +5267,14 @@ function renderCallUi(status) {
       </button>
     </div>`, isLive ? 'En communication' : (CALL.waiting ? 'En attente' : 'Appel vocal'));
 }
-function waitIceComplete(pc, ms = 1100) {
+function waitIceComplete(pc, ms = 700) {
   return new Promise(res => {
     if (pc.iceGatheringState === 'complete') return res();
-    let settled = false, hasRelay = false;
+    let settled = false, hasRelay = false, hasSrflx = false, srflxTimer = null;
     const finish = () => {
       if (settled) return;
       settled = true;
+      if (srflxTimer) clearTimeout(srflxTimer);
       pc.removeEventListener('icegatheringstatechange', chk);
       pc.removeEventListener('icecandidate', onCand);
       res();
@@ -5257,9 +5283,14 @@ function waitIceComplete(pc, ms = 1100) {
     const onCand = ev => {
       if (!ev.candidate) { finish(); return; }
       const c = ev.candidate.candidate || '';
+      if (c.includes('srflx') && !hasSrflx) {
+        hasSrflx = true;
+        if (hasRelay) { setTimeout(finish, 40); return; }
+        srflxTimer = setTimeout(finish, 320);
+      }
       if (c.includes('relay') && !hasRelay) {
         hasRelay = true;
-        setTimeout(finish, 60);
+        setTimeout(finish, hasSrflx ? 40 : 120);
       }
     };
     pc.addEventListener('icegatheringstatechange', chk);
@@ -5284,6 +5315,8 @@ function markCallConnected() {
   if (!CALL || CALL.connected) return;
   stopRingtone(); stopCallVibration(); clearSwCallNotif(); acquireWakeLock();
   applySpeakerMode(!!CALL.speaker);
+  setTimeout(() => { if (CALL && CALL.connected) applySpeakerMode(!!CALL.speaker); }, 350);
+  setTimeout(() => { if (CALL && CALL.connected) applySpeakerMode(!!CALL.speaker); }, 950);
   CALL.waiting = false;
   CALL.connected = true;
   CALL.startedAt = CALL.startedAt || Date.now();
@@ -5303,6 +5336,8 @@ async function newCallPeer() {
     audio.muted = false;
     audio.volume = 1.0;
     audio.play().catch(() => {});
+    // Re-enforce selected speaker/earpiece route right after WebRTC audio track begins playing
+    if (CALL) applySpeakerMode(!!CALL.speaker);
     // Audio stream arrived -> mark connected immediately instead of staying stuck on "Connexion..."
     markCallConnected();
   };
@@ -5429,12 +5464,12 @@ async function startVoiceCall(threadId = '', name = '') {
       } catch {} finally {
         _busyPoll = false;
         if (CALL) {
-          // Ultra-fast 400ms poll while ringing so answer is detected almost instantly, 2000ms once connected!
-          CALL.poll = setTimeout(pollCallerOnce, (!CALL.connected && !CALL.waiting) ? 400 : 2000);
+          // Ultra-fast 300ms poll while ringing (single-RPC ~170ms on Supabase!), 2500ms once connected!
+          CALL.poll = setTimeout(pollCallerOnce, (!CALL.connected && !CALL.waiting) ? 300 : 2500);
         }
       }
     };
-    CALL.poll = setTimeout(pollCallerOnce, 500);
+    CALL.poll = setTimeout(pollCallerOnce, 250);
   } catch (e) {
     cleanupCall(); callOverlay('');
     if (!String(e?.message || '').includes('hors ligne')) {
@@ -5640,7 +5675,7 @@ async function testWebPushNow() {
   else toast('Aucun appareil abonné (autorisez les notifications puis réessayez)', 'err');
 }
 
-setInterval(pollIncomingCall, 2000);
+setInterval(pollIncomingCall, 2200);
 
 // Handle cold-launch from a killed app when user taps an incoming call notification (?call_id=...&call_action=...)
 (function handleColdCallLaunch() {
@@ -5671,7 +5706,7 @@ setInterval(async () => {
   if (!U || U.role !== 'admin' || atab !== 'chat' || document.hidden) return;
   if (document.activeElement && document.activeElement.closest && document.activeElement.closest('#am')) return;
   try { await loadAll(); await renderAdmin(); } catch {}
-}, 6000);
+}, 10000);
 
 /* ==================== APP LOCK: CODE PIN + FACE ID / EMPREINTE (NATIVE + WEBAUTHN) ==================== */
 let _lockBuf = '', _lockShown = false, _lastActivityAt = Date.now();
@@ -6361,31 +6396,43 @@ window.toggleRevealPw = function toggleRevealPw(uid) {
   el.dataset.shown = shown ? '0' : '1';
 };
 
+let _addingStudentBusy = false;
 window.addStudentAdmin = async function addStudentAdmin(e) {
   const o = fd(e);
-  const res = await api('c/students', 'POST', o);
-  e.target.reset();
-  await loadAll();
-  renderAdmin();
-  if (res.created_account) {
-    const ca = res.created_account;
-    const clipTxt = `Centre l'Excellence\nIdentifiant : ${ca.email}\nMot de passe : ${ca.password}${ca.referral_code ? `\nCode Parrainage : ${ca.referral_code}` : ''}`;
-    const discHtml = (ca.discounts && ca.discounts.length)
-      ? `<div style="margin-top:6px"><span class="chip ok">🏷️ ${esc(ca.discounts.join(' + '))}</span></div>` : '';
-    openFloatWindow('✅ Compte élève créé automatiquement', `
-      <div style="text-align:center">
-        <div class="chip ok" style="margin-bottom:10px">Inscription N° E${String(ca.enroll_num || 1).padStart(3, '0')}</div>
-        <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Remettez ces identifiants à l'élève / parent :</p>
-        <div style="background:rgba(37,99,235,.08);border:1px solid rgba(37,99,235,.25);border-radius:14px;padding:14px;text-align:left;font-size:14px;line-height:1.8;margin-bottom:14px">
-          <div>🆔 Identifiant : <b>${esc(ca.email)}</b></div>
-          <div>🔑 Mot de passe : <b style="color:var(--brand);font-family:monospace;font-size:15px">${esc(ca.password)}</b></div>
-          ${ca.referral_code ? `<div>🎁 Code Parrainage : <b style="color:#b45309;font-family:monospace">${esc(ca.referral_code)}</b></div>` : ''}
-          ${discHtml}
-        </div>
-        <button type="button" class="btn brand lg" style="width:100%" onclick="copyText(${jse(clipTxt)},'Identifiants copiés !')">📋 Copier les identifiants</button>
-      </div>`, 'sm');
-  } else {
-    toast('Élève ajouté avec succès');
+  if (_addingStudentBusy) return;
+  const form = e.target;
+  const btn = form ? form.querySelector('button[type="submit"], button:not([type])') : null;
+  const origTxt = btn ? btn.textContent : '';
+  _addingStudentBusy = true;
+  if (btn) { btn.disabled = true; btn.textContent = 'Création en cours…'; }
+  try {
+    const res = await api('c/students', 'POST', o);
+    if (form) form.reset();
+    await loadAll();
+    renderAdmin();
+    if (res.created_account) {
+      const ca = res.created_account;
+      const clipTxt = `Centre l'Excellence\nIdentifiant : ${ca.email}\nMot de passe : ${ca.password}${ca.referral_code ? `\nCode Parrainage : ${ca.referral_code}` : ''}`;
+      const discHtml = (ca.discounts && ca.discounts.length)
+        ? `<div style="margin-top:6px"><span class="chip ok">🏷️ ${esc(ca.discounts.join(' + '))}</span></div>` : '';
+      openFloatWindow('✅ Compte élève créé automatiquement', `
+        <div style="text-align:center">
+          <div class="chip ok" style="margin-bottom:10px">Inscription N° E${String(ca.enroll_num || 1).padStart(3, '0')}</div>
+          <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Remettez ces identifiants à l'élève / parent :</p>
+          <div style="background:rgba(37,99,235,.08);border:1px solid rgba(37,99,235,.25);border-radius:14px;padding:14px;text-align:left;font-size:14px;line-height:1.8;margin-bottom:14px">
+            <div>🆔 Identifiant : <b>${esc(ca.email)}</b></div>
+            <div>🔑 Mot de passe : <b style="color:var(--brand);font-family:monospace;font-size:15px">${esc(ca.password)}</b></div>
+            ${ca.referral_code ? `<div>🎁 Code Parrainage : <b style="color:#b45309;font-family:monospace">${esc(ca.referral_code)}</b></div>` : ''}
+            ${discHtml}
+          </div>
+          <button type="button" class="btn brand lg" style="width:100%" onclick="copyText(${jse(clipTxt)},'Identifiants copiés !')">📋 Copier les identifiants</button>
+        </div>`, 'sm');
+    } else {
+      toast('Élève ajouté avec succès');
+    }
+  } finally {
+    _addingStudentBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = origTxt || 'Ajouter & Générer Compte'; }
   }
 };
 

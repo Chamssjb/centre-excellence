@@ -8,12 +8,16 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
@@ -34,6 +38,118 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var cachedFcmToken: String = ""
     private var pendingCallAction: Pair<String, String>? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var inVoiceCall: Boolean = false
+    private var desiredSpeakerOn: Boolean = false
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var commDeviceListener: Any? = null
+    private var speakerReapplyRunnable: Runnable? = null
+
+    private fun acquireCallAudioFocus(am: AudioManager) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (audioFocusRequest == null) {
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                    audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(false)
+                        .setOnAudioFocusChangeListener { }
+                        .build()
+                }
+                audioFocusRequest?.let { am.requestAudioFocus(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun applyCallAudioRoute(speakerOn: Boolean) {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            acquireCallAudioFocus(am)
+            volumeControlStream = AudioManager.STREAM_VOICE_CALL
+            if (am.mode != AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devs = am.availableCommunicationDevices
+                val targetDev = if (speakerOn) {
+                    devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                } else {
+                    devs.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    } ?: devs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                }
+                var routed = false
+                if (targetDev != null) {
+                    routed = am.setCommunicationDevice(targetDev)
+                } else if (!speakerOn) {
+                    am.clearCommunicationDevice()
+                    routed = true
+                }
+                // Only use legacy flag if setCommunicationDevice failed (calling both on API 31+ Xiaomi/Android 14 can cancel routing!)
+                if (!routed) {
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = speakerOn
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = speakerOn
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun ensureCommDeviceGuard(am: AudioManager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || commDeviceListener != null) return
+        try {
+            val listener = AudioManager.OnCommunicationDeviceChangedListener { dev ->
+                if (!inVoiceCall) return@OnCommunicationDeviceChangedListener
+                val wantSpeaker = desiredSpeakerOn
+                val isSpeakerNow = dev?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                if (wantSpeaker != isSpeakerNow) {
+                    mainHandler.postDelayed({
+                        if (inVoiceCall) applyCallAudioRoute(desiredSpeakerOn)
+                    }, 120)
+                }
+            }
+            am.addOnCommunicationDeviceChangedListener(ContextCompat.getMainExecutor(this), listener)
+            commDeviceListener = listener
+        } catch (_: Throwable) {}
+    }
+
+    private fun releaseCallAudio() {
+        inVoiceCall = false
+        desiredSpeakerOn = false
+        speakerReapplyRunnable?.let { mainHandler.removeCallbacks(it) }
+        speakerReapplyRunnable = null
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (commDeviceListener as? AudioManager.OnCommunicationDeviceChangedListener)?.let {
+                    try { am.removeOnCommunicationDeviceChangedListener(it) } catch (_: Throwable) {}
+                }
+                commDeviceListener = null
+                try { am.clearCommunicationDevice() } catch (_: Throwable) {}
+            }
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = false
+            am.mode = AudioManager.MODE_NORMAL
+            volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        } catch (_: Throwable) {}
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -164,35 +280,31 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun setSpeakerMode(speakerOn: Boolean) {
+        fun setSpeakerMode(speakerOn: Boolean): Boolean {
+            inVoiceCall = true
+            desiredSpeakerOn = speakerOn
             runOnUiThread {
-                try {
-                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    am.mode = AudioManager.MODE_IN_COMMUNICATION
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        val targetType = if (speakerOn) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                        val dev = am.availableCommunicationDevices.firstOrNull { it.type == targetType }
-                        if (dev != null) am.setCommunicationDevice(dev)
-                    }
-                    @Suppress("DEPRECATION")
-                    am.isSpeakerphoneOn = speakerOn
-                } catch (_: Throwable) {}
+                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                ensureCommDeviceGuard(am)
+                applyCallAudioRoute(speakerOn)
+                // Re-enforce after Chromium WebView's WebRTC AudioManagerAndroid finishes initializing output stream
+                speakerReapplyRunnable?.let { mainHandler.removeCallbacks(it) }
+                val r = Runnable {
+                    if (inVoiceCall) applyCallAudioRoute(desiredSpeakerOn)
+                }
+                speakerReapplyRunnable = r
+                mainHandler.postDelayed(r, 300)
+                mainHandler.postDelayed({ if (inVoiceCall) applyCallAudioRoute(desiredSpeakerOn) }, 900)
             }
+            return true
         }
 
         @JavascriptInterface
+        fun getSpeakerMode(): Boolean = desiredSpeakerOn
+
+        @JavascriptInterface
         fun resetAudioMode() {
-            runOnUiThread {
-                try {
-                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        am.clearCommunicationDevice()
-                    }
-                    @Suppress("DEPRECATION")
-                    am.isSpeakerphoneOn = false
-                    am.mode = AudioManager.MODE_NORMAL
-                } catch (_: Throwable) {}
-            }
+            runOnUiThread { releaseCallAudio() }
         }
 
         @JavascriptInterface
@@ -395,6 +507,11 @@ class MainActivity : AppCompatActivity() {
                 webView.evaluateJavascript("window.__onNativeScreenResume && window.__onNativeScreenResume();", null)
             }
         }
+    }
+
+    override fun onDestroy() {
+        releaseCallAudio()
+        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
