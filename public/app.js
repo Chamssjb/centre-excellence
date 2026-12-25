@@ -1736,11 +1736,11 @@ function loginInnerHtml(inModal = false) {
   return `
     <div style="text-align:center;margin-bottom:14px">
       <h3 style="margin:0 0 4px">Connexion sécurisée</h3>
-      <p style="color:var(--muted);font-size:12.5px;margin:0">Utilisez votre identifiant <b>@excellence.tn</b> remis par l'administration.</p>
+      <p style="color:var(--muted);font-size:12.5px;margin:0">Accédez à votre espace personnel.</p>
     </div>
     <form class="form-grid" style="grid-template-columns:1fr" onsubmit="doLogin(event)">
-      <div class="field"><label>Identifiant de connexion *</label><input type="email" name="email" required placeholder="nom.prenom@excellence.tn"></div>
-      <div class="field"><label>Mot de passe *</label><input type="password" name="password" required minlength="6" placeholder="as2627-..."></div>
+      <div class="field"><label>Identifiant *</label><input type="email" name="email" required autocomplete="username"></div>
+      <div class="field"><label>Mot de passe *</label><input type="password" name="password" required minlength="6" autocomplete="current-password"></div>
       <button class="btn brand lg">Se connecter</button>
     </form>
     <div style="margin-top:14px;text-align:center;font-size:11.5px;color:var(--muted);line-height:1.5">
