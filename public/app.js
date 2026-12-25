@@ -1607,14 +1607,31 @@ function qtyCart(id, delta) {
   else if (p && next <= p.stock) cart[id] = next;
   saveCart(); renderNav(); renderDock(); renderCartDrawer();
 }
+let cartPromo = null;
 function openCart() { cartOpen = true; renderCartDrawer(); }
-function closeCart() { cartOpen = false; $('#drawer-root').innerHTML = ''; }
+function closeCart() { cartOpen = false; if (!cartCount()) cartPromo = null; $('#drawer-root').innerHTML = ''; }
+async function applyCartPromo(subtotal) {
+  const inp = document.getElementById('cart-promo-inp');
+  const code = (inp?.value || '').trim().toUpperCase();
+  if (!code) { toast('Entrez un code promo', 'err'); return; }
+  try {
+    const r = await api('promo/validate', 'POST', { code, scope: 'store', amount: subtotal });
+    cartPromo = { code: r.code, label: r.label, discount: r.discount, kind: r.kind, value: r.value };
+    toast(`Code ${r.code} appliqué (${r.label}) !`);
+    renderCartDrawer();
+  } catch (err) {
+    cartPromo = null;
+    toast(err?.message || 'Code promo invalide', 'err');
+    renderCartDrawer();
+  }
+}
+function clearCartPromo() { cartPromo = null; renderCartDrawer(); }
 function renderCartDrawer() {
   const ids = Object.keys(cart).filter(id => P.find(p => p.id === id));
-  let total = 0;
+  let subtotal = 0;
   const rows = ids.map(id => {
     const p = P.find(x => x.id === id);
-    const sub = p.price * cart[id]; total += sub;
+    const sub = p.price * cart[id]; subtotal += sub;
     return `<div class="cart-row">
       <img src="${esc(p.image || '/img/book-maths.jpg')}" alt="">
       <div style="flex:1;min-width:0">
@@ -1628,6 +1645,14 @@ function renderCartDrawer() {
       </div>
     </div>`;
   }).join('');
+  let disc = 0;
+  if (cartPromo && subtotal > 0) {
+    disc = cartPromo.kind === 'percent' ? Math.round(subtotal * Math.min(cartPromo.value, 100)) / 100 : Math.min(subtotal, cartPromo.value);
+    disc = Math.round(disc * 1000) / 1000;
+  } else if (subtotal <= 0) {
+    cartPromo = null;
+  }
+  const finalTotal = Math.max(0, Math.round((subtotal - disc) * 1000) / 1000);
   $('#drawer-root').innerHTML = `
     <div class="backdrop" onclick="if(event.target===this)closeCart()">
       <div class="drawer">
@@ -1635,12 +1660,21 @@ function renderCartDrawer() {
         <div class="drawer-body">${ids.length ? rows : `<div style="text-align:center;padding:48px 16px;color:var(--muted)">Votre panier est vide.<br><br><a class="btn brand sm" href="#/store" onclick="closeCart()">Parcourir la bibliothèque</a></div>`}</div>
         ${ids.length ? `
           <div class="drawer-foot">
+            <div style="display:flex;gap:6px;margin-bottom:10px">
+              <input id="cart-promo-inp" placeholder="🏷️ Code promo (optionnel)" value="${esc(cartPromo?.code || '')}" style="flex:1;text-transform:uppercase;padding:8px 10px;border:1px solid var(--line);border-radius:10px;font-size:13px">
+              ${cartPromo
+                ? `<button type="button" class="btn bad sm" onclick="clearCartPromo()">✕</button>`
+                : `<button type="button" class="btn soft sm" onclick="applyCartPromo(${subtotal})">Appliquer</button>`}
+            </div>
+            ${cartPromo ? `<div style="display:flex;justify-content:space-between;font-size:13.5px;color:var(--ok);font-weight:700;margin-bottom:6px">
+              <span>Remise Promo (${esc(cartPromo.code)} · ${esc(cartPromo.label)})</span><span>-${fmt(disc)}</span>
+            </div>` : ''}
             <div style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;margin-bottom:14px">
-              <span>Total à payer au centre</span><span>${fmt(total)}</span>
+              <span>Total à payer au centre</span><span>${fmt(finalTotal)}</span>
             </div>
             <form onsubmit="submitOrder(event)" class="form-grid" style="grid-template-columns:1fr;gap:10px">
               <input name="nom" required placeholder="Votre nom complet" value="${esc(U?.name || '')}">
-              <input name="tel" required placeholder="Numéro de téléphone">
+              <input name="tel" required placeholder="Numéro de téléphone" value="${esc(U?.phone || '')}">
               <button class="btn brand lg" style="width:100%">Confirmer la commande</button>
             </form>
           </div>` : ''}
@@ -1650,9 +1684,9 @@ function renderCartDrawer() {
 async function submitOrder(e) {
   const o = fd(e);
   const items = Object.entries(cart).map(([pid, qty]) => ({ pid, qty }));
-  await api('orders', 'POST', { ...o, items });
-  cart = {}; saveCart(); closeCart(); renderNav(); renderDock(); await refreshNotifs();
-  toast('Commande confirmée ! Passez au centre pour payer et retirer.');
+  const res = await api('orders', 'POST', { ...o, items, promo_code: cartPromo?.code || '' });
+  cart = {}; cartPromo = null; saveCart(); closeCart(); renderNav(); renderDock(); await refreshNotifs();
+  toast(res.discount > 0 ? `Commande confirmée ! Remise appliquée : -${fmt(res.discount)}` : 'Commande confirmée ! Passez au centre pour payer et retirer.');
 }
 
 /* ==================== INSCRIPTION & LOCATION ==================== */
@@ -2528,6 +2562,33 @@ async function accountPage() {
       </div>
     </div>
 
+    ${d.referral ? (() => {
+      const rf = d.referral;
+      const shareTxt = `Rejoins ${S.name || "Centre l'Excellence"} avec mon code parrainage *${rf.code}* et bénéficie de -${rf.filleul_pct}% sur ton inscription !`;
+      const waUrl = `https://wa.me/?text=${encodeURIComponent(shareTxt)}`;
+      return `<div class="card" style="margin-bottom:22px;border:1.5px solid rgba(245,158,11,.35);background:linear-gradient(135deg,rgba(245,158,11,.08),rgba(37,99,235,.04))">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+          <div style="min-width:220px;flex:1">
+            <div style="font-size:11.5px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:var(--gold-dark,#b45309)">🎁 Programme Parrainage</div>
+            <h3 style="margin:4px 0 6px">Parrainez un ami & gagnez <b>${fmt(rf.bonus_dt)}</b> !</h3>
+            <p style="margin:0;color:var(--muted);font-size:13px">Votre ami obtient <b>-${rf.filleul_pct}%</b> sur son inscription et vous recevez <b>${fmt(rf.bonus_dt)}</b> de réduction dès son inscription.</p>
+            <div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap;font-size:12.5px">
+              <span class="chip ok">👥 ${rf.count} filleul(s)</span>
+              <span class="chip gold">💰 Bonus gagné : ${fmt(rf.total_bonus)}</span>
+            </div>
+          </div>
+          <div style="text-align:center;min-width:210px">
+            <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:4px">MON CODE PARRAINAGE</div>
+            <div style="font-family:monospace;font-size:20px;font-weight:900;letter-spacing:2px;color:var(--brand);background:var(--card);border:2px dashed rgba(37,99,235,.4);border-radius:12px;padding:8px 16px;margin-bottom:10px">${esc(rf.code)}</div>
+            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+              <button type="button" class="btn sm brand" onclick="copyText(${jse(rf.code)},'Code parrainage copié !')">📋 Copier</button>
+              <a class="btn sm ok" href="${waUrl}" target="_blank" rel="noopener">📤 WhatsApp</a>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    })() : ''}
+
     <div class="card" style="margin-bottom:22px">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
         <div>
@@ -3028,7 +3089,7 @@ let _adminLoadedAt = 0;
 async function loadAll() {
   const raw = await api('admin/all');
   const d = reconcileAdminData(raw);
-  ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests'].forEach(k => { A[k] = d[k] || []; });
+  ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests', 'promos', 'referrals'].forEach(k => { A[k] = d[k] || []; });
   A.chat_contacts = d.chat_contacts || [];
   A.online_user_ids = d.online_user_ids || [];
   A.users = d.users || [];
@@ -3102,6 +3163,7 @@ async function renderAdmin() {
       label: 'Finance & Boutique',
       items: [
         ['fin', IC.wallet, 'Financement', 0],
+        ['promo', IC.gift || IC.wallet, 'Promo & Parrainage', (A.referrals || []).filter(r => r.status === 'en_attente').length],
         ['lib', IC.book, 'Bibliothèque', pOrd],
         ['sheets', IC.sheet, 'Sheets Auto', 0],
         ['set', IC.gear, 'Paramètres', 0],
@@ -3449,6 +3511,77 @@ const AV = {
         </table></div>
       </div>`;
   },
+  promo() {
+    const promos = A.promos || [];
+    const refs = A.referrals || [];
+    const activeP = promos.filter(p => p.active !== false).length;
+    const totalUses = promos.reduce((n, p) => n + Number(p.used || 0), 0);
+    const pendRefs = refs.filter(r => r.status === 'en_attente');
+    const pendBonus = pendRefs.reduce((n, r) => n + Number(r.bonus_dt || 0), 0);
+    const scopeLbl = sc => sc === 'store' ? 'Bibliothèque' : sc === 'inscription' ? 'Inscriptions' : 'Tous';
+    return `<div class="main-head"><div><div class="eyebrow">Fidélisation & Croissance</div><h2>🎁 Codes Promo & Parrainage</h2></div></div>
+      <div class="kpi-grid">
+        <div class="kpi ok"><span>Codes Promo Actifs</span><b>${activeP}</b></div>
+        <div class="kpi"><span>Utilisations Promo</span><b>${totalUses}</b></div>
+        <div class="kpi gold"><span>Total Parrainages</span><b>${refs.length}</b></div>
+        <div class="kpi bad"><span>Bonus en attente</span><b>${fmt(pendBonus)}</b></div>
+      </div>
+      <div class="card" style="margin-bottom:20px;border:1.5px solid rgba(245,158,11,.35)">
+        <h3 style="margin-bottom:6px">⚙️ Règles du Programme Parrainage</h3>
+        <p style="color:var(--muted);font-size:13px;margin:0 0 12px">Définissez automatiquement la réduction accordée au nouvel élève (filleul) et la prime offerte au parrain.</p>
+        <form class="form-grid" onsubmit="saveReferralCfg(event)">
+          <div class="field"><label>Bonus Parrain (DT)</label><input type="number" step="0.5" min="0" name="referral_bonus_dt" value="${esc(S.referral_bonus_dt ?? 15)}"></div>
+          <div class="field"><label>Remise Filleul (%)</label><input type="number" step="1" min="0" max="80" name="referral_filleul_pct" value="${esc(S.referral_filleul_pct ?? 10)}"></div>
+          <div class="field" style="justify-content:end"><button class="btn gold">Enregistrer les règles</button></div>
+        </form>
+      </div>
+      <div class="card" style="margin-bottom:20px">
+        <h3 style="margin-bottom:12px">🏷️ Créer un Code Promo</h3>
+        <form class="form-grid" onsubmit="addDoc(event,'promos')">
+          <div class="field"><label>Code Promo *</label><input name="code" required minlength="3" maxlength="30" placeholder="Ex: BAC2027" style="text-transform:uppercase"></div>
+          <div class="field"><label>Type de remise</label><select name="kind"><option value="percent">Pourcentage (%)</option><option value="fixed">Montant fixe (DT)</option></select></div>
+          <div class="field"><label>Valeur * (% ou DT)</label><input type="number" step="0.1" min="0.1" name="value" required value="10"></div>
+          <div class="field"><label>Applicable sur</label><select name="scope"><option value="all">Tout (Boutique + Inscriptions)</option><option value="store">Bibliothèque uniquement</option><option value="inscription">Inscriptions uniquement</option></select></div>
+          <div class="field"><label>Limite utilisations (0 = illimité)</label><input type="number" min="0" name="max_uses" value="0"></div>
+          <div class="field"><label>Date d'expiration (optionnel)</label><input type="date" name="expires"></div>
+          <div class="field" style="justify-content:end"><button class="btn brand">Créer le code promo</button></div>
+        </form>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin-bottom:12px">Codes Promo (${promos.length})</h3>
+          <div class="tbl"><table>
+            <tr><th>Code</th><th>Remise</th><th>Portée</th><th>Usage</th><th>Expiration</th><th>Statut</th><th>Actions</th></tr>
+            ${promos.map(p => `<tr>
+              <td><code style="background:rgba(37,99,235,.1);padding:2px 7px;border-radius:6px;font-weight:800">${esc(p.code)}</code></td>
+              <td><b>-${esc(p.value)}${p.kind === 'percent' ? '%' : ' DT'}</b></td>
+              <td>${scopeLbl(p.scope)}</td>
+              <td>${Number(p.used || 0)}${Number(p.max_uses || 0) > 0 ? ' / ' + p.max_uses : ' / ∞'}</td>
+              <td style="font-size:12px;color:var(--muted)">${esc(p.expires || '—')}</td>
+              <td><span class="chip ${p.active !== false ? 'ok' : 'gray'}">${p.active !== false ? 'Actif' : 'Inactif'}</span></td>
+              <td style="display:flex;gap:5px;flex-wrap:wrap">
+                <button class="btn sm ghost" onclick="act('toggle_promo',${jse(p.id)})">${p.active !== false ? 'Pause' : 'Activer'}</button>
+                <button class="btn sm bad" onclick="delDoc('promos',${jse(p.id)})">Suppr</button>
+              </td>
+            </tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucun code promo créé.</td></tr>'}
+          </table></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:12px">Historique des Parrainages (${refs.length})</h3>
+          <div class="tbl"><table>
+            <tr><th>Date</th><th>Parrain (Code)</th><th>Filleul</th><th>Bonus</th><th>Statut</th><th>Action</th></tr>
+            ${refs.map(r => `<tr>
+              <td style="font-size:12px;color:var(--muted)">${esc(r.date || '')}</td>
+              <td><b>${esc(r.referrer_name || '')}</b><br><small style="color:var(--muted);font-family:monospace">${esc(r.code || '')}</small></td>
+              <td>${esc(r.referred_name || '')}</td>
+              <td><b>${fmt(r.bonus_dt)}</b></td>
+              <td><span class="chip ${r.status === 'appliqué' ? 'ok' : 'gold'}">${r.status === 'appliqué' ? 'Appliqué' : 'En attente'}</span></td>
+              <td>${r.status === 'appliqué' ? '—' : `<button class="btn sm ok" onclick="act('apply_referral_bonus',${jse(r.id)})">🎁 Appliquer bonus</button>`}</td>
+            </tr>`).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucun parrainage enregistré.</td></tr>'}
+          </table></div>
+        </div>
+      </div>`;
+  },
   async sheets() {
     let shData = { sheets: [], webhook_url: '', updated_at: '' };
     try { shData = await api('admin/sheets'); } catch {}
@@ -3597,6 +3730,8 @@ const AV = {
           <div class="field"><label>Téléphone réel *</label><input type="tel" name="tel" required placeholder="+216 21 312 947"></div>
           <div class="field"><label>Numéro CIN (8 chiffres)</label><input name="cin" maxlength="8" inputmode="numeric" placeholder="09123456"></div>
           <div class="field"><label>Mensualité (DT)</label><input type="number" step="0.001" name="fee" value="0"></div>
+          <div class="field"><label>🎁 Code Parrainage (optionnel)</label><input name="referral_code" placeholder="PAR-XXXXXX" style="text-transform:uppercase"></div>
+          <div class="field"><label>🏷️ Code Promo (optionnel)</label><input name="promo_code" placeholder="EX: BAC2027" style="text-transform:uppercase"></div>
           <div class="field" style="justify-content:end"><button class="btn brand">Ajouter & Générer Compte</button></div>
         </form>
       </div>
@@ -4349,6 +4484,15 @@ async function addNewBranch(e) {
   adminBranchSel = b;
   S = await api('site', 'PUT', { branch_subjects: cur });
   toast(`Branche "${b}" ajoutée`);
+  renderAdmin();
+}
+async function saveReferralCfg(e) {
+  const o = fd(e);
+  S = await api('site', 'PUT', {
+    referral_bonus_dt: Number(o.referral_bonus_dt || 0),
+    referral_filleul_pct: Number(o.referral_filleul_pct || 0),
+  });
+  toast('Règles de parrainage enregistrées !');
   renderAdmin();
 }
 async function saveMessagingConfig(e) {
@@ -6225,7 +6369,9 @@ window.addStudentAdmin = async function addStudentAdmin(e) {
   renderAdmin();
   if (res.created_account) {
     const ca = res.created_account;
-    const clipTxt = `Centre l'Excellence\nIdentifiant : ${ca.email}\nMot de passe : ${ca.password}`;
+    const clipTxt = `Centre l'Excellence\nIdentifiant : ${ca.email}\nMot de passe : ${ca.password}${ca.referral_code ? `\nCode Parrainage : ${ca.referral_code}` : ''}`;
+    const discHtml = (ca.discounts && ca.discounts.length)
+      ? `<div style="margin-top:6px"><span class="chip ok">🏷️ ${esc(ca.discounts.join(' + '))}</span></div>` : '';
     openFloatWindow('✅ Compte élève créé automatiquement', `
       <div style="text-align:center">
         <div class="chip ok" style="margin-bottom:10px">Inscription N° E${String(ca.enroll_num || 1).padStart(3, '0')}</div>
@@ -6233,6 +6379,8 @@ window.addStudentAdmin = async function addStudentAdmin(e) {
         <div style="background:rgba(37,99,235,.08);border:1px solid rgba(37,99,235,.25);border-radius:14px;padding:14px;text-align:left;font-size:14px;line-height:1.8;margin-bottom:14px">
           <div>🆔 Identifiant : <b>${esc(ca.email)}</b></div>
           <div>🔑 Mot de passe : <b style="color:var(--brand);font-family:monospace;font-size:15px">${esc(ca.password)}</b></div>
+          ${ca.referral_code ? `<div>🎁 Code Parrainage : <b style="color:#b45309;font-family:monospace">${esc(ca.referral_code)}</b></div>` : ''}
+          ${discHtml}
         </div>
         <button type="button" class="btn brand lg" style="width:100%" onclick="copyText(${jse(clipTxt)},'Identifiants copiés !')">📋 Copier les identifiants</button>
       </div>`, 'sm');

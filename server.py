@@ -37,7 +37,7 @@ DB_PATH = '/tmp/data.db' if IS_VERCEL else os.path.join(BASE, 'data.db')
 PORT = int(os.environ.get('PORT', 8000))
 HOST = os.environ.get('HOST', '0.0.0.0')
 SECRET = os.environ.get('SESSION_SECRET', 'ce-excellence-2026-hmac-key-v2').encode()
-KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests', 'group_chats', 'audit_logs']
+KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests', 'group_chats', 'audit_logs', 'promos', 'referrals']
 
 SUPABASE_URL = os.environ.get('SUPABASE_URL', 'https://abrwmnapsrqrncojhwmt.supabase.co').rstrip('/')
 SUPABASE_KEY = os.environ.get('SUPABASE_KEY', 'sb_publishable_DgrwhhhERAYeSfOxCjqDxA_R7kXQSam')
@@ -595,6 +595,59 @@ def evaluate_client_payment(u, send_alerts=True):
     }
 
 
+def user_referral_code(uid):
+    if not uid:
+        return ''
+    h = hashlib.sha256(f'ce-ref-v1::{uid}'.encode()).hexdigest()[:6].upper()
+    return f'PAR-{h}'
+
+
+def find_user_by_referral_code(code):
+    c = clean(code, 30).upper()
+    if not c:
+        return None
+    for r in db.execute('SELECT id, name, email, role FROM users').fetchall():
+        if user_referral_code(r['id']) == c:
+            return dict(r)
+    return None
+
+
+def validate_promo_code(code, scope='all', amount=0.0):
+    c = clean(code, 40).upper().replace(' ', '')
+    if not c:
+        return False, 'Veuillez entrer un code promo', None
+    promo = next((p for p in lst('promos') if str(p.get('code') or '').upper() == c), None)
+    if not promo:
+        return False, 'Code promo introuvable', None
+    if promo.get('active') is False:
+        return False, 'Ce code promo est désactivé', None
+    exp = clean(promo.get('expires'), 10)
+    if exp and exp < today():
+        return False, f'Ce code promo a expiré le {exp}', None
+    mx = int(num(promo.get('max_uses'), 0))
+    used = int(num(promo.get('used'), 0))
+    if mx > 0 and used >= mx:
+        return False, "Ce code promo a atteint sa limite d'utilisations", None
+    pscope = clean(promo.get('scope') or 'all', 20).lower()
+    if pscope != 'all' and scope != 'all' and pscope != scope:
+        lbl = 'la Bibliothèque' if pscope == 'store' else 'les Inscriptions / Mensualités'
+        return False, f'Ce code promo est valable uniquement sur {lbl}', None
+    amt = max(0.0, num(amount, 0.0))
+    kind = clean(promo.get('kind') or 'percent', 15).lower()
+    val = max(0.0, num(promo.get('value'), 0.0))
+    disc = round(amt * min(val, 100.0) / 100.0, 3) if kind == 'percent' else round(min(amt, val), 3)
+    final_tot = max(0.0, round(amt - disc, 3))
+    return True, '', {
+        'promo': promo,
+        'code': c,
+        'kind': kind,
+        'value': val,
+        'discount': disc,
+        'final_total': final_tot,
+        'label': f'-{val:g}%' if kind == 'percent' else f'-{val:g} DT',
+    }
+
+
 def _group_id(niveau, groupe):
     import unicodedata
     raw = f"{niveau or 'Général'}::{groupe or 'Groupe 1'}"
@@ -777,6 +830,8 @@ def normalize_site_dict(s):
     s['rooms'] = rl
     s['require_phone_verify'] = bool(s.get('require_phone_verify', True))
     s['require_email_verify'] = bool(s.get('require_email_verify', False))
+    s['referral_bonus_dt'] = num(s.get('referral_bonus_dt'), 15.0)
+    s['referral_filleul_pct'] = num(s.get('referral_filleul_pct'), 10.0)
     s['subject_colors'] = sanitize_color_map(s.get('subject_colors'), DEFAULT_SITE['subject_colors'])
     s['level_colors'] = sanitize_color_map(s.get('level_colors'), DEFAULT_SITE['level_colors'])
     bs_raw = s.get('branch_subjects')
@@ -2602,6 +2657,16 @@ class H(BaseHTTPRequestHandler):
                 notify("Inscription envoyée", f"Votre demande pour {full} est en cours d'examen.", '#/account', user_id=u['id'])
             return self.send(200, {'ok': 1})
 
+        if m == 'POST' and path == 'promo/validate':
+            b = self.body()
+            ok, err, info = validate_promo_code(b.get('code'), clean(b.get('scope') or 'store', 20), num(b.get('amount'), 0))
+            if not ok:
+                return self.send(400, {'error': err})
+            return self.send(200, {
+                'ok': 1, 'code': info['code'], 'kind': info['kind'], 'value': info['value'],
+                'discount': info['discount'], 'final_total': info['final_total'], 'label': info['label'],
+            })
+
         if m == 'POST' and path == 'orders':
             b = self.body()
             prods = {x['id']: x for x in lst('products')}
@@ -2615,15 +2680,29 @@ class H(BaseHTTPRequestHandler):
             tel = clean(b.get('tel'), 30)
             if not items or not client or not tel:
                 return self.send(400, {'error': 'Panier, nom et téléphone requis'})
-            total = sum(i['qty'] * i['price'] for i in items)
+            subtotal = sum(i['qty'] * i['price'] for i in items)
+            total = subtotal
+            promo_code = clean(b.get('promo_code'), 40).upper()
+            discount = 0.0
+            if promo_code:
+                ok_p, err_p, pinfo = validate_promo_code(promo_code, 'store', subtotal)
+                if not ok_p:
+                    return self.send(400, {'error': err_p})
+                discount = pinfo['discount']
+                total = pinfo['final_total']
+                pr_doc = pinfo['promo']
+                pr_doc['used'] = int(num(pr_doc.get('used'), 0)) + 1
+                put('promos', pr_doc)
             put('orders', {
                 'date': today(), 'status': 'attente', 'client': client, 'tel': tel,
-                'user': u['id'] if u else None, 'items': items, 'total': total
+                'user': u['id'] if u else None, 'items': items, 'subtotal': subtotal,
+                'promo_code': promo_code, 'discount': discount, 'total': total
             })
-            notify("Nouvelle commande bibliothèque", f"{client} ({tel}) — {len(items)} article(s) · {total:.3f} DT", '#/admin/lib', role='admin')
+            p_note = f' (Code {promo_code} -{discount:.3f} DT)' if discount > 0 else ''
+            notify("Nouvelle commande bibliothèque", f"{client} ({tel}) — {len(items)} article(s) · {total:.3f} DT{p_note}", '#/admin/lib', role='admin')
             if u:
-                notify("Commande enregistrée", f"Votre commande de {total:.3f} DT est en attente de retrait au centre.", '#/account', user_id=u['id'])
-            return self.send(200, {'ok': 1})
+                notify("Commande enregistrée", f"Votre commande de {total:.3f} DT{p_note} est en attente de retrait au centre.", '#/account', user_id=u['id'])
+            return self.send(200, {'ok': 1, 'total': total, 'discount': discount})
 
         # ----- AUTHENTICATED -----
         if not u:
@@ -2970,12 +3049,23 @@ class H(BaseHTTPRequestHandler):
                     ab = sum(1 for x in all_sess if x.get('att') and st['id'] in x['att'] and norm_att(x['att'][st['id']]) == 'absent')
                     rt = sum(1 for x in all_sess if x.get('att') and st['id'] in x['att'] and norm_att(x['att'][st['id']]) == 'retard')
                     children.append({**st, 'absences': ab, 'retards': rt})
+            my_refs = [r for r in lst('referrals') if r.get('referrer_id') == u['id']]
+            scfg = site()
             return self.send(200, {
                 'children': children,
                 'orders': [o for o in lst('orders') if o.get('user') == u['id']],
                 'registrations': [r for r in lst('registrations') if r.get('user') == u['id']],
                 'invoices': my_invs,
                 'billing': billing,
+                'referral': {
+                    'code': user_referral_code(u['id']),
+                    'bonus_dt': num(scfg.get('referral_bonus_dt'), 15.0),
+                    'filleul_pct': num(scfg.get('referral_filleul_pct'), 10.0),
+                    'count': len(my_refs),
+                    'total_bonus': sum(num(r.get('bonus_dt')) for r in my_refs),
+                    'applied_bonus': sum(num(r.get('bonus_dt')) for r in my_refs if r.get('status') == 'appliqué'),
+                    'items': my_refs,
+                },
             })
 
         if m == 'POST' and path == 'payment/card-request':
@@ -3685,16 +3775,61 @@ class H(BaseHTTPRequestHandler):
                                "Bienvenue ! Consultez ici vos séances, vos élèves et votre relevé mensuel.",
                                '#/prof', user_id=uid)
                     return self.send(200, t)
+                if kind == 'promos':
+                    code_u = clean(b.get('code'), 40).upper().replace(' ', '')
+                    if len(code_u) < 3:
+                        return self.send(400, {'error': 'Le code promo doit contenir au moins 3 caractères'})
+                    if any(str(p.get('code') or '').upper() == code_u for p in lst('promos')):
+                        return self.send(400, {'error': f'Le code promo {code_u} existe déjà'})
+                    doc_p = {
+                        'code': code_u,
+                        'kind': clean(b.get('kind') or 'percent', 15).lower(),
+                        'value': max(0.0, num(b.get('value'), 10)),
+                        'scope': clean(b.get('scope') or 'all', 20).lower(),
+                        'max_uses': max(0, int(num(b.get('max_uses'), 0))),
+                        'used': 0,
+                        'expires': clean(b.get('expires'), 10),
+                        'active': True,
+                        'created_at': today(),
+                    }
+                    log_audit(u, 'promo_create', f"Code promo {code_u} ({doc_p['value']} {doc_p['kind']})")
+                    return self.send(200, put('promos', doc_p))
                 if kind == 'students':
-                    b['fee'] = num(b.get('fee'))
+                    fee_val = num(b.get('fee'))
                     b['groupe'] = clean(b.get('groupe') or 'Groupe 1', 40)
                     nom = clean(b.get('nom'), 80)
                     niveau = clean(b.get('niveau'), 60)
                     tel = clean(b.get('tel'), 30)
                     cin = re.sub(r'\D+', '', str(b.get('cin') or '').strip())
+                    ref_code = clean(b.pop('referral_code', ''), 30).upper()
+                    promo_code = clean(b.pop('promo_code', ''), 40).upper()
                     b.pop('email', None)
                     b.pop('notes', None)
                     b.pop('account_password', None)
+                    applied_discounts = []
+                    if promo_code:
+                        ok_p, err_p, pinfo = validate_promo_code(promo_code, 'inscription', fee_val)
+                        if not ok_p:
+                            return self.send(400, {'error': err_p})
+                        fee_val = pinfo['final_total']
+                        pr_doc = pinfo['promo']
+                        pr_doc['used'] = int(num(pr_doc.get('used'), 0)) + 1
+                        put('promos', pr_doc)
+                        b['promo_code'] = promo_code
+                        applied_discounts.append(f"Promo {promo_code} ({pinfo['label']})")
+                    referrer = None
+                    if ref_code:
+                        referrer = find_user_by_referral_code(ref_code)
+                        if not referrer:
+                            return self.send(400, {'error': f'Code parrainage "{ref_code}" introuvable'})
+                        fpct = num(site().get('referral_filleul_pct'), 10.0)
+                        if fee_val > 0 and fpct > 0:
+                            fee_val = max(0.0, round(fee_val * (1.0 - min(fpct, 80.0) / 100.0), 3))
+                            applied_discounts.append(f'Parrainage -{fpct:g}%')
+                        b['referred_by'] = referrer['id']
+                        b['referred_by_name'] = referrer['name']
+                        b['referral_code_used'] = ref_code
+                    b['fee'] = fee_val
                     enroll_num = next_enroll_num()
                     b['enroll_num'] = enroll_num
                     login_email = make_excellence_email(nom)
@@ -3703,11 +3838,23 @@ class H(BaseHTTPRequestHandler):
                     b['user_id'] = uid
                     b['parent_email'] = login_email
                     b['cin'] = cin
+                    b['my_referral_code'] = user_referral_code(uid)
                     saved_stu = put('students', b)
+                    if referrer:
+                        bonus_dt = num(site().get('referral_bonus_dt'), 15.0)
+                        put('referrals', {
+                            'date': today(), 'code': ref_code,
+                            'referrer_id': referrer['id'], 'referrer_name': referrer['name'],
+                            'referred_id': uid, 'referred_name': nom, 'student_id': saved_stu['id'],
+                            'bonus_dt': bonus_dt, 'status': 'en_attente',
+                        })
+                        notify("🎉 Nouveau parrainage validé !",
+                               f"Merci {referrer['name']} ! {nom} s'est inscrit avec votre code {ref_code}. Un bonus de {bonus_dt:g} DT a été enregistré sur votre compte.",
+                               '#/account', user_id=referrer['id'])
                     notify("Bienvenue sur Centre l'Excellence",
                            f"Votre compte a été créé par l'administration. Identifiant : {login_email}",
                            '#/account', user_id=uid)
-                    return self.send(200, {**saved_stu, 'created_account': {'email': login_email, 'password': auto_pw, 'enroll_num': enroll_num}})
+                    return self.send(200, {**saved_stu, 'created_account': {'email': login_email, 'password': auto_pw, 'enroll_num': enroll_num, 'referral_code': user_referral_code(uid), 'discounts': applied_discounts}})
                 elif kind == 'products':
                     b['price'] = num(b.get('price'))
                     b['stock'] = int(num(b.get('stock')))
@@ -3762,10 +3909,14 @@ class H(BaseHTTPRequestHandler):
             b = self.body()
             s = site()
             for k in DEFAULT_SITE:
-                if k in b and k not in ('rooms_count', 'rooms', 'subject_colors', 'level_colors', 'branch_subjects', 'require_otp_verify', 'require_phone_verify', 'require_email_verify', 'sheets_webhook_url'):
+                if k in b and k not in ('rooms_count', 'rooms', 'subject_colors', 'level_colors', 'branch_subjects', 'require_otp_verify', 'require_phone_verify', 'require_email_verify', 'sheets_webhook_url', 'referral_bonus_dt', 'referral_filleul_pct'):
                     s[k] = clean(b.get(k), 800)
             if 'sheets_webhook_url' in b and u.get('is_owner'):
                 s['sheets_webhook_url'] = clean(b.get('sheets_webhook_url'), 400)
+            if 'referral_bonus_dt' in b:
+                s['referral_bonus_dt'] = max(0.0, num(b.get('referral_bonus_dt'), 15.0))
+            if 'referral_filleul_pct' in b:
+                s['referral_filleul_pct'] = max(0.0, min(80.0, num(b.get('referral_filleul_pct'), 10.0)))
             if 'require_phone_verify' in b:
                 s['require_phone_verify'] = bool(b.get('require_phone_verify'))
             if 'require_email_verify' in b:
@@ -3899,8 +4050,8 @@ class H(BaseHTTPRequestHandler):
                             notify("Stock faible", f"{prods[i['pid']]['title']} — plus que {prods[i['pid']]['stock']} en stock.", '#/admin/lib', role='admin')
                 inv = make_invoice(
                     o['client'],
-                    'Bibliothèque : ' + ', '.join('%s x%d' % (i['title'], i['qty']) for i in o['items']),
-                    sum(i['qty'] * num(i['price']) for i in o['items']),
+                    'Bibliothèque : ' + ', '.join('%s x%d' % (i['title'], i['qty']) for i in o['items']) + (f" [Promo {o['promo_code']}]" if o.get('promo_code') else ''),
+                    num(o.get('total', sum(i['qty'] * num(i['price']) for i in o['items']))),
                     True, order_id=o['id']
                 )
                 o['status'] = 'payée'
@@ -3925,6 +4076,29 @@ class H(BaseHTTPRequestHandler):
             if a == 'invoice':
                 make_invoice(clean(b.get('client'), 80), clean(b.get('label')), num(b.get('amount')), False,
                              student_id=b.get('student_id'), deadline=clean(b.get('deadline'), 10) or None)
+                return self.send(200, {'ok': 1})
+            if a == 'toggle_promo':
+                p = get('promos', b.get('id'))
+                if p:
+                    p['active'] = not bool(p.get('active', True))
+                    put('promos', p)
+                return self.send(200, {'ok': 1})
+            if a == 'apply_referral_bonus':
+                rf = get('referrals', b.get('id'))
+                if rf and rf.get('status') != 'appliqué':
+                    bonus = num(rf.get('bonus_dt'), 15.0)
+                    rf['status'] = 'appliqué'
+                    rf['applied_at'] = today()
+                    put('referrals', rf)
+                    invs = [i for i in lst('invoices') if not i.get('paid') and (i.get('user_id') == rf.get('referrer_id') or (i.get('client') or '').lower() == (rf.get('referrer_name') or '').lower())]
+                    if invs:
+                        inv = invs[0]
+                        inv['amount'] = max(0.0, round(num(inv.get('amount')) - bonus, 3))
+                        inv['label'] = f"{inv.get('label', '')} (Bonus parrainage -{bonus:g} DT)"
+                        if inv['amount'] <= 0:
+                            inv['paid'] = True
+                        put('invoices', inv)
+                    notify('🎁 Bonus parrainage appliqué !', f"Votre récompense de {bonus:g} DT pour le parrainage de {rf.get('referred_name')} a été créditée.", '#/account', user_id=rf.get('referrer_id'))
                 return self.send(200, {'ok': 1})
             if a == 'pay_invoice':
                 i = get('invoices', b.get('id'))
