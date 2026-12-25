@@ -2754,8 +2754,7 @@ class H(BaseHTTPRequestHandler):
             b = self.body()
             txt = clean(b.get('text'), 1200)
             att = sanitize_attachment(b.get('attachment'))
-            audio = sanitize_audio(b.get('audio'))
-            if not txt and not att and not audio:
+            if not txt and not att:
                 return self.send(400, {'error': 'Message vide'})
             msg = put('group_chats', {
                 'group_id': gid,
@@ -2766,9 +2765,8 @@ class H(BaseHTTPRequestHandler):
                 'at': now_iso(),
                 'ts': time.time(),
                 **({'attachment': att} if att else {}),
-                **({'audio': audio} if audio else {}),
             })
-            preview = txt[:80] if txt else ('🎤 Message vocal' if audio else '📎 Pièce jointe')
+            preview = txt[:80] if txt else '📎 Pièce jointe'
             if u['role'] != 'admin':
                 notify(f"👥 {grp['label']} — {msg['sender_name']}", preview, '#/admin/chat', role='admin')
             return self.send(200, msg)
