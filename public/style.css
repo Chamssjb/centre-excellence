@@ -1170,3 +1170,28 @@ body.dark .pin-setup-wrap .pin-key.pin-alt{background:transparent;color:#cbd5e1}
 .perm-info b{display:block;font-size:13.5px;color:#fff}
 .perm-info small{display:block;font-size:11.5px;color:#94a3b8;line-height:1.35;margin-top:2px}
 .perm-ok-pill{background:#10b981;color:#fff;font-size:11.5px;font-weight:800;padding:4px 10px;border-radius:99px;white-space:nowrap}
+
+/* ==================== LANGUAGE SWITCHER (FR / AR / EN) & RTL SUPPORT ==================== */
+.lang-switch{display:inline-flex;background:#f1f5f9;border:1px solid var(--line);border-radius:10px;padding:2px;gap:2px;flex-shrink:0}
+.lang-switch button{border:0;background:transparent;padding:5px 7px;border-radius:7px;font:700 11.5px inherit;color:var(--muted);cursor:pointer;transition:.15s;line-height:1}
+.lang-switch button.on{background:#fff;color:var(--brand);box-shadow:var(--shadow-sm)}
+body.dark .lang-switch{background:#0d1629;border-color:#243559}
+body.dark .lang-switch button{color:#94a3b8}
+body.dark .lang-switch button.on{background:#1e3a8a;color:#fff}
+body.mode-phone .lang-switch button{padding:4px 6px;font-size:11px}
+
+html[dir="rtl"] body{font-family:'Cairo','Plus Jakarta Sans',system-ui,-apple-system,sans-serif}
+html[dir="rtl"] .serif{font-family:'Cairo','Fraunces',serif}
+html[dir="rtl"] .nav-links{margin-left:0;margin-right:16px}
+html[dir="rtl"] .nav-actions{margin-left:0;margin-right:auto}
+html[dir="rtl"] th,html[dir="rtl"] td{text-align:right}
+html[dir="rtl"] .perm-list{text-align:right}
+html[dir="rtl"] .side{border-right:0;border-left:1px solid var(--line)}
+html[dir="rtl"] .float-dock{right:auto;left:16px}
+html[dir="rtl"] .toast-wrap{right:auto;left:18px}
+html[dir="rtl"] .notif-panel{right:auto;left:0}
+html[dir="rtl"] .badge-dot{right:auto;left:-5px}
+html[dir="rtl"] .chat-msg.me{margin-left:0;margin-right:auto}
+html[dir="rtl"] .chat-msg.them{margin-right:0;margin-left:auto}
+html[dir="rtl"] .drawer{margin-left:0;margin-right:auto}
+html[dir="rtl"] .color-edit-row .btn.bad{margin-left:0!important;margin-right:auto!important}

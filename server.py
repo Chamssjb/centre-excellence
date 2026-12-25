@@ -3203,6 +3203,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, msg)
 
         if m == 'POST' and path == 'my/children':
+            if not u or u.get('role') != 'admin':
+                return self.send(403, {'error': "L'ajout d'un enfant / élève est réservé exclusivement à l'administration du centre."})
             b = self.body()
             nom = clean(b.get('nom'), 80)
             prenom = clean(b.get('prenom'), 80)

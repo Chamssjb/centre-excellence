@@ -1017,6 +1017,7 @@ function renderNav(pg = currentPage().pg) {
           ${link('contact', 'Contact')}
         </nav>
         <div class="nav-actions">
+          ${window.langSwitcherHtml ? window.langSwitcherHtml(true) : ''}
           <a id="nav-live-pill" class="nav-live-pill" href="${U && U.role === 'admin' ? '#/admin/live' : '#/contact'}" title="${LIVE.online_count || 1} utilisateur(s) connecté(s) · ${LIVE.views_total || 0} vues"><span class="online-dot"></span><span>${LIVE.online_count || 1}</span></a>
           <button class="icon-btn" onclick="toggleTheme()" title="Mode sombre / clair">${darkMode ? IC.sun : IC.moon}</button>
           <div class="mode-switch" title="Changer de mode d'affichage">
@@ -1273,34 +1274,13 @@ async function logout() {
 /* ==================== FLOATING QUICK WINDOWS ==================== */
 function openQuickInscription(matiere = '') {
   prefillProg = matiere ? { matiere } : null;
-  if (!U) {
-    pendingInscription = true;
-    inscAuthMode = 'signup';
-    location.hash = '#/inscription';
+  if (U && U.role === 'admin') {
+    location.hash = '#/admin/stu';
     route();
     return;
   }
-  PENDING_ATT.reg = null;
-  resetVerifyState();
-  openFloatWindow("Ajouter un élève — Centre l'Excellence", `
-    <form class="form-grid" onsubmit="sendReg(event, true)">
-      <div class="field"><label>Nom de l'élève *</label><input name="nom" required minlength="2" maxlength="50" placeholder="Ex: Ben Ali"></div>
-      <div class="field"><label>Prénom *</label><input name="prenom" required minlength="2" maxlength="50" placeholder="Ex: Youssef"></div>
-      <div class="field full"><label>Cycle & Niveau / Branche *</label>
-        <select name="niveau" required onchange="onBranchLevelChange(this,'quick-reg-subj-box',${jse(matiere)})">${levelSelectOptionsHtml()}</select>
-      </div>
-      <div class="field full"><label>Matières de cette branche * (au moins 1 choix)</label><div id="quick-reg-subj-box">${subjectCheckboxesHtml(matiere, '')}</div></div>
-      <div class="field"><label>Nom du parent *</label><input name="parent" required minlength="2" maxlength="60" value="${esc(U?.name || '')}"></div>
-      ${verifyFieldHtml('phone', 'qreg', 'tel', 'Téléphone * (vérification requise)', '', '+216 22 123 456')}
-      ${verifyFieldHtml('email', 'qreg', 'email', 'Email * (vérification requise)', U?.email || '', 'parent@email.com')}
-      <div class="field full"><label>Remarques</label><textarea name="notes" maxlength="300" placeholder="Disponibilités..."></textarea></div>
-      <div class="field full">
-        <label>Pièce jointe (image, photo, bulletin, reçu — optionnel)</label>
-        <label class="att-dropzone">${IC.img} <span>Choisir une image ou PDF</span><input type="file" accept="image/*,application/pdf" style="display:none" onchange="pickAttachment(event,'reg','reg-modal-att-prev')"></label>
-        <div id="reg-modal-att-prev"></div>
-      </div>
-      <div class="field full"><button class="btn brand lg" style="width:100%">Ajouter l'élève ${IC.arrow}</button></div>
-    </form>`);
+  location.hash = '#/inscription';
+  route();
 }
 
 function contactChannelsHtml() {
@@ -1948,7 +1928,7 @@ window.renderStudentHub = function renderStudentHub() {
               ${pend.map(r => `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0"><span><b>${esc(r.prenom + ' ' + r.nom)}</b> · ${esc(r.niveau)}</span><span class="chip gold">En attente</span></div>`).join('')}
             </div>` : ''}
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
-            ${!pend.length ? `<a class="btn brand" href="#/inscription">+ Ajouter un élève</a>` : ''}
+            <a class="btn brand" href="#/contact">📍 Contacter le centre</a>
             <a class="btn soft" href="#/account">Voir Mon Compte</a>
             <button class="btn ghost" onclick="studentHubPage()">↻ Vérifier l'autorisation</button>
           </div>
@@ -2593,9 +2573,8 @@ async function accountPage() {
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
         <div>
           <h3>Mes enfants inscrits (${(d.children || []).length})</h3>
-          <small style="color:var(--muted)">Suivez l'assiduité de chaque enfant ou ajoutez un autre enfant à votre compte.</small>
+          <small style="color:var(--muted)">Suivez l'assiduité et les séances de vos enfants. L'ajout d'un nouvel élève s'effectue uniquement par l'administration.</small>
         </div>
-        <button class="btn brand sm" onclick="openAddChildModal()">+ Ajouter un autre enfant</button>
       </div>
       <div class="grid-3">
         ${(d.children || []).map(ch => `
@@ -2609,7 +2588,7 @@ async function accountPage() {
               <span class="chip ${ch.absences ? 'bad' : 'ok'}">${ch.absences || 0} abs</span>
               <span class="chip ${ch.retards ? 'gold' : 'gray'}">${ch.retards || 0} ret</span>
             </div>
-          </div>`).join('') || '<p style="color:var(--muted);margin:0">Aucun enfant encore lié. Cliquez sur « + Ajouter un autre enfant » pour inscrire votre enfant.</p>'}
+          </div>`).join('') || "<p style=\"color:var(--muted);margin:0\">Aucun élève encore lié à ce compte. Contactez l'administration du centre.</p>"}
       </div>
     </div>
 
@@ -2657,37 +2636,12 @@ async function accountPage() {
   </section></div>`;
 }
 function openAddChildModal() {
-  resetVerifyState();
-  openFloatWindow('Ajouter un autre enfant', `
-    <p style="margin:0 0 14px;color:var(--muted);font-size:13.5px">Ajoutez un autre enfant directement depuis votre compte parent (${esc(U?.name || '')}). Vérifiez votre email et téléphone puis choisissez le niveau et les matières.</p>
-    <form class="form-grid" onsubmit="submitAddChild(event)">
-      <div class="field"><label>Nom *</label><input name="nom" required minlength="2" maxlength="50" placeholder="Nom de famille"></div>
-      <div class="field"><label>Prénom *</label><input name="prenom" required minlength="2" maxlength="50" placeholder="Prénom de l'enfant"></div>
-      <div class="field"><label>Date de naissance</label><input type="date" name="naissance" min="1990-01-01" max="${today()}"></div>
-      <div class="field"><label>Cycle & Niveau / Branche *</label>
-        <select name="niveau" required onchange="onBranchLevelChange(this,'child-reg-subj-box')">${levelSelectOptionsHtml()}</select>
-      </div>
-      <div class="field full"><label>Matières de cette branche * (au moins 1 choix)</label><div id="child-reg-subj-box">${subjectCheckboxesHtml('', '')}</div></div>
-      ${verifyFieldHtml('phone', 'creg', 'tel', 'Téléphone * (vérification requise)', '', '+216 22 123 456')}
-      ${verifyFieldHtml('email', 'creg', 'email', 'Email * (vérification requise)', U?.email || '', 'parent@email.com')}
-      <div class="field full"><button class="btn brand lg" style="width:100%">Inscrire cet enfant</button></div>
-    </form>`);
+  if (U && U.role === 'admin') { location.hash = '#/admin/stu'; route(); return; }
+  toast("L'ajout d'un enfant / élève est réservé exclusivement à l'administration du centre.", 'err');
 }
 async function submitAddChild(e) {
-  e.preventDefault();
-  const f = e.target;
-  const matieres = collectCheckedSubjects(f);
-  const o = Object.fromEntries(new FormData(f));
-  if (!validateRegPayload(o, matieres)) return;
-  await api('my/children', 'POST', {
-    ...o, matieres,
-    email_verify_token: VERIFY_STATE.email.token,
-    phone_verify_token: VERIFY_STATE.phone.token,
-  });
-  resetVerifyState();
-  closeModal();
-  toast('Enfant ajouté ! Demande envoyée à l\'administration.');
-  await accountPage();
+  if (e && e.preventDefault) e.preventDefault();
+  toast("L'ajout d'un enfant / élève est réservé exclusivement à l'administration du centre.", 'err');
 }
 
 function printClientInv(no, dt, client, label, amount, paid) {
@@ -4086,6 +4040,16 @@ const AV = {
     const smsOn = S?.require_phone_verify !== false;
     const mailOn = !!S?.require_email_verify;
     return `<div class="main-head"><h2>Paramètres</h2></div>
+      <div class="card" style="margin-bottom:20px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+          <div>
+            <h3 style="margin:0 0 4px">🌐 Langue de l'application</h3>
+            <p style="color:var(--muted);font-size:13px;margin:0">Français · العربية (RTL) · English</p>
+          </div>
+          ${window.langSwitcherHtml ? window.langSwitcherHtml(false) : ''}
+        </div>
+      </div>
+
       <div class="card" style="margin-bottom:20px;border:1px solid ${smsOn ? 'rgba(22,163,74,.35)' : 'var(--line)'}">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
           <div>
@@ -4754,7 +4718,7 @@ function getTutorialSteps() {
     ];
   }
   return [
-    { title: "Bienvenue sur Centre l'Excellence !", desc: "Votre espace Parent & Élève pour tout suivre en temps réel.", tips: ["Consultez l'état des paiements, crédits et échéances dans Mon Compte.", "Ajoutez un autre enfant directement depuis Mon Compte (+ Ajouter un autre enfant)."] },
+    { title: "Bienvenue sur Centre l'Excellence !", desc: "Votre espace Parent & Élève pour tout suivre en temps réel.", tips: ["Consultez l'état des paiements, crédits et échéances dans Mon Compte.", "Suivez les absences, emplois du temps et factures de vos enfants en direct."] },
     { title: "Emploi du temps (Semaine & Mois) & Examens", desc: "Ne ratez plus aucun cours ni devoir.", tips: ["Affichez l'emploi du temps par Semaine, par Mois ou en Liste dans Espace Parent & Jeux.", "Suivez les notes et dates d'examens de vos enfants."] },
     { title: "Jeux Éducatifs (3 Niveaux) & Cadeaux", desc: "Apprenez en vous amusant et gagnez des récompenses !", tips: ["3 niveaux de 30 questions chacun : terminez un niveau pour débloquer un cadeau.", "Réclamez vos bons cadeaux directement dans l'onglet Cadeaux."] },
     { title: "Chat en direct & Bibliothèque", desc: "Échangez avec le centre et commandez vos manuels.", tips: ["Utilisez le bouton Chat en bas pour envoyer un message ou un justificatif (photo/PDF).", "Commandez des livres et packs de révision dans la Bibliothèque."] },

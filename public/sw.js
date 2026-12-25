@@ -1,5 +1,5 @@
-const CACHE = 'excellence-v58';
-const SHELL = ['/', '/index.html', '/style.css', '/games.js', '/app.js', '/manifest.json', '/img/logo.jpg', '/img/icon-192.png', '/img/icon-512.png'];
+const CACHE = 'excellence-v59';
+const SHELL = ['/', '/index.html', '/style.css', '/i18n.js', '/games.js', '/app.js', '/manifest.json', '/img/logo.jpg', '/img/icon-192.png', '/img/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL).catch(() => {})).then(() => self.skipWaiting()));
