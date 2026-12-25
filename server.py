@@ -668,9 +668,13 @@ def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0,
     enc_cp = enc_text(cin_photo) if cin_photo else ''
     enc_pw = enc_text(pw) if pw else ''
     ce = clean(contact_email, 120).lower()
-    pv = 1 if (role == 'admin' or phone_verified) else 0
-    db.execute('INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email, pw_enc) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), int(blocked), enc_p, int(is_owner), int(pv), enc_c, enc_cp, ce, enc_pw))
+    blk_i = 1 if blocked else 0
+    own_i = 1 if is_owner else 0
+    pv_i = 1 if (role == 'admin' or phone_verified) else 0
+    db.execute(
+        f'INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email, pw_enc) VALUES(?,?,?,?,?,?,?,{blk_i},?,{own_i},{pv_i},?,?,?,?)',
+        (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), enc_p, enc_c, enc_cp, ce, enc_pw)
+    )
     db.commit()
     return uid
 
