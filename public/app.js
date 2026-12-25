@@ -143,9 +143,9 @@ async function confirmVerifyCode(kind, prefix) {
   renderVerifyBox(kind, prefix);
   toast(kind === 'email' ? 'Email vérifié avec succès !' : 'Numéro vérifié avec succès !');
 }
-function verifyFieldHtml(kind, prefix, name, label, defaultVal, placeholder) {
+function verifyFieldHtml(kind, prefix, name, label, defaultVal, placeholder, useSelf = true) {
   const isMail = kind === 'email';
-  const val = defaultVal || (isMail ? (U?.email || '') : (U?.phone || ''));
+  const val = defaultVal || (useSelf ? (isMail ? (U?.email || '') : (U?.phone || '')) : '');
   const needVerify = isMail ? !!S?.require_email_verify : (S?.require_phone_verify !== false);
   if (!needVerify) {
     const cleanLabel = String(label || '').replace(/\s*\(vérification requise\)/i, '');
@@ -3727,7 +3727,7 @@ const AV = {
           <div class="field"><label>Nom et prénom de l'élève *</label><input name="nom" required minlength="2" placeholder="Ex: Ahmed Ben Ali"></div>
           <div class="field"><label>Cycle & Niveau / Branche *</label><select name="niveau" required>${levelSelectOptionsHtml()}</select></div>
           <div class="field"><label>Groupe de classe *</label><input name="groupe" required value="Groupe 1" placeholder="Ex: Groupe 1, Groupe A..."></div>
-          <div class="field"><label>Téléphone réel *</label><input type="tel" name="tel" required placeholder="+216 21 312 947"></div>
+          ${verifyFieldHtml('phone', 'stu', 'tel', 'Téléphone réel * (vérification SMS requise)', '', '+216 21 312 947', false)}
           <div class="field"><label>Numéro CIN (8 chiffres réels) *</label><input name="cin" required maxlength="8" minlength="8" pattern="[0-9]{8}" inputmode="numeric" placeholder="09123456"></div>
           <div class="field"><label>Mensualité (DT)</label><input type="number" step="0.001" name="fee" value="0"></div>
           <div class="field"><label>🎁 Code Parrainage (optionnel)</label><input name="referral_code" placeholder="PAR-XXXXXX" style="text-transform:uppercase"></div>
@@ -6486,6 +6486,15 @@ let _addingStudentBusy = false;
 window.addStudentAdmin = async function addStudentAdmin(e) {
   const o = fd(e);
   if (_addingStudentBusy) return;
+  if (!isValidPhoneClient(o.tel)) {
+    toast("Numéro de téléphone réel obligatoire (ex: +216 21 312 947)", 'err');
+    return;
+  }
+  const needSms = S?.require_phone_verify !== false;
+  if (needSms && !isVerifiedFor('phone', o.tel)) {
+    toast("Veuillez vérifier le numéro de téléphone par SMS (bouton Vérifier) avant d'ajouter l'élève !", 'err');
+    return;
+  }
   const cleanCin = String(o.cin || '').replace(/\D+/g, '');
   if (!isValidCinClient(cleanCin)) {
     toast("Numéro CIN réel obligatoire (8 chiffres valides, ex: 09123456)", 'err');
@@ -6507,15 +6516,17 @@ window.addStudentAdmin = async function addStudentAdmin(e) {
   const btn = form ? form.querySelector('button[type="submit"], button:not([type])') : null;
   const origTxt = btn ? btn.textContent : '';
   _addingStudentBusy = true;
-  if (btn) { btn.disabled = true; btn.textContent = 'Vérification CIN & Création…'; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Vérification SMS & CIN…'; }
   try {
     const res = await api('c/students', 'POST', {
       ...o,
       cin: cleanCin,
       cin_photo: _pendingCinPhoto,
       cin_photo_back: _pendingCinBack,
+      phone_verify_token: VERIFY_STATE.phone.token,
     });
     _pendingCinPhoto = ''; _pendingCinBack = ''; _cinFrontSig = ''; _cinBackSig = '';
+    resetVerifyState();
     if (form) form.reset();
     await loadAll();
     renderAdmin();

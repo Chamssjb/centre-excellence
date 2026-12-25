@@ -3870,10 +3870,17 @@ class H(BaseHTTPRequestHandler):
                     cin = re.sub(r'\D+', '', str(b.get('cin') or '').strip())
                     cin_photo = sanitize_cin_photo(b.pop('cin_photo', ''))
                     cin_photo_back = sanitize_cin_photo(b.pop('cin_photo_back', ''))
+                    phone_verify_token = b.pop('phone_verify_token', '')
                     if len(nom) < 2:
                         return self.send(400, {'error': "Nom et prénom de l'élève obligatoires (2 caractères min.)"})
                     if not niveau:
                         return self.send(400, {'error': "Veuillez sélectionner le niveau / branche de l'élève"})
+                    if not valid_phone(tel):
+                        return self.send(400, {'error': "Numéro de téléphone réel obligatoire (ex: +216 21 312 947 ou 8 chiffres valides)"})
+                    need_sms = bool(site().get('require_phone_verify', True))
+                    if need_sms and not check_verify_token(phone_verify_token, 'phone', tel):
+                        return self.send(400, {'error': "Veuillez vérifier le numéro de téléphone par SMS (bouton Vérifier) avant d'ajouter l'élève."})
+                    tel = norm_phone(tel)
                     if not valid_cin(cin):
                         return self.send(400, {'error': "Numéro de Carte d'Identité (CIN) réel obligatoire (8 chiffres valides)"})
                     ok_cin, err_cin = validate_cin_pair(cin_photo, cin_photo_back)
