@@ -3033,6 +3033,7 @@ async function loadAll() {
   A.online_user_ids = d.online_user_ids || [];
   A.users = d.users || [];
   A.calls = d.calls || [];
+  A.audit_logs = d.audit_logs || [];
   A.messaging_status = d.messaging_status || {};
   if (d.analytics) { A.analytics = d.analytics; LIVE = { ...LIVE, ...d.analytics }; }
   if (d.site) S = d.site;
@@ -3102,10 +3103,16 @@ async function renderAdmin() {
       items: [
         ['fin', IC.wallet, 'Financement', 0],
         ['lib', IC.book, 'Bibliothèque', pOrd],
-        ['sheets', IC.sheet, 'Sheets Excel/CSV', 0],
+        ['sheets', IC.sheet, 'Sheets Auto', 0],
         ['set', IC.gear, 'Paramètres', 0],
       ],
     },
+    ...(U?.is_owner ? [{
+      label: '👑 Propriétaire (Chamss)',
+      items: [
+        ['owner', IC.shield || IC.gear, 'Direction & Admins', 0],
+      ],
+    }] : []),
   ];
   const allItems = groups.flatMap(g => g.items);
   const cur = allItems.find(x => x[0] === atab) || allItems[0];
@@ -3397,21 +3404,87 @@ const AV = {
         </table></div>
       </div>`;
   },
-  sheets() {
-    return `<div class="main-head"><h2>Sheets — Import & Export Excel / CSV</h2></div>
-      <div class="grid-2" style="margin-bottom:20px">
-        <div class="card">
-          <h3 style="margin-bottom:8px">Exporter les Sheets (Excel / CSV)</h3>
-          <p style="color:var(--muted);font-size:13.5px;margin:0 0 16px">Téléchargez vos tableaux prêts pour Microsoft Excel & Google Sheets (encodage UTF-8 avec accents).</p>
-          <div style="display:flex;flex-direction:column;gap:10px">
-            <button class="btn brand" onclick="exportSheet('students')">${IC.dl} Exporter Sheet Élèves (${A.students.length})</button>
-            <button class="btn ok" onclick="exportSheet('invoices')">${IC.dl} Exporter Sheet Factures & Finance (${A.invoices.length})</button>
-            <button class="btn gold" onclick="exportSheet('cashflow')">${IC.dl} Exporter Bilan Paiements & Dépenses</button>
-            <button class="btn soft" onclick="exportSheet('timetable')">${IC.dl} Exporter Emploi du temps (${A.timetable.length})</button>
-            <button class="btn soft" onclick="exportSheet('sessions')">${IC.dl} Exporter Sheet Séances (${A.sessions.length})</button>
-            <button class="btn ghost" onclick="exportSheet('teachers')">${IC.dl} Exporter Sheet Professeurs (${A.teachers.length})</button>
-          </div>
+  owner() {
+    if (!U?.is_owner) return '<div class="card"><p style="color:var(--bad)">Accès réservé exclusivement au Propriétaire (Chamss).</p></div>';
+    const admins = (A.users || []).filter(u => u.role === 'admin');
+    const logs = A.audit_logs || [];
+    return `<div class="main-head">
+        <div><div class="eyebrow">Espace Exclusif Propriétaire</div><h2>👑 Direction Propriétaire — Chamss</h2></div>
+        <button class="btn brand sm" onclick="openCreateAdminModal()">+ Ajouter un Admin</button>
+      </div>
+      <div class="card" style="margin-bottom:20px;border:1.5px solid rgba(245,158,11,.35)">
+        <h3 style="margin-bottom:6px">🛡️ Administrateurs (séparés sous le Propriétaire)</h3>
+        <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Les administrateurs secondaires ne peuvent pas voir ton mot de passe, ni modifier les clés API, ni exporter la sauvegarde complète, ni accéder à ce journal.</p>
+        <div class="tbl"><table>
+          <tr><th>Administrateur</th><th>Identifiant</th><th>Mot de passe</th><th>Statut</th><th>Contrôle Propriétaire</th></tr>
+          ${admins.map(u => {
+            const pwVal = u.password_plain || '';
+            return `<tr>
+              <td><b>${u.is_owner ? '👑 ' : '🛡️ '}${esc(u.name)}</b> ${u.is_owner ? '<span class="chip gold">Propriétaire</span>' : '<span class="chip brand">Admin secondaire</span>'}</td>
+              <td style="color:var(--muted)">${esc(u.email)}</td>
+              <td>${pwVal ? `<code id="pw-own-${esc(u.id)}" data-pw="${esc(pwVal)}" data-shown="0" style="background:rgba(37,99,235,.1);padding:2px 6px;border-radius:6px">••••••••</code> <button type="button" class="btn sm ghost" style="padding:2px 6px;font-size:11px" onclick="const e=document.getElementById('pw-own-${esc(u.id)}');e.textContent=e.dataset.shown==='1'?'••••••••':e.dataset.pw;e.dataset.shown=e.dataset.shown==='1'?'0':'1'">👁️</button>` : '<span style="color:var(--muted)">—</span>'}</td>
+              <td>${u.blocked ? '<span class="chip bad">Suspendu</span>' : '<span class="chip ok">Actif</span>'}</td>
+              <td style="display:flex;gap:6px;flex-wrap:wrap">
+                <button class="btn sm brand" onclick="openEditUserModal(${jse(u.id)})">✏️ Modifier</button>
+                <button class="btn sm ghost" onclick="adminChangeUserPw(${jse(u.id)},${jse(u.name)})">🔑 MDP</button>
+                ${!u.is_owner ? `
+                  ${u.blocked ? `<button class="btn sm ok" onclick="toggleBlockUser(${jse(u.id)},false)">Réactiver</button>` : `<button class="btn sm bad" onclick="toggleBlockUser(${jse(u.id)},true)">Bloquer</button>`}
+                  <button class="btn sm bad" onclick="deleteAdminUser(${jse(u.id)},${jse(u.name)})">🗑️</button>` : '<span style="color:var(--muted);font-size:12px;align-self:center">Protégé</span>'}
+              </td>
+            </tr>`;
+          }).join('')}
+        </table></div>
+      </div>
+      <div class="card">
+        <h3 style="margin-bottom:10px">🔒 Journal d'Audit Sécurité (${logs.length} événements)</h3>
+        <div class="tbl"><table>
+          <tr><th>Date / Heure</th><th>Acteur</th><th>Action</th><th>Détail</th><th>IP</th></tr>
+          ${logs.slice(0, 60).map(l => `<tr>
+            <td style="white-space:nowrap;font-size:12px;color:var(--muted)">${esc(l.at || '')}</td>
+            <td><b>${esc(l.actor_name || '')}</b><br><small style="color:var(--muted)">${esc(l.actor_email || '')}</small></td>
+            <td><span class="chip ${String(l.action).includes('fail') || String(l.action).includes('delete') ? 'bad' : (String(l.action).includes('cin') ? 'gold' : 'brand')}">${esc(l.action || '')}</span></td>
+            <td style="font-size:12.5px">${esc(l.detail || '')}</td>
+            <td style="font-size:11.5px;color:var(--muted)">${esc(l.ip || '')}</td>
+          </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">Aucun événement enregistré.</td></tr>'}
+        </table></div>
+      </div>`;
+  },
+  async sheets() {
+    let shData = { sheets: [], webhook_url: '', updated_at: '' };
+    try { shData = await api('admin/sheets'); } catch {}
+    const list = shData.sheets || [];
+    const gsScript = `function doPost(e){var d=JSON.parse(e.postData.contents);var ss=SpreadsheetApp.getActiveSpreadsheet();var sh=ss.getSheetByName(d.sheet)||ss.insertSheet(d.sheet);sh.clearContents();sh.appendRow(d.cols);d.rows.forEach(function(r){sh.appendRow(r);});return ContentService.createTextOutput('OK');}`;
+    return `<div class="main-head">
+        <div><div class="eyebrow">Classement Automatique par Nature</div><h2>📊 Sheets Auto (Excel & Google Sheets)</h2></div>
+        <a class="btn brand" href="/api/admin/sheets/export?cat=all" download>${IC.dl} Télécharger Excel Complet (7 onglets)</a>
+      </div>
+      <div class="card" style="margin-bottom:20px">
+        <p style="color:var(--muted);font-size:13.5px;margin:0 0 14px">Chaque ajout sur le site (Élève, Groupe, Emploi, Séance, Facture, Paiement, Prof, Absence, Appel) est <b>classé automatiquement</b> dans sa feuille dédiée ci-dessous.</p>
+        <div class="kpi-grid">
+          ${list.map(s => `<div class="kpi" style="text-align:left">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <span style="font-size:13px;font-weight:800">${s.icon} ${esc(s.title)}</span>
+              <span class="chip brand">${s.count} ligne(s)</span>
+            </div>
+            <div style="display:flex;gap:6px;margin-top:8px">
+              <a class="btn sm ok" href="/api/admin/sheets/export?cat=${encodeURIComponent(s.id)}" download>📥 CSV</a>
+              <button type="button" class="btn sm ghost" onclick="previewAutoSheet(${jse(s.id)})">👁️ Aperçu</button>
+            </div>
+          </div>`).join('')}
         </div>
+      </div>
+      ${U?.is_owner ? `<div class="card" style="margin-bottom:20px;border:1.5px solid rgba(16,185,129,.35)">
+        <h3 style="margin-bottom:6px">🔗 Auto-Sync temps réel vers Google Sheets (100% Gratuit · Propriétaire)</h3>
+        <p style="color:var(--muted);font-size:12.5px;margin:0 0 12px">Collez l'URL de votre Web App Google Apps Script pour que chaque ajout sur le site remplisse automatiquement vos onglets Google Sheets en direct.</p>
+        <form class="form-grid" onsubmit="saveSheetsWebhook(event)">
+          <div class="field full"><label>URL Webhook Google Apps Script (https://script.google.com/macros/s/.../exec)</label><input name="sheets_webhook_url" value="${esc(shData.webhook_url || S.sheets_webhook_url || '')}" placeholder="https://script.google.com/macros/s/.../exec"></div>
+          <div class="field" style="flex-direction:row;gap:8px;align-items:end">
+            <button class="btn ok">Enregistrer Auto-Sync</button>
+            <button type="button" class="btn ghost sm" onclick="copyText(${jse(gsScript)},'Script Google Apps Script copié !')">📋 Copier Script Google Sheets</button>
+          </div>
+        </form>
+      </div>` : ''}
+      <div class="grid-2" style="margin-bottom:20px">
         <div class="card">
           <h3 style="margin-bottom:8px">Importer un Sheet CSV</h3>
           <p style="color:var(--muted);font-size:13.5px;margin:0 0 14px">Importez en masse depuis Excel (enregistré en <b>.csv</b>).</p>
@@ -3957,10 +4030,10 @@ const AV = {
       </div>
 
       ${renderSecurityLockCard()}
-      <div class="card" style="margin-bottom:20px">
+      ${U?.is_owner ? `<div class="card" style="margin-bottom:20px">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
           <div>
-            <h3>Envoi GRATUIT des codes (Gmail SMTP & SMS TextBee Android)</h3>
+            <h3>Envoi GRATUIT des codes (Gmail SMTP & SMS TextBee Android · Propriétaire)</h3>
             <p style="color:var(--muted);font-size:13px;margin:4px 0 0">Utilisé pour <b>Mot de passe oublié</b> et <b>Vérification inscription</b>. Gmail SMTP = 500 emails/jour gratuits (avec Mot de passe d'application Google). <b>TextBee.dev</b> = vrais SMS +216 gratuits via votre téléphone Android (50 SMS/jour gratuits).</p>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -3996,7 +4069,7 @@ const AV = {
           <button class="btn brand" onclick="downloadFullBackup()">${IC.dl} Télécharger sauvegarde complète (.json)</button>
           <label class="btn ghost" style="cursor:pointer;margin:0">Restaurer sauvegarde (.json)<input type="file" accept=".json,application/json" style="display:none" onchange="restoreFullBackup(event)"></label>
         </div>
-      </div>
+      </div>` : ''}
 
       <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Informations publiques</h3>
         <form class="form-grid" onsubmit="saveSite(event)">
@@ -5904,24 +5977,90 @@ window.__onNativePermissionsUpdated = () => {
 setTimeout(() => renderPermissionsGate(false), 500);
 
 /* ==================== MANDATORY KYC GATE (SMS + CIN) FOR EXISTING ACCOUNTS & CIN PHOTO COMPRESSOR ==================== */
-let _pendingCinPhoto = '';
-window.pickCinPhoto = function pickCinPhoto(e, prevId) {
+let _pendingCinPhoto = '', _pendingCinBack = '', _cinFrontSig = '', _cinBackSig = '';
+function analyzeCinCanvas(img, sideLabel) {
+  const ratio = Math.max(img.width, img.height) / Math.max(1, Math.min(img.width, img.height));
+  if (Math.min(img.width, img.height) < 180 || Math.max(img.width, img.height) < 280) {
+    return { ok: false, reason: `Image CIN (${sideLabel}) trop petite ou floue. Approchez la carte.` };
+  }
+  if (ratio < 1.12 || ratio > 2.35) {
+    return { ok: false, reason: `Format non valide pour une CIN (${sideLabel}). Cadrez la carte rectangulaire entière.` };
+  }
+  const sw = 160, sh = Math.max(80, Math.round(160 * (img.height / img.width)));
+  const c = document.createElement('canvas'); c.width = sw; c.height = sh;
+  const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, sw, sh);
+  const d = ctx.getImageData(0, 0, sw, sh).data;
+  let greenPx = 0, lightCardPx = 0, darkInkPx = 0, edgeSum = 0, total = sw * sh;
+  const lum = new Uint8Array(total);
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const y = (0.299 * r + 0.587 * g + 0.114 * b) | 0;
+    lum[p] = y;
+    if (g > r + 14 && g > b + 12 && g > 55) greenPx++;
+    if (y > 125 && Math.abs(r - g) < 42 && Math.abs(g - b) < 48) lightCardPx++;
+    if (y < 85) darkInkPx++;
+  }
+  for (let y = 1; y < sh - 1; y++) {
+    for (let x = 1; x < sw - 1; x++) {
+      const idx = y * sw + x;
+      const gx = Math.abs(lum[idx + 1] - lum[idx - 1]);
+      const gy = Math.abs(lum[idx + sw] - lum[idx - sw]);
+      if (gx + gy > 34) edgeSum++;
+    }
+  }
+  const greenRatio = greenPx / total;
+  const lightRatio = lightCardPx / total;
+  const edgeRatio = edgeSum / total;
+  // Reject trees/plants/foliage
+  if (greenRatio > 0.24) {
+    return { ok: false, reason: `Photo refusée (${sideLabel}) : végétation / arbre détecté — photographiez une vraie Carte d'Identité !` };
+  }
+  // Reject dark rocks / mud / night objects without card surface
+  if (lightRatio < 0.16) {
+    return { ok: false, reason: `Photo refusée (${sideLabel}) : surface de Carte d'Identité non détectée (objet sombre / roche).` };
+  }
+  // Reject blank walls / flat images with no printed text or borders
+  if (edgeRatio < 0.038 || darkInkPx / total < 0.01) {
+    return { ok: false, reason: `Photo refusée (${sideLabel}) : aucun texte / détail de carte détecté (image vide ou trop floue).` };
+  }
+  // Compute compact 64-bit perceptual signature to ensure Recto != Verso
+  const sig = Array.from({ length: 16 }, (_, k) => Math.round(lum[Math.floor((k + 0.5) * total / 16)] / 16).toString(16)).join('');
+  return { ok: true, sig };
+}
+window.pickCinPhoto = function pickCinPhoto(e, prevId, side = 'front') {
   const file = e.target.files?.[0];
   if (!file) return;
   if (!file.type.startsWith('image/')) { toast('Veuillez choisir une image de votre CIN', 'err'); return; }
+  const sideLabel = side === 'back' ? 'Verso / 9fee' : 'Recto / Wejh';
   const reader = new FileReader();
   reader.onload = () => {
     const img = new Image();
     img.onload = () => {
+      const chk = analyzeCinCanvas(img, sideLabel);
+      const pv = document.getElementById(prevId);
+      if (!chk.ok) {
+        if (side === 'back') { _pendingCinBack = ''; _cinBackSig = ''; } else { _pendingCinPhoto = ''; _cinFrontSig = ''; }
+        if (pv) pv.innerHTML = `<div style="margin-top:6px;color:#fca5a5;font-size:12px;font-weight:700">❌ ${esc(chk.reason)}</div>`;
+        toast(chk.reason, 'err');
+        return;
+      }
+      if ((side === 'back' && _cinFrontSig && chk.sig === _cinFrontSig) || (side === 'front' && _cinBackSig && chk.sig === _cinBackSig)) {
+        if (side === 'back') { _pendingCinBack = ''; _cinBackSig = ''; } else { _pendingCinPhoto = ''; _cinFrontSig = ''; }
+        const msg = 'Recto (Wejh) et Verso (9fee) ne peuvent pas être la même photo !';
+        if (pv) pv.innerHTML = `<div style="margin-top:6px;color:#fca5a5;font-size:12px;font-weight:700">❌ ${msg}</div>`;
+        toast(msg, 'err');
+        return;
+      }
       const maxW = 960;
       const scale = img.width > maxW ? (maxW / img.width) : 1;
       const cv = document.createElement('canvas');
       cv.width = Math.round(img.width * scale);
       cv.height = Math.round(img.height * scale);
       cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-      _pendingCinPhoto = cv.toDataURL('image/jpeg', 0.78);
-      const pv = document.getElementById(prevId);
-      if (pv) pv.innerHTML = `<div style="margin-top:8px;display:flex;align-items:center;gap:10px"><img src="${_pendingCinPhoto}" style="height:56px;border-radius:8px;border:1px solid var(--line)"><span class="chip ok">✓ Photo CIN prête</span></div>`;
+      const dataUrl = cv.toDataURL('image/jpeg', 0.78);
+      if (side === 'back') { _pendingCinBack = dataUrl; _cinBackSig = chk.sig; }
+      else { _pendingCinPhoto = dataUrl; _cinFrontSig = chk.sig; }
+      if (pv) pv.innerHTML = `<div style="margin-top:8px;display:flex;align-items:center;gap:10px"><img src="${dataUrl}" style="height:54px;border-radius:8px;border:1px solid var(--line)"><span class="chip ok">✅ CIN ${sideLabel} vérifiée</span></div>`;
     };
     img.src = reader.result;
   };
@@ -5933,12 +6072,52 @@ window.viewUserCinPhoto = async function viewUserCinPhoto(uid) {
     const d = await api('admin/users/' + uid + '/cin-photo');
     openFloatWindow(`Carte d'Identité — ${d.name || ''}`, `
       <div style="text-align:center">
-        <div style="font-size:14px;margin-bottom:10px">Numéro CIN : <b>${esc(d.cin || '—')}</b> · <span style="color:var(--muted)">${esc(d.email || '')}</span></div>
-        ${d.photo ? `<img src="${d.photo}" style="max-width:100%;max-height:65vh;border-radius:14px;border:1px solid var(--line);box-shadow:0 12px 30px rgba(0,0,0,.2)">` : '<p style="color:var(--muted)">Aucune photo CIN enregistrée.</p>'}
+        <div style="font-size:14px;margin-bottom:12px">Numéro CIN : <b>${esc(d.cin || '—')}</b> · <span class="chip ${d.cin_status === 'approved' ? 'ok' : (d.cin_status === 'rejected' ? 'bad' : 'gold')}">${esc(d.cin_status || 'En attente')}</span></div>
+        <div class="grid-2" style="gap:12px;margin-bottom:14px">
+          <div>
+            <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px">Recto (Wejh)</div>
+            ${d.photo ? `<img src="${d.photo}" style="width:100%;max-height:42vh;object-fit:contain;border-radius:12px;border:1px solid var(--line)">` : '<p style="color:var(--muted)">Non fourni</p>'}
+          </div>
+          <div>
+            <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px">Verso (9fee)</div>
+            ${d.photo_back ? `<img src="${d.photo_back}" style="width:100%;max-height:42vh;object-fit:contain;border-radius:12px;border:1px solid var(--line)">` : '<p style="color:var(--muted)">Non fourni</p>'}
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+          <button type="button" class="btn ok sm" onclick="reviewUserCin(${jse(uid)},'approved')">✅ Approuver CIN</button>
+          <button type="button" class="btn bad sm" onclick="reviewUserCin(${jse(uid)},'rejected')">❌ Rejeter (redemander)</button>
+        </div>
       </div>`, 'md');
   } catch (e) {
     toast(e?.message || 'Impossible de charger la CIN', 'err');
   }
+};
+window.reviewUserCin = async function reviewUserCin(uid, status) {
+  await mut(() => api('admin/users/' + uid + '/cin-review', 'POST', { status }), status === 'approved' ? 'CIN approuvée !' : 'CIN rejetée — l\'utilisateur devra la reprendre');
+  closeFloatWindow();
+};
+window.deleteAdminUser = async function deleteAdminUser(uid, name) {
+  if (!confirm(`Supprimer définitivement le compte ${name} ?`)) return;
+  await mut(() => api('admin/users/' + uid, 'DELETE'), `Compte ${name} supprimé.`);
+};
+window.saveSheetsWebhook = async function saveSheetsWebhook(e) {
+  const o = fd(e);
+  S = await api('site', 'PUT', { sheets_webhook_url: o.sheets_webhook_url || '' });
+  toast('Auto-Sync Google Sheets enregistré !');
+  renderAdmin();
+};
+window.previewAutoSheet = async function previewAutoSheet(cat) {
+  const d = await api('admin/sheets');
+  const sh = (d.sheets || []).find(s => s.id === cat);
+  if (!sh) return;
+  openFloatWindow(`${sh.icon} ${sh.title} (${sh.count} lignes)`, `
+    <div style="margin-bottom:10px;display:flex;justify-content:flex-end">
+      <a class="btn sm ok" href="/api/admin/sheets/export?cat=${encodeURIComponent(sh.id)}" download>📥 Télécharger CSV</a>
+    </div>
+    <div class="tbl"><table>
+      <tr>${sh.cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr>
+      ${sh.preview.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${sh.cols.length}" style="color:var(--muted)">Aucune donnée encore.</td></tr>`}
+    </table></div>`, 'md');
 };
 
 window.renderMandatoryKycGate = function renderMandatoryKycGate() {
@@ -5952,15 +6131,15 @@ window.renderMandatoryKycGate = function renderMandatoryKycGate() {
     ov.id = 'ce-kyc-gate';
     document.body.appendChild(ov);
   }
-  _pendingCinPhoto = '';
+  _pendingCinPhoto = ''; _pendingCinBack = ''; _cinFrontSig = ''; _cinBackSig = '';
   const needSms = !U.phone_verified && (S?.require_phone_verify !== false);
   ov.innerHTML = `
-    <div class="perm-box" style="max-width:440px;text-align:left">
+    <div class="perm-box" style="max-width:460px;text-align:left">
       <div style="text-align:center">
         <img src="/img/logo.jpg" class="lock-logo" alt="Logo">
-        <div class="lock-badge">VÉRIFICATION OBLIGATOIRE</div>
-        <h3>Confirmez votre identité (SMS + CIN)</h3>
-        <p class="perm-sub">Pour la sécurité du centre, tous les comptes doivent vérifier leur numéro par SMS et joindre leur Carte d'Identité (chiffrée AES-256).</p>
+        <div class="lock-badge">VÉRIFICATION OBLIGATOIRE · CIN RECTO + VERSO</div>
+        <h3>Confirmez votre identité réelle</h3>
+        <p class="perm-sub">${U.cin_status === 'rejected' ? '<b style="color:#fca5a5">⚠️ Votre précédente photo a été rejetée.</b> Reprenez des photos nettes de votre vraie CIN (Recto & Verso).' : 'Vérifiez votre numéro par SMS et photographiez votre <b>vraie Carte d\'Identité (Wejh & 9fee)</b>. Tout document faux/objet est rejeté automatiquement.'}</p>
       </div>
       <form class="form-grid" style="grid-template-columns:1fr" onsubmit="submitMandatoryKyc(event)">
         ${needSms
@@ -5968,11 +6147,16 @@ window.renderMandatoryKycGate = function renderMandatoryKycGate() {
           : `<div class="field"><label>Téléphone vérifié</label><input name="phone" value="${esc(U.phone || '')}" readonly style="opacity:.8"></div>`}
         <div class="field"><label>Numéro Carte d'Identité (CIN — 8 chiffres) *</label><input name="cin" required maxlength="8" inputmode="numeric" value="${esc(U.cin || '')}" placeholder="Ex: 09123456"></div>
         <div class="field">
-          <label>Photo Carte d'Identité (CIN Recto) *</label>
-          <label class="att-dropzone">${IC.img} <span>Prendre en photo ou choisir votre CIN</span><input type="file" accept="image/*" onchange="pickCinPhoto(event,'kyc-cin-prev')" style="display:none"></label>
-          <div id="kyc-cin-prev">${U.has_cin_photo ? '<span class="chip ok" style="margin-top:6px">✓ Photo CIN déjà enregistrée</span>' : ''}</div>
+          <label>1. Photo CIN Recto (Wejh) *</label>
+          <label class="att-dropzone">${IC.img} <span>Photographier / choisir CIN Recto (Wejh)</span><input type="file" accept="image/*" onchange="pickCinPhoto(event,'kyc-cin-prev','front')" style="display:none"></label>
+          <div id="kyc-cin-prev">${U.has_cin_photo && U.cin_status !== 'rejected' ? '<span class="chip ok" style="margin-top:6px">✓ Recto déjà enregistré</span>' : ''}</div>
         </div>
-        <button class="btn ok lg" style="width:100%">✅ Valider et accéder à mon compte</button>
+        <div class="field">
+          <label>2. Photo CIN Verso (9fee) *</label>
+          <label class="att-dropzone">${IC.img} <span>Photographier / choisir CIN Verso (9fee)</span><input type="file" accept="image/*" onchange="pickCinPhoto(event,'kyc-cin-back-prev','back')" style="display:none"></label>
+          <div id="kyc-cin-back-prev">${U.has_cin_back && U.cin_status !== 'rejected' ? '<span class="chip ok" style="margin-top:6px">✓ Verso déjà enregistré</span>' : ''}</div>
+        </div>
+        <button class="btn ok lg" style="width:100%">✅ Valider mon identité (Recto + Verso)</button>
       </form>
       <div style="text-align:center;margin-top:12px">
         <button type="button" class="lock-logout-btn" onclick="doLogout()">Se déconnecter</button>
@@ -5994,8 +6178,12 @@ window.submitMandatoryKyc = async function submitMandatoryKyc(e) {
     toast("Numéro CIN invalide (8 chiffres réels requis)", 'err');
     return;
   }
-  if (!_pendingCinPhoto && !U?.has_cin_photo) {
-    toast("Photo de la Carte d'Identité (CIN) obligatoire", 'err');
+  if (!_pendingCinPhoto && !(U?.has_cin_photo && U?.cin_status !== 'rejected')) {
+    toast("Photo CIN Recto (Wejh) obligatoire et vérifiée", 'err');
+    return;
+  }
+  if (!_pendingCinBack && !(U?.has_cin_back && U?.cin_status !== 'rejected')) {
+    toast("Photo CIN Verso (9fee) obligatoire et vérifiée", 'err');
     return;
   }
   const btn = e.target.querySelector('button[type="submit"], button:not([type])');
@@ -6006,15 +6194,16 @@ window.submitMandatoryKyc = async function submitMandatoryKyc(e) {
       phone_verify_token: VERIFY_STATE.phone.token,
       cin: cleanCin,
       cin_photo: _pendingCinPhoto,
+      cin_photo_back: _pendingCinBack,
     });
     U = res.user;
-    _pendingCinPhoto = '';
+    _pendingCinPhoto = ''; _pendingCinBack = '';
     resetVerifyState();
     renderMandatoryKycGate();
-    toast('✅ Identité vérifiée avec succès !');
+    toast('✅ Identité (CIN Recto + Verso) vérifiée avec succès !');
     route();
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '✅ Valider et accéder à mon compte'; }
+    if (btn) { btn.disabled = false; btn.textContent = '✅ Valider mon identité (Recto + Verso)'; }
   }
 };
 setTimeout(() => renderMandatoryKycGate(), 1100);

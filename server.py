@@ -37,7 +37,7 @@ DB_PATH = '/tmp/data.db' if IS_VERCEL else os.path.join(BASE, 'data.db')
 PORT = int(os.environ.get('PORT', 8000))
 HOST = os.environ.get('HOST', '0.0.0.0')
 SECRET = os.environ.get('SESSION_SECRET', 'ce-excellence-2026-hmac-key-v2').encode()
-KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests', 'group_chats']
+KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests', 'group_chats', 'audit_logs']
 
 SUPABASE_URL = os.environ.get('SUPABASE_URL', 'https://abrwmnapsrqrncojhwmt.supabase.co').rstrip('/')
 SUPABASE_KEY = os.environ.get('SUPABASE_KEY', 'sb_publishable_DgrwhhhERAYeSfOxCjqDxA_R7kXQSam')
@@ -108,7 +108,7 @@ class SupabaseDB:
     _UPSERT_META = {
         'docs': ('kind,id', ['kind', 'id', 'json']),
         'settings': ('k', ['k', 'v']),
-        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked', 'phone', 'is_owner', 'phone_verified', 'cin', 'cin_photo', 'contact_email', 'pw_enc']),
+        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked', 'phone', 'is_owner', 'phone_verified', 'cin', 'cin_photo', 'contact_email', 'pw_enc', 'cin_photo_back', 'cin_status']),
         'notifications': ('id', ['id', 'user_id', 'role', 'title', 'body', 'link', 'read', 'created_at']),
         'presence': ('sid', ['sid', 'user_id', 'name', 'email', 'role', 'page', 'device', 'last_seen']),
         'reset_codes': ('email', ['email', 'code', 'exp']),
@@ -684,6 +684,11 @@ def put(kind, doc):
     db.execute('INSERT OR REPLACE INTO docs VALUES(?,?,?)', (kind, doc['id'], enc_doc(doc)))
     db.commit()
     _cache_clear('docs')
+    if kind != 'audit_logs':
+        try:
+            auto_sync_sheet_for_kind(kind)
+        except Exception:
+            pass
     return doc
 
 
@@ -896,6 +901,244 @@ def sanitize_cin_photo(raw):
     if not re.match(r'^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$', s):
         return ''
     return s
+
+
+def _img_dimensions(raw_bytes):
+    # Parse PNG or JPEG dimensions from raw header bytes (pure Python stdlib!)
+    try:
+        if raw_bytes[:8] == b'\x89PNG\r\n\x1a\n' and len(raw_bytes) >= 24:
+            import struct
+            w, h = struct.unpack('>II', raw_bytes[16:24])
+            return w, h
+        if raw_bytes[:2] == b'\xff\xd8':
+            i = 2
+            n = len(raw_bytes)
+            while i < n - 9:
+                if raw_bytes[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = raw_bytes[i + 1]
+                if marker in (0xC0, 0xC1, 0xC2):
+                    h = (raw_bytes[i + 5] << 8) + raw_bytes[i + 6]
+                    w = (raw_bytes[i + 7] << 8) + raw_bytes[i + 8]
+                    return w, h
+                seg_len = (raw_bytes[i + 2] << 8) + raw_bytes[i + 3]
+                if seg_len < 2:
+                    break
+                i += 2 + seg_len
+    except Exception:
+        pass
+    return 0, 0
+
+
+def validate_cin_image(data_url, side='recto'):
+    clean_url = sanitize_cin_photo(data_url)
+    if not clean_url:
+        return False, f"Photo CIN ({side}) manquante ou format invalide (JPEG/PNG requis)."
+    try:
+        b64 = clean_url.split(',', 1)[1]
+        raw = base64.b64decode(b64, validate=False)
+    except Exception:
+        return False, f"Photo CIN ({side}) corrompue."
+    if len(raw) < 6000:
+        return False, f"Photo CIN ({side}) trop petite ou vide. Photographiez clairement la vraie carte d'identité."
+    w, h = _img_dimensions(raw)
+    if w > 0 and h > 0:
+        if min(w, h) < 160 or max(w, h) < 260:
+            return False, f"Résolution CIN ({side}) trop faible ({w}×{h}). Prenez une photo nette de la carte."
+        ratio = max(w, h) / max(1, min(w, h))
+        if ratio < 1.12 or ratio > 2.35:
+            return False, f"Format non reconnu comme Carte d'Identité ({side}). Cadrez la carte rectangulaire en entier."
+    return True, hashlib.sha256(raw).hexdigest()
+
+
+def log_audit(actor, action, detail='', ip=''):
+    try:
+        rec = {
+            'id': 'aud-' + uuid.uuid4().hex[:8],
+            'at': now_iso(),
+            'ts': time.time(),
+            'actor_name': (actor.get('name') if isinstance(actor, dict) else str(actor or 'Système'))[:60],
+            'actor_email': (actor.get('email') if isinstance(actor, dict) else '')[:100],
+            'actor_role': ('owner' if isinstance(actor, dict) and actor.get('is_owner') else (actor.get('role') if isinstance(actor, dict) else 'system')),
+            'action': clean(action, 60),
+            'detail': clean(detail, 260),
+            'ip': clean(ip, 50),
+        }
+        db.execute('INSERT OR REPLACE INTO docs VALUES(?,?,?)', ('audit_logs', rec['id'], enc_doc(rec)))
+        db.commit()
+    except Exception:
+        pass
+
+
+_KIND_TO_SHEET = {
+    'students': 'eleves',
+    'group_chats': 'groupes',
+    'timetable': 'emploi',
+    'sessions': 'emploi',
+    'invoices': 'finance',
+    'payments': 'finance',
+    'expenses': 'finance',
+    'teachers': 'profs',
+    'orders': 'appels_biblio',
+    'products': 'appels_biblio',
+}
+
+
+def build_auto_sheets():
+    """Build all 7 live categorized sheets directly from encrypted DB docs."""
+    all_d = lst_all()
+    stus = all_d.get('students', [])
+    teas = all_d.get('teachers', [])
+    sess = all_d.get('sessions', [])
+    tt = all_d.get('timetable', [])
+    invs = all_d.get('invoices', [])
+    pays = all_d.get('payments', [])
+    exps = all_d.get('expenses', [])
+    ords = all_d.get('orders', [])
+    gchats = all_d.get('group_chats', [])
+    tmap = {t.get('id'): t.get('nom', '') for t in teas}
+    smap = {s.get('id'): s.get('nom', '') for s in stus}
+
+    # 1. Eleves
+    s_eleves = {
+        'id': 'eleves', 'title': 'Élèves & Comptes', 'icon': '🎓',
+        'cols': ['N° Inscr.', 'Nom & Prénom', 'Niveau', 'Groupe', 'Téléphone', 'CIN', 'Mensualité (DT)', 'Identifiant'],
+        'rows': [[f"E{int(s.get('enroll_num') or idx):03d}", s.get('nom', ''), s.get('niveau', ''), s.get('groupe', 'Groupe 1'), s.get('tel', ''), s.get('cin', ''), num(s.get('fee')), s.get('parent_email', '')] for idx, s in enumerate(stus, 1)],
+    }
+    # 2. Groupes
+    grp_map = {}
+    for s in stus:
+        key = (s.get('niveau') or 'Général', s.get('groupe') or 'Groupe 1')
+        grp_map.setdefault(key, []).append(s.get('nom', ''))
+    s_groupes = {
+        'id': 'groupes', 'title': 'Groupes de Classe', 'icon': '👥',
+        'cols': ['Niveau', 'Groupe', 'Nb Élèves', 'Liste des Élèves', 'Nb Messages'],
+        'rows': [[niv, grp, len(names), ', '.join(names), sum(1 for m in gchats if m.get('group_id') == _group_id(niv, grp))] for (niv, grp), names in sorted(grp_map.items())],
+    }
+    # 3. Emploi & Seances
+    emp_rows = [[x.get('day', ''), x.get('time', ''), x.get('room', ''), x.get('subject', ''), x.get('level', ''), x.get('teacher', ''), 'Emploi fixe'] for x in tt]
+    for x in sess:
+        emp_rows.append([x.get('date', ''), f"{x.get('start_time', '')}-{x.get('end_time', '')}", x.get('room', ''), x.get('subject', ''), x.get('niveau', ''), tmap.get(x.get('teacher'), x.get('teacher', '')), f"Séance ({x.get('hours', 0)}h)"])
+    s_emploi = {
+        'id': 'emploi', 'title': 'Emploi & Séances', 'icon': '📅',
+        'cols': ['Jour / Date', 'Horaire', 'Salle', 'Matière', 'Niveau', 'Professeur', 'Type'],
+        'rows': emp_rows,
+    }
+    # 4. Finance
+    fin_rows = []
+    for i in invs:
+        fin_rows.append(['Facture', i.get('date', ''), i.get('no', ''), i.get('client', ''), i.get('label', ''), num(i.get('amount')), 'Payée' if i.get('paid') else 'Impayée', i.get('method', ''), i.get('deadline', '')])
+    for p in pays:
+        fin_rows.append(['Paiement', p.get('date', ''), '', '', p.get('label', ''), num(p.get('amount')), 'Encaissé', p.get('method', 'Espèces'), ''])
+    for e in exps:
+        fin_rows.append(['Dépense', e.get('date', ''), '', '', e.get('label', ''), -abs(num(e.get('amount'))), 'Sortie', '', ''])
+    s_finance = {
+        'id': 'finance', 'title': 'Finance & Paiements', 'icon': '💰',
+        'cols': ['Type', 'Date', 'N°', 'Client', 'Libellé', 'Montant (DT)', 'Statut', 'Mode', 'Échéance'],
+        'rows': fin_rows,
+    }
+    # 5. Profs
+    s_profs = {
+        'id': 'profs', 'title': 'Professeurs & Salaires', 'icon': '👨‍🏫',
+        'cols': ['Nom', 'Matière', 'Téléphone', 'Tarif/h (DT)', 'Heures', 'Total Dû (DT)', 'Email'],
+        'rows': [[t.get('nom', ''), t.get('matiere', ''), t.get('tel', ''), num(t.get('rate')), sum(num(x.get('hours')) for x in sess if x.get('teacher') == t.get('id')), round(sum(num(x.get('hours')) for x in sess if x.get('teacher') == t.get('id')) * num(t.get('rate')), 2), t.get('email', '')] for t in teas],
+    }
+    # 6. Absences
+    abs_rows = []
+    for x in sess:
+        if x.get('t_status') in ('absent', 'retard'):
+            abs_rows.append([x.get('date', ''), 'Professeur', tmap.get(x.get('teacher'), ''), x.get('subject', ''), x.get('t_status', ''), x.get('t_late', 0)])
+        for sid, stv in (x.get('att') or {}).items():
+            nv = norm_att(stv)
+            if nv in ('absent', 'retard'):
+                abs_rows.append([x.get('date', ''), 'Élève', smap.get(sid, sid), x.get('subject', ''), nv, ''])
+    s_absences = {
+        'id': 'absences', 'title': 'Absences & Retards', 'icon': '📋',
+        'cols': ['Date', 'Type', 'Nom', 'Matière', 'Statut', 'Retard (min)'],
+        'rows': abs_rows,
+    }
+    # 7. Appels & Biblio
+    ab_rows = [['Commande Biblio', o.get('date', ''), o.get('client', ''), o.get('tel', ''), num(o.get('total')), o.get('status', '')] for o in ords]
+    try:
+        for c in db.execute('SELECT * FROM calls ORDER BY created DESC LIMIT 100').fetchall():
+            at_dt = datetime.fromtimestamp(float(c['created'] or time.time()), TUNIS_TZ).strftime('%Y-%m-%d %H:%M')
+            ab_rows.append(['Appel Vocal', at_dt, c['name'], c['initiator'], 0, c['status']])
+    except Exception:
+        pass
+    s_ab = {
+        'id': 'appels_biblio', 'title': 'Appels & Bibliothèque', 'icon': '📞',
+        'cols': ['Catégorie', 'Date', 'Nom / Client', 'Détail', 'Montant (DT)', 'Statut'],
+        'rows': ab_rows,
+    }
+    return [s_eleves, s_groupes, s_emploi, s_finance, s_profs, s_absences, s_ab]
+
+
+def sheet_to_csv(sheet):
+    import csv, io
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=';')
+    w.writerow(sheet['cols'])
+    for row in sheet['rows']:
+        w.writerow([str(v if v is not None else '') for v in row])
+    return '\ufeff' + buf.getvalue()
+
+
+def sheets_to_excel_xml(sheets):
+    import html as _h
+    ws_parts = []
+    for sh in sheets:
+        name = re.sub(r'[\\/*?:\[\]]', '', sh['title'])[:30] or sh['id']
+        rows_xml = ['<Row>' + ''.join(f'<Cell><Data ss:Type="String">{_h.escape(str(c))}</Data></Cell>' for c in sh['cols']) + '</Row>']
+        for r in sh['rows']:
+            cells = []
+            for v in r:
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    cells.append(f'<Cell><Data ss:Type="Number">{v}</Data></Cell>')
+                else:
+                    cells.append(f'<Cell><Data ss:Type="String">{_h.escape(str(v if v is not None else ""))}</Data></Cell>')
+            rows_xml.append('<Row>' + ''.join(cells) + '</Row>')
+        ws_parts.append(f'<Worksheet ss:Name="{_h.escape(name)}"><Table>{"".join(rows_xml)}</Table></Worksheet>')
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<?mso-application progid="Excel.Sheet"?>\n'
+        '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '
+        'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'
+        + ''.join(ws_parts) + '</Workbook>'
+    )
+
+
+def auto_sync_sheet_for_kind(kind):
+    cat = _KIND_TO_SHEET.get(kind)
+    if not cat:
+        return
+    # Local automatic CSV save per category
+    if not IS_VERCEL:
+        try:
+            sdir = os.path.join(BASE, 'sheets_auto')
+            os.makedirs(sdir, exist_ok=True)
+            sh = next((s for s in build_auto_sheets() if s['id'] == cat), None)
+            if sh:
+                with open(os.path.join(sdir, f'{cat}.csv'), 'w', encoding='utf-8') as f:
+                    f.write(sheet_to_csv(sh))
+        except Exception:
+            pass
+    # Optional Google Sheets Apps Script Webhook (100% free live auto-sync!)
+    wh = clean(site().get('sheets_webhook_url'), 400)
+    if wh and wh.startswith('https://'):
+        sh = next((s for s in build_auto_sheets() if s['id'] == cat), None)
+        if sh:
+            def _push():
+                try:
+                    req = urllib.request.Request(
+                        wh,
+                        data=json.dumps({'sheet': sh['title'], 'category': cat, 'cols': sh['cols'], 'rows': sh['rows'], 'updated_at': now_iso()}).encode(),
+                        headers={'Content-Type': 'application/json', 'User-Agent': 'CentreExcellence/1.0'}
+                    )
+                    urllib.request.urlopen(req, timeout=4).read()
+                except Exception:
+                    pass
+            threading.Thread(target=_push, daemon=True).start()
 
 
 def check_verify_token(tok, kind, value):
@@ -1470,7 +1713,7 @@ def init():
     if not USE_SUPABASE:
         db.executescript('''
     CREATE TABLE IF NOT EXISTS docs(kind TEXT, id TEXT, json TEXT, PRIMARY KEY(kind,id));
-    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0, phone TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, phone_verified INTEGER DEFAULT 0, cin TEXT DEFAULT '', cin_photo TEXT DEFAULT '', contact_email TEXT DEFAULT '', pw_enc TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0, phone TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, phone_verified INTEGER DEFAULT 0, cin TEXT DEFAULT '', cin_photo TEXT DEFAULT '', contact_email TEXT DEFAULT '', pw_enc TEXT DEFAULT '', cin_photo_back TEXT DEFAULT '', cin_status TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
@@ -1506,6 +1749,10 @@ def init():
                 db.execute("ALTER TABLE users ADD COLUMN contact_email TEXT DEFAULT ''")
             if 'pw_enc' not in cols:
                 db.execute("ALTER TABLE users ADD COLUMN pw_enc TEXT DEFAULT ''")
+            if 'cin_photo_back' not in cols:
+                db.execute("ALTER TABLE users ADD COLUMN cin_photo_back TEXT DEFAULT ''")
+            if 'cin_status' not in cols:
+                db.execute("ALTER TABLE users ADD COLUMN cin_status TEXT DEFAULT ''")
         except Exception:
             pass
     if USE_SUPABASE and db.execute("SELECT 1 FROM settings WHERE k='site'").fetchone():
@@ -1730,6 +1977,8 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'strict-origin-when-cross-origin')
         self.send_header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
         self.send_header('Permissions-Policy', 'camera=(), geolocation=(self), microphone=(self)')
+        self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
+        self.send_header('X-Permitted-Cross-Domain-Policies', 'none')
         self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
         for k, v in (headers or {}).items():
             self.send_header(k, v)
@@ -1784,6 +2033,8 @@ class H(BaseHTTPRequestHandler):
         cin_plain = dec_text(u.get('cin', ''))
         pv = bool(u.get('phone_verified')) or (u.get('role') == 'admin')
         has_photo = bool(u.get('cin_photo'))
+        has_back = bool(u.get('cin_photo_back'))
+        cin_st = str(u.get('cin_status') or '')
         pay_info = evaluate_client_payment(u, send_alerts=False) if u.get('role') == 'client' else {'suspended': False, 'alert_3d': False, 'credit': 0, 'next_deadline': None}
         return {
             'id': u['id'],
@@ -1797,7 +2048,9 @@ class H(BaseHTTPRequestHandler):
             'phone_verified': pv,
             'cin': cin_plain,
             'has_cin_photo': has_photo,
-            'needs_kyc': bool(u.get('role') != 'admin' and (not pv or not cin_plain or not has_photo)),
+            'has_cin_back': has_back,
+            'cin_status': cin_st,
+            'needs_kyc': bool(u.get('role') != 'admin' and (not pv or not cin_plain or not has_photo or not has_back or cin_st == 'rejected')),
             'payment_suspended': bool(pay_info.get('suspended')),
             'payment_alert_3d': bool(pay_info.get('alert_3d')),
             'payment_credit': float(pay_info.get('credit') or 0),
@@ -1944,11 +2197,13 @@ class H(BaseHTTPRequestHandler):
             r = db.execute('SELECT * FROM users WHERE email=?', (em_try,)).fetchone()
             if not r or not secrets.compare_digest(hash_pw(str(b.get('password', '')), r['salt']), r['hash']):
                 self.fails[rl_key] = (n + 1, time.time())
+                log_audit(em_try, 'login_fail', f'Échec connexion ({n + 1}/5)', ip)
                 return self.send(401, {'error': 'Email ou mot de passe incorrect'})
             if dict(r).get('blocked'):
                 return self.send(403, {'error': "Votre compte a été bloqué par l'administration."})
             self.fails.pop(rl_key, None)
             u_pub = self.pub(dict(r))
+            log_audit(u_pub, 'login_ok', f"Connexion réussie ({u_pub['role']})", ip)
             tok = sign_token({**u_pub, 'pv': str(r['salt'])[:8], 'exp': time.time() + 7 * 86400})
             sec = '; Secure' if IS_VERCEL else ''
             return self.send(200, {'user': u_pub},
@@ -2005,6 +2260,7 @@ class H(BaseHTTPRequestHandler):
             phone = clean(b.get('phone') or dec_text(u.get('phone', '')), 40)
             cin = re.sub(r'\D+', '', str(b.get('cin') or '').strip())
             cin_photo = sanitize_cin_photo(b.get('cin_photo'))
+            cin_photo_back = sanitize_cin_photo(b.get('cin_photo_back'))
             if not valid_phone(phone):
                 return self.send(400, {'error': 'Numéro de téléphone réel obligatoire (ex: +216 21 312 947)'})
             need_sms = bool(site().get('require_phone_verify', True))
@@ -2014,15 +2270,33 @@ class H(BaseHTTPRequestHandler):
             if not valid_cin(cin):
                 return self.send(400, {'error': "Numéro de Carte d'Identité (CIN) invalide (8 chiffres réels obligatoires)"})
             existing_photo = u.get('cin_photo') or ''
-            if not cin_photo and not existing_photo:
-                return self.send(400, {'error': "Photo de la Carte d'Identité (CIN) obligatoire"})
+            existing_back = u.get('cin_photo_back') or ''
+            h_front, h_back = '', ''
+            if cin_photo:
+                ok_f, res_f = validate_cin_image(cin_photo, 'Recto / Wejh')
+                if not ok_f:
+                    return self.send(400, {'error': res_f})
+                h_front = res_f
+            elif not existing_photo:
+                return self.send(400, {'error': "Photo CIN Recto (Wejh) obligatoire"})
+            if cin_photo_back:
+                ok_b, res_b = validate_cin_image(cin_photo_back, 'Verso / 9fee')
+                if not ok_b:
+                    return self.send(400, {'error': res_b})
+                h_back = res_b
+            elif not existing_back:
+                return self.send(400, {'error': "Photo CIN Verso (9fee) obligatoire"})
+            if h_front and h_back and h_front == h_back:
+                return self.send(400, {'error': "La photo Recto (Wejh) et Verso (9fee) ne peuvent pas être identiques !"})
             enc_p = enc_text(norm_phone(phone))
             enc_c = enc_text(cin)
             enc_cp = enc_text(cin_photo) if cin_photo else existing_photo
-            db.execute('UPDATE users SET phone=?, phone_verified=1, cin=?, cin_photo=? WHERE id=?',
-                       (enc_p, enc_c, enc_cp, u['id']))
+            enc_cb = enc_text(cin_photo_back) if cin_photo_back else existing_back
+            db.execute("UPDATE users SET phone=?, phone_verified=1, cin=?, cin_photo=?, cin_photo_back=?, cin_status='verified_auto' WHERE id=?",
+                       (enc_p, enc_c, enc_cp, enc_cb, u['id']))
             db.commit()
             _cache_clear('u:')
+            log_audit(u, 'cin_verify', f'CIN {cin} (Recto + Verso) vérifiée et chiffrée AES-256')
             fresh = dict(db.execute('SELECT * FROM users WHERE id=?', (u['id'],)).fetchone())
             return self.send(200, {'ok': 1, 'user': self.pub(fresh)})
 
@@ -2982,7 +3256,13 @@ class H(BaseHTTPRequestHandler):
                 online_rows = b.get('online_rows') or []
                 online_uids = {r['user_id'] for r in online_rows if r.get('user_id')}
                 out['online_user_ids'] = list(online_uids)
-                all_users = [{**r, 'phone': dec_text(r.get('phone', '')), 'cin': dec_text(r.get('cin', '')), 'password_plain': dec_text(r.get('pw_enc', '')), 'phone_verified': bool(r.get('phone_verified')) or r.get('role') == 'admin', 'has_cin_photo': bool(r.get('has_cin_photo')), 'is_owner': bool(r.get('is_owner')), 'online': r['id'] in online_uids} for r in (b.get('users') or [])]
+                is_own = bool(u.get('is_owner'))
+                all_users = [{**r, 'phone': dec_text(r.get('phone', '')), 'cin': dec_text(r.get('cin', '')), 'password_plain': (dec_text(r.get('pw_enc', '')) if (is_own or r.get('role') != 'admin') else ''), 'phone_verified': bool(r.get('phone_verified')) or r.get('role') == 'admin', 'has_cin_photo': bool(r.get('has_cin_photo')), 'has_cin_back': bool(r.get('has_cin_back')), 'cin_status': r.get('cin_status') or '', 'is_owner': bool(r.get('is_owner')), 'online': r['id'] in online_uids} for r in (b.get('users') or [])]
+                if not is_own:
+                    out['audit_logs'] = []
+                else:
+                    out['audit_logs'].sort(key=lambda x: float(x.get('ts') or 0), reverse=True)
+                    out['audit_logs'] = out['audit_logs'][:120]
                 out['users'] = all_users
                 out['chat_contacts'] = [r for r in all_users if r.get('role') != 'admin']
                 nitems = b.get('notifications') or []
@@ -3036,7 +3316,13 @@ class H(BaseHTTPRequestHandler):
             online_uids = {r['user_id'] for r in db.execute('SELECT DISTINCT user_id FROM presence WHERE user_id IS NOT NULL AND last_seen>?', (time.time() - 95,)).fetchall()}
             out['online_user_ids'] = list(online_uids)
             out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
-            out['users'] = [{**dict(r), 'phone': dec_text(r['phone']), 'cin': dec_text(r['cin']), 'password_plain': dec_text(r['pw_enc']), 'phone_verified': bool(r['phone_verified']) or r['role'] == 'admin', 'has_cin_photo': bool(r['cin_photo']), 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner, phone_verified, cin, cin_photo, pw_enc FROM users ORDER BY is_owner DESC, role, name").fetchall()]
+            is_own = bool(u.get('is_owner'))
+            out['users'] = [{**dict(r), 'phone': dec_text(r['phone']), 'cin': dec_text(r['cin']), 'password_plain': (dec_text(r['pw_enc']) if (is_own or r['role'] != 'admin') else ''), 'phone_verified': bool(r['phone_verified']) or r['role'] == 'admin', 'has_cin_photo': bool(r['cin_photo']), 'has_cin_back': bool(r['cin_photo_back']), 'cin_status': r['cin_status'] or '', 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner, phone_verified, cin, cin_photo, pw_enc, cin_photo_back, cin_status FROM users ORDER BY is_owner DESC, role, name").fetchall()]
+            if not is_own:
+                out['audit_logs'] = []
+            else:
+                out['audit_logs'].sort(key=lambda x: float(x.get('ts') or 0), reverse=True)
+                out['audit_logs'] = out['audit_logs'][:120]
             rows = db.execute(
                 'SELECT * FROM notifications WHERE user_id=? OR role=? ORDER BY created_at DESC, rowid DESC LIMIT 40',
                 (u['id'], u['role'])
@@ -3060,6 +3346,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, out)
 
         if m == 'PUT' and path == 'admin/messaging':
+            if not u.get('is_owner'):
+                return self.send(403, {'error': 'Réservé exclusivement au Propriétaire (Chamss).'})
             b = self.body()
             cur = {}
             try:
@@ -3103,10 +3391,80 @@ class H(BaseHTTPRequestHandler):
 
         if m == 'GET' and path.startswith('admin/users/') and path.endswith('/cin-photo'):
             uid = path.split('/')[2]
-            r = db.execute('SELECT id, name, email, cin, cin_photo FROM users WHERE id=?', (uid,)).fetchone()
+            r = db.execute('SELECT id, name, email, cin, cin_photo, cin_photo_back, cin_status FROM users WHERE id=?', (uid,)).fetchone()
             if not r:
                 return self.send(404, {'error': 'Utilisateur introuvable'})
-            return self.send(200, {'id': r['id'], 'name': r['name'], 'email': r['email'], 'cin': dec_text(r['cin']), 'photo': dec_text(r['cin_photo'])})
+            return self.send(200, {
+                'id': r['id'], 'name': r['name'], 'email': r['email'],
+                'cin': dec_text(r['cin']), 'photo': dec_text(r['cin_photo']),
+                'photo_back': dec_text(r['cin_photo_back']), 'cin_status': r['cin_status'] or '',
+            })
+
+        if m == 'POST' and path.startswith('admin/users/') and path.endswith('/cin-review'):
+            uid = path.split('/')[2]
+            b = self.body()
+            st_val = clean(b.get('status'), 20)
+            if st_val not in ('approved', 'rejected'):
+                return self.send(400, {'error': 'Statut invalide'})
+            db.execute('UPDATE users SET cin_status=? WHERE id=?', (st_val, uid))
+            db.commit()
+            _cache_clear('u:')
+            log_audit(u, 'cin_' + st_val, f'CIN utilisateur {uid} -> {st_val}')
+            if st_val == 'rejected':
+                notify('⚠️ Carte CIN refusée', "Votre photo de Carte d'Identité a été refusée. Veuillez reprendre des photos claires (Recto + Verso).", '#/account', user_id=uid)
+            return self.send(200, {'ok': 1, 'cin_status': st_val})
+
+        if m == 'DELETE' and path.startswith('admin/users/'):
+            if not u.get('is_owner'):
+                return self.send(403, {'error': 'Seul le Propriétaire (Chamss) peut supprimer un compte Admin / utilisateur.'})
+            uid = path.split('/')[2]
+            target = db.execute('SELECT id, email, name, is_owner FROM users WHERE id=?', (uid,)).fetchone()
+            if not target or target['is_owner'] or target['id'] == u['id']:
+                return self.send(403, {'error': 'Impossible de supprimer le compte Propriétaire'})
+            db.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
+            db.execute('DELETE FROM users WHERE id=?', (uid,))
+            db.commit()
+            _cache_clear('u:')
+            log_audit(u, 'user_delete', f"Compte supprimé : {target['email']}")
+            return self.send(200, {'ok': 1})
+
+        if m == 'GET' and path == 'admin/sheets':
+            sheets = build_auto_sheets()
+            return self.send(200, {
+                'updated_at': now_iso(),
+                'webhook_url': clean(site().get('sheets_webhook_url'), 400),
+                'sheets': [{
+                    'id': sh['id'], 'title': sh['title'], 'icon': sh['icon'],
+                    'cols': sh['cols'], 'count': len(sh['rows']), 'preview': sh['rows'][:8],
+                } for sh in sheets],
+            })
+
+        if m == 'GET' and path == 'admin/sheets/export':
+            cat = clean(q.get('cat') or 'all', 30).lower()
+            sheets = build_auto_sheets()
+            log_audit(u, 'sheets_export', f'Export sheet ({cat})')
+            if cat == 'all':
+                xml_bytes = sheets_to_excel_xml(sheets).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/vnd.ms-excel; charset=utf-8')
+                self.send_header('Content-Disposition', f'attachment; filename="Centre-Excellence-Sheets-{today()}.xls"')
+                self.send_header('Content-Length', str(len(xml_bytes)))
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write(xml_bytes)
+                return
+            sh = next((s for s in sheets if s['id'] == cat), None)
+            if not sh:
+                return self.send(404, {'error': 'Feuille introuvable'})
+            csv_bytes = sheet_to_csv(sh).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/csv; charset=utf-8')
+            self.send_header('Content-Disposition', f'attachment; filename="sheet-{cat}-{today()}.csv"')
+            self.send_header('Content-Length', str(len(csv_bytes)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(csv_bytes)
+            return
 
         if m == 'POST' and path.startswith('admin/users/') and path.endswith('/block'):
             uid = path.split('/')[2]
@@ -3385,11 +3743,17 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {'ok': 1})
 
         if m == 'GET' and path == 'backup/export':
+            if not u.get('is_owner'):
+                return self.send(403, {'error': 'Sauvegarde complète réservée au Propriétaire (Chamss).'})
+            log_audit(u, 'backup_export', 'Téléchargement sauvegarde JSON complète')
             return self.send(200, export_snapshot())
 
         if m == 'POST' and path == 'backup/restore':
+            if not u.get('is_owner'):
+                return self.send(403, {'error': 'Restauration réservée au Propriétaire (Chamss).'})
             try:
                 restore_snapshot(self.body())
+                log_audit(u, 'backup_restore', 'Restauration base de données')
                 return self.send(200, {'ok': 1})
             except Exception as e:
                 return self.send(400, {'error': str(e)})
@@ -3398,8 +3762,10 @@ class H(BaseHTTPRequestHandler):
             b = self.body()
             s = site()
             for k in DEFAULT_SITE:
-                if k in b and k not in ('rooms_count', 'rooms', 'subject_colors', 'level_colors', 'branch_subjects', 'require_otp_verify', 'require_phone_verify', 'require_email_verify'):
+                if k in b and k not in ('rooms_count', 'rooms', 'subject_colors', 'level_colors', 'branch_subjects', 'require_otp_verify', 'require_phone_verify', 'require_email_verify', 'sheets_webhook_url'):
                     s[k] = clean(b.get(k), 800)
+            if 'sheets_webhook_url' in b and u.get('is_owner'):
+                s['sheets_webhook_url'] = clean(b.get('sheets_webhook_url'), 400)
             if 'require_phone_verify' in b:
                 s['require_phone_verify'] = bool(b.get('require_phone_verify'))
             if 'require_email_verify' in b:
