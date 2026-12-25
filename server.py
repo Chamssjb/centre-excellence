@@ -37,7 +37,7 @@ DB_PATH = '/tmp/data.db' if IS_VERCEL else os.path.join(BASE, 'data.db')
 PORT = int(os.environ.get('PORT', 8000))
 HOST = os.environ.get('HOST', '0.0.0.0')
 SECRET = os.environ.get('SESSION_SECRET', 'ce-excellence-2026-hmac-key-v2').encode()
-KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests']
+KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests', 'group_chats']
 
 SUPABASE_URL = os.environ.get('SUPABASE_URL', 'https://abrwmnapsrqrncojhwmt.supabase.co').rstrip('/')
 SUPABASE_KEY = os.environ.get('SUPABASE_KEY', 'sb_publishable_DgrwhhhERAYeSfOxCjqDxA_R7kXQSam')
@@ -108,7 +108,7 @@ class SupabaseDB:
     _UPSERT_META = {
         'docs': ('kind,id', ['kind', 'id', 'json']),
         'settings': ('k', ['k', 'v']),
-        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked', 'phone', 'is_owner', 'phone_verified', 'cin', 'cin_photo', 'contact_email']),
+        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked', 'phone', 'is_owner', 'phone_verified', 'cin', 'cin_photo', 'contact_email', 'pw_enc']),
         'notifications': ('id', ['id', 'user_id', 'role', 'title', 'body', 'link', 'read', 'created_at']),
         'presence': ('sid', ['sid', 'user_id', 'name', 'email', 'role', 'page', 'device', 'last_seen']),
         'reset_codes': ('email', ['email', 'code', 'exp']),
@@ -501,16 +501,176 @@ def make_excellence_email(name):
     return candidate
 
 
+def generate_student_password(niveau, enroll_num):
+    low = str(niveau or '').lower()
+    m = re.search(r'(\d)', low)
+    digit = m.group(1) if m else ''
+    if 'primaire' in low or 'ecole' in low or 'école' in low:
+        cls_code = f"{digit or '1'}p"
+    elif 'coll' in low or 'base' in low or digit in ('7', '8', '9'):
+        cls_code = f"{digit or '7'}b"
+    elif 'bac' in low:
+        cls_code = '4s'
+    else:
+        cls_code = f"{digit or '1'}s"
+    return f"as2627-{cls_code}-E{int(enroll_num):03d}"
+
+
+def next_enroll_num():
+    mx = 0
+    stus = lst('students')
+    for s in stus:
+        try:
+            mx = max(mx, int(s.get('enroll_num') or 0))
+        except Exception:
+            pass
+    return max(mx, len(stus)) + 1
+
+
+def evaluate_client_payment(u, send_alerts=True):
+    """Return billing summary, 3-day pre-deadline alert, and 3-day overdue auto-suspension for a client."""
+    if not u or u.get('role') != 'client':
+        return {'status': 'payé', 'paid_total': 0.0, 'credit': 0.0, 'unpaid_count': 0, 'next_deadline': None, 'days_to_deadline': None, 'alert_3d': False, 'suspended': False, 'unpaid_invoices': []}
+    all_invs = lst('invoices')
+    my_invs = [i for i in all_invs if i.get('user_id') == u['id'] or (i.get('client') or '').lower() == (u.get('name') or '').lower()]
+    paid_total = sum(num(i.get('amount')) for i in my_invs if i.get('paid'))
+    unpaid = [i for i in my_invs if not i.get('paid')]
+    credit = sum(num(i.get('amount')) for i in unpaid)
+    dls = sorted([i.get('deadline') or i.get('date') for i in unpaid if i.get('deadline') or i.get('date')])
+    next_dl = dls[0] if dls else None
+    days_diff = None
+    if next_dl:
+        try:
+            dl_d = date.fromisoformat(next_dl[:10])
+            days_diff = (dl_d - now_tunis().date()).days
+        except Exception:
+            days_diff = None
+    alert_3d = bool(credit > 0 and days_diff is not None and days_diff <= 3)
+    suspended = bool(credit > 0 and days_diff is not None and days_diff <= -3)
+    if send_alerts and credit > 0 and days_diff is not None:
+        for inv in unpaid:
+            dl_s = inv.get('deadline') or inv.get('date')
+            if not dl_s:
+                continue
+            try:
+                dd = (date.fromisoformat(dl_s[:10]) - now_tunis().date()).days
+            except Exception:
+                continue
+            if dd <= 3 and not inv.get('alert_3d_sent'):
+                inv['alert_3d_sent'] = True
+                put('invoices', inv)
+                msg_txt = (
+                    f"⚠️ Rappel de paiement ({inv.get('no', '')}) : votre mensualité de {num(inv.get('amount')):.2f} DT "
+                    f"arrive à échéance le {dl_s}. Merci de régler en Espèces ou par Carte Bancaire "
+                    f"(suspension automatique du compte 3 jours après la date limite)."
+                )
+                put('chats', {
+                    'thread': u['id'], 'sender_name': "Centre l'Excellence", 'sender_role': 'admin',
+                    'text': msg_txt, 'at': now_iso(), 'ts': time.time(), 'read_admin': True, 'read_user': False,
+                })
+                notify('⚠️ Alerte paiement (échéance proche)', msg_txt, '#/account', user_id=u['id'])
+            if dd <= -3 and not inv.get('suspend_notice_sent'):
+                inv['suspend_notice_sent'] = True
+                put('invoices', inv)
+                s_txt = (
+                    f"🚫 Compte suspendu : la facture {inv.get('no', '')} ({num(inv.get('amount')):.2f} DT, échéance {dl_s}) "
+                    f"a dépassé le délai de 3 jours. Réglez en Espèces ou par Carte Bancaire pour réactiver immédiatement votre accès."
+                )
+                put('chats', {
+                    'thread': u['id'], 'sender_name': "Centre l'Excellence", 'sender_role': 'admin',
+                    'text': s_txt, 'at': now_iso(), 'ts': time.time(), 'read_admin': True, 'read_user': False,
+                })
+                notify('🚫 Compte suspendu — Paiement requis', s_txt, '#/account', user_id=u['id'])
+    return {
+        'status': 'suspendu' if suspended else ('payé' if credit <= 0 else 'crédit'),
+        'paid_total': paid_total,
+        'credit': credit,
+        'unpaid_count': len(unpaid),
+        'next_deadline': next_dl,
+        'days_to_deadline': days_diff,
+        'alert_3d': alert_3d,
+        'suspended': suspended,
+        'methods': ['Espèces', 'Carte Bancaire'],
+        'unpaid_invoices': unpaid,
+    }
+
+
+def _group_id(niveau, groupe):
+    import unicodedata
+    raw = f"{niveau or 'Général'}::{groupe or 'Groupe 1'}"
+    asc = unicodedata.normalize('NFKD', raw).encode('ascii', 'ignore').decode('ascii').lower()
+    return 'grp-' + re.sub(r'[^a-z0-9]+', '-', asc).strip('-')[:60]
+
+
+def get_user_class_groups(u):
+    """Build class chat groups by (niveau, groupe) including students, their profs, and Admin."""
+    students = lst('students')
+    teachers = lst('teachers')
+    sessions = lst('sessions')
+    tmap = {t['id']: t for t in teachers}
+    groups_map = {}
+    for st in students:
+        niv = clean(st.get('niveau') or 'Général', 60)
+        grp = clean(st.get('groupe') or 'Groupe 1', 40)
+        gid = _group_id(niv, grp)
+        g = groups_map.setdefault(gid, {
+            'id': gid, 'niveau': niv, 'groupe': grp, 'label': f'{niv} · {grp}',
+            'student_ids': set(), 'user_ids': set(), 'teacher_ids': set(), 'members': [],
+        })
+        g['student_ids'].add(st['id'])
+        if st.get('user_id'):
+            g['user_ids'].add(st['user_id'])
+        g['members'].append({'name': st.get('nom', 'Élève'), 'role': 'client'})
+        for tid in (st.get('teacher_ids') or []):
+            if tid in tmap:
+                g['teacher_ids'].add(tid)
+    # Link profs who teach any student in the group (via sessions)
+    for ses in sessions:
+        tid = ses.get('teacher')
+        if not tid or tid not in tmap:
+            continue
+        att_sids = set((ses.get('att') or {}).keys())
+        ses_niv = clean(ses.get('niveau') or '', 60).lower()
+        for g in groups_map.values():
+            if (att_sids and (att_sids & g['student_ids'])) or (ses_niv and ses_niv == g['niveau'].lower()):
+                g['teacher_ids'].add(tid)
+    # Attach prof member labels
+    for g in groups_map.values():
+        for tid in g['teacher_ids']:
+            t = tmap.get(tid)
+            if t:
+                g['members'].append({'name': f"Prof. {t.get('nom', '')}", 'role': 'prof'})
+        g['members'].append({'name': "Administration", 'role': 'admin'})
+    out = []
+    for g in sorted(groups_map.values(), key=lambda x: (x['niveau'], x['groupe'])):
+        allowed = False
+        if u['role'] == 'admin':
+            allowed = True
+        elif u['role'] == 'prof':
+            tid = u.get('teacher_id')
+            allowed = bool(tid and (tid in g['teacher_ids'] or not g['teacher_ids']))
+        elif u['role'] == 'client':
+            allowed = u['id'] in g['user_ids']
+        if allowed:
+            out.append({
+                'id': g['id'], 'niveau': g['niveau'], 'groupe': g['groupe'], 'label': g['label'],
+                'member_count': len(g['members']), 'members': g['members'],
+                'user_ids': list(g['user_ids']), 'teacher_ids': list(g['teacher_ids']),
+            })
+    return out
+
+
 def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0, phone_verified=0, cin='', cin_photo='', contact_email=''):
     salt = secrets.token_hex(16)
     uid = uuid.uuid4().hex[:10]
     enc_p = enc_text(_norm_tn_phone(phone)) if phone else ''
     enc_c = enc_text(clean(cin, 20)) if cin else ''
     enc_cp = enc_text(cin_photo) if cin_photo else ''
+    enc_pw = enc_text(pw) if pw else ''
     ce = clean(contact_email, 120).lower()
     pv = 1 if (role == 'admin' or phone_verified) else 0
-    db.execute('INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), int(blocked), enc_p, int(is_owner), int(pv), enc_c, enc_cp, ce))
+    db.execute('INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email, pw_enc) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+               (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), int(blocked), enc_p, int(is_owner), int(pv), enc_c, enc_cp, ce, enc_pw))
     db.commit()
     return uid
 
@@ -1306,7 +1466,7 @@ def init():
     if not USE_SUPABASE:
         db.executescript('''
     CREATE TABLE IF NOT EXISTS docs(kind TEXT, id TEXT, json TEXT, PRIMARY KEY(kind,id));
-    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0, phone TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, phone_verified INTEGER DEFAULT 0, cin TEXT DEFAULT '', cin_photo TEXT DEFAULT '', contact_email TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0, phone TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, phone_verified INTEGER DEFAULT 0, cin TEXT DEFAULT '', cin_photo TEXT DEFAULT '', contact_email TEXT DEFAULT '', pw_enc TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
@@ -1340,6 +1500,8 @@ def init():
                 db.execute("ALTER TABLE users ADD COLUMN cin_photo TEXT DEFAULT ''")
             if 'contact_email' not in cols:
                 db.execute("ALTER TABLE users ADD COLUMN contact_email TEXT DEFAULT ''")
+            if 'pw_enc' not in cols:
+                db.execute("ALTER TABLE users ADD COLUMN pw_enc TEXT DEFAULT ''")
         except Exception:
             pass
     if USE_SUPABASE and db.execute("SELECT 1 FROM settings WHERE k='site'").fetchone():
@@ -1618,6 +1780,7 @@ class H(BaseHTTPRequestHandler):
         cin_plain = dec_text(u.get('cin', ''))
         pv = bool(u.get('phone_verified')) or (u.get('role') == 'admin')
         has_photo = bool(u.get('cin_photo'))
+        pay_info = evaluate_client_payment(u, send_alerts=False) if u.get('role') == 'client' else {'suspended': False, 'alert_3d': False, 'credit': 0, 'next_deadline': None}
         return {
             'id': u['id'],
             'email': u['email'],
@@ -1631,6 +1794,10 @@ class H(BaseHTTPRequestHandler):
             'cin': cin_plain,
             'has_cin_photo': has_photo,
             'needs_kyc': bool(u.get('role') != 'admin' and (not pv or not cin_plain or not has_photo)),
+            'payment_suspended': bool(pay_info.get('suspended')),
+            'payment_alert_3d': bool(pay_info.get('alert_3d')),
+            'payment_credit': float(pay_info.get('credit') or 0),
+            'payment_deadline': pay_info.get('next_deadline'),
         }
 
     def do_GET(self):
@@ -1796,6 +1963,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': 1}, {'Set-Cookie': 'sid=; Path=/; Max-Age=0'})
 
         if m == 'POST' and path == 'signup':
+            if not u or u.get('role') != 'admin':
+                return self.send(403, {'error': "La création de compte et l'inscription sont réservées à l'administration du centre."})
             b = self.body()
             personal_email = clean(b.get('email')).lower()
             pw = str(b.get('password', ''))
@@ -1853,103 +2022,9 @@ class H(BaseHTTPRequestHandler):
             fresh = dict(db.execute('SELECT * FROM users WHERE id=?', (u['id'],)).fetchone())
             return self.send(200, {'ok': 1, 'user': self.pub(fresh)})
 
-        # ----- RESET PASSWORD -----
-        if m == 'POST' and path == 'reset/request':
-            b = self.body()
-            ip = self.client_address[0] if self.client_address else '0.0.0.0'
-            rn, rt = self.fails.get('rst:' + ip, (0, 0))
-            if rn >= 5 and time.time() - rt < 600:
-                return self.send(429, {'error': 'Trop de demandes de réinitialisation. Réessayez dans 10 minutes.'})
-            self.fails['rst:' + ip] = (rn + 1, time.time())
-            email = clean(b.get('email')).lower()
-            phone = clean(b.get('phone'), 40)
-            r = db.execute('SELECT id, name, role, phone, contact_email FROM users WHERE email=?', (email,)).fetchone()
-            if not r:
-                return self.send(404, {'error': 'Aucun compte trouvé avec cet identifiant'})
-            target_mail = (dict(r).get('contact_email') or email).strip()
-            if not phone and dict(r).get('phone'):
-                phone = dec_text(dict(r).get('phone'))
-            if not phone:
-                for col in ('students', 'teachers', 'registrations'):
-                    for item in lst(col):
-                        if str(item.get('email') or '').strip().lower() == email and (item.get('phone') or item.get('tel')):
-                            phone = clean(item.get('phone') or item.get('tel'), 40)
-                            break
-                    if phone:
-                        break
-                if not phone and r['role'] == 'admin':
-                    phone = clean(site().get('phone'), 40)
-            code = '%06d' % secrets.randbelow(1_000_000)
-            db.execute('INSERT OR REPLACE INTO reset_codes VALUES(?,?,?)', (email, code, time.time() + 900))
-            db.commit()
-            sname = site().get('name', "Centre l'Excellence")
-            email_ok, email_err = False, ''
-            sms_ok, sms_err = False, ''
-            futures = {}
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                futures['email'] = pool.submit(
-                    send_real_email,
-                    target_mail,
-                    f'{sname} — Code de réinitialisation : {code}',
-                    f"Bonjour {r['name']},\n\nVotre code de réinitialisation de mot de passe est : {code}\nCe code est valable 15 minutes.\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez ce message.\n— {sname}",
-                )
-                if phone:
-                    futures['sms'] = pool.submit(
-                        send_real_sms,
-                        phone,
-                        f"{sname} : votre code de reinitialisation est {code} (valable 15 min).",
-                    )
-                try:
-                    email_ok, email_err = futures['email'].result(timeout=9)
-                except Exception as e:
-                    email_err = str(e)
-                if 'sms' in futures:
-                    try:
-                        sms_ok, sms_err = futures['sms'].result(timeout=9)
-                    except Exception as e:
-                        sms_err = str(e)
-            norm_p = _norm_tn_phone(phone) if phone else ''
-            masked_phone = (norm_p[:4] + ' •••• ' + norm_p[-2:]) if len(norm_p) >= 8 else ''
-            notify('Demande de réinitialisation',
-                   f"{r['name']} ({email}) a demandé un code de réinitialisation de mot de passe.",
-                   '#/admin/dash', role='admin')
-            resp_out = {
-                'ok': 1,
-                'expires_min': 15,
-                'email_sent': email_ok,
-                'sms_sent': sms_ok,
-                'masked_phone': masked_phone,
-                'email_err': '' if email_ok else email_err,
-                'sms_err': '' if sms_ok else sms_err,
-            }
-            if not email_ok and not sms_ok:
-                return self.send(400, {
-                    'error': "Envoi du code impossible (Gmail/SMS non configurés). Contactez l'administration pour réinitialiser votre mot de passe.",
-                    'email_err': email_err,
-                    'sms_err': sms_err,
-                })
-            return self.send(200, resp_out)
-
-        if m == 'POST' and path == 'reset/confirm':
-            b = self.body()
-            email = clean(b.get('email')).lower()
-            code = clean(b.get('code'), 10)
-            pw = str(b.get('password', ''))
-            if len(pw) < 6:
-                return self.send(400, {'error': 'Le nouveau mot de passe doit contenir au moins 6 caractères'})
-            rc = db.execute('SELECT * FROM reset_codes WHERE email=?', (email,)).fetchone()
-            if not rc or rc['exp'] < time.time() or not secrets.compare_digest(rc['code'], code):
-                return self.send(400, {'error': 'Code invalide ou expiré'})
-            u_row = db.execute('SELECT id FROM users WHERE email=?', (email,)).fetchone()
-            if not u_row:
-                return self.send(404, {'error': 'Compte introuvable'})
-            salt = secrets.token_hex(16)
-            db.execute('UPDATE users SET salt=?, hash=? WHERE id=?', (salt, hash_pw(pw, salt), u_row['id']))
-            db.execute('DELETE FROM reset_codes WHERE email=?', (email,))
-            db.execute('DELETE FROM sessions WHERE user_id=?', (u_row['id'],))
-            db.commit()
-            notify('Mot de passe réinitialisé', 'Votre mot de passe a été modifié avec succès.', '#/account', user_id=u_row['id'])
-            return self.send(200, {'ok': 1})
+        # ----- RESET PASSWORD (ADMIN ONLY) -----
+        if m == 'POST' and path in ('reset/request', 'reset/confirm'):
+            return self.send(403, {'error': "Seule l'administration peut modifier les mots de passe. Contactez le centre."})
 
         # ----- EMAIL & PHONE VERIFICATION (Stateless + DB OTP) -----
         if m == 'POST' and path == 'verify/send':
@@ -2191,8 +2266,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': 1})
 
         if m == 'POST' and path == 'inscription':
-            if not u:
-                return self.send(401, {'error': "Veuillez d'abord créer un compte ou vous connecter pour inscrire un élève."})
+            if not u or u.get('role') != 'admin':
+                return self.send(403, {'error': "L'inscription des élèves est effectuée uniquement par l'administration du centre."})
             b = self.body()
             nom = clean(b.get('nom'), 80)
             prenom = clean(b.get('prenom'), 80)
@@ -2610,11 +2685,7 @@ class H(BaseHTTPRequestHandler):
             all_invs = lst('invoices')
             all_sess = lst('sessions')
             my_invs = [i for i in all_invs if i.get('user_id') == u['id'] or (i.get('client') or '').lower() == (u['name'] or '').lower()]
-            paid_total = sum(num(i['amount']) for i in my_invs if i.get('paid'))
-            unpaid_invs = [i for i in my_invs if not i.get('paid')]
-            credit = sum(num(i['amount']) for i in unpaid_invs)
-            deadlines = sorted([i.get('deadline') or i.get('date') for i in unpaid_invs if i.get('deadline') or i.get('date')])
-            next_deadline = deadlines[0] if deadlines else None
+            billing = evaluate_client_payment(u, send_alerts=True)
             children = []
             for st in lst('students'):
                 if st.get('user_id') == u['id'] or (st.get('parent_email') or '').lower() == (u['email'] or '').lower():
@@ -2626,16 +2697,77 @@ class H(BaseHTTPRequestHandler):
                 'orders': [o for o in lst('orders') if o.get('user') == u['id']],
                 'registrations': [r for r in lst('registrations') if r.get('user') == u['id']],
                 'invoices': my_invs,
-                'billing': {
-                    'status': 'payé' if credit <= 0 else 'crédit',
-                    'paid_total': paid_total,
-                    'credit': credit,
-                    'unpaid_count': len(unpaid_invs),
-                    'next_deadline': next_deadline,
-                    'rib': 'TN59 1000 6035 1835 9847 8831',
-                    'd17': site().get('phone', '+216 71 245 800'),
-                }
+                'billing': billing,
             })
+
+        if m == 'POST' and path == 'payment/card-request':
+            b = self.body()
+            method = clean(b.get('method') or 'Carte Bancaire', 40)
+            if method not in ('Espèces', 'Carte Bancaire'):
+                method = 'Carte Bancaire'
+            billing = evaluate_client_payment(u, send_alerts=False)
+            notify(
+                f'💳 Demande de paiement ({method})',
+                f"{u['name']} ({u['email']}) souhaite régler {billing['credit']:.2f} DT par {method}.",
+                '#/admin/fin', role='admin'
+            )
+            return self.send(200, {'ok': 1, 'message': f'Demande de règlement par {method} envoyée à la direction !'})
+
+        # Payment Suspension Guard: if client is > 3 days overdue, block access to chat, groups, portal, calls, games!
+        if u['role'] == 'client' and (
+            path in ('student/portal', 'my/children', 'groups')
+            or path.startswith('groups/')
+            or path.startswith('chat')
+            or path.startswith('call/')
+            or path.startswith('claim')
+        ):
+            pay_chk = evaluate_client_payment(u, send_alerts=True)
+            if pay_chk.get('suspended'):
+                return self.send(402, {
+                    'error': 'Compte suspendu (retard de paiement > 3 jours). Veuillez régler en Espèces ou par Carte Bancaire pour réactiver votre accès.',
+                    'payment_suspended': True,
+                    'credit': pay_chk.get('credit', 0),
+                    'next_deadline': pay_chk.get('next_deadline'),
+                })
+
+        # ----- CLASS GROUP CHATS (BY NIVEAU + GROUPE WITH PROFS & ADMIN) -----
+        if m == 'GET' and path == 'groups':
+            grps = get_user_class_groups(u)
+            gids = {g['id'] for g in grps}
+            all_gm = [c for c in lst('group_chats') if c.get('group_id') in gids]
+            all_gm.sort(key=lambda c: (c.get('at') or '', float(c.get('ts') or 0), c.get('id') or ''))
+            by_g = {g['id']: [] for g in grps}
+            for msg in all_gm:
+                by_g.setdefault(msg['group_id'], []).append(msg)
+            return self.send(200, {'groups': grps, 'messages': by_g})
+
+        if m == 'POST' and path.startswith('groups/') and path.endswith('/msg'):
+            gid = path.split('/')[1]
+            grps = get_user_class_groups(u)
+            grp = next((g for g in grps if g['id'] == gid), None)
+            if not grp:
+                return self.send(403, {'error': "Vous n'êtes pas membre de ce groupe de classe."})
+            b = self.body()
+            txt = clean(b.get('text'), 1200)
+            att = sanitize_attachment(b.get('attachment'))
+            audio = sanitize_audio(b.get('audio'))
+            if not txt and not att and not audio:
+                return self.send(400, {'error': 'Message vide'})
+            msg = put('group_chats', {
+                'group_id': gid,
+                'sender_id': u['id'],
+                'sender_name': ("Centre l'Excellence" if u['role'] == 'admin' else (f"Prof. {u['name']}" if u['role'] == 'prof' else u['name'])),
+                'sender_role': u['role'],
+                'text': txt,
+                'at': now_iso(),
+                'ts': time.time(),
+                **({'attachment': att} if att else {}),
+                **({'audio': audio} if audio else {}),
+            })
+            preview = txt[:80] if txt else ('🎤 Message vocal' if audio else '📎 Pièce jointe')
+            if u['role'] != 'admin':
+                notify(f"👥 {grp['label']} — {msg['sender_name']}", preview, '#/admin/chat', role='admin')
+            return self.send(200, msg)
 
         if m == 'POST' and path == 'my/children':
             b = self.body()
@@ -2848,7 +2980,7 @@ class H(BaseHTTPRequestHandler):
                 online_rows = b.get('online_rows') or []
                 online_uids = {r['user_id'] for r in online_rows if r.get('user_id')}
                 out['online_user_ids'] = list(online_uids)
-                all_users = [{**r, 'phone': dec_text(r.get('phone', '')), 'cin': dec_text(r.get('cin', '')), 'phone_verified': bool(r.get('phone_verified')) or r.get('role') == 'admin', 'has_cin_photo': bool(r.get('has_cin_photo')), 'is_owner': bool(r.get('is_owner')), 'online': r['id'] in online_uids} for r in (b.get('users') or [])]
+                all_users = [{**r, 'phone': dec_text(r.get('phone', '')), 'cin': dec_text(r.get('cin', '')), 'password_plain': dec_text(r.get('pw_enc', '')), 'phone_verified': bool(r.get('phone_verified')) or r.get('role') == 'admin', 'has_cin_photo': bool(r.get('has_cin_photo')), 'is_owner': bool(r.get('is_owner')), 'online': r['id'] in online_uids} for r in (b.get('users') or [])]
                 out['users'] = all_users
                 out['chat_contacts'] = [r for r in all_users if r.get('role') != 'admin']
                 nitems = b.get('notifications') or []
@@ -2902,7 +3034,7 @@ class H(BaseHTTPRequestHandler):
             online_uids = {r['user_id'] for r in db.execute('SELECT DISTINCT user_id FROM presence WHERE user_id IS NOT NULL AND last_seen>?', (time.time() - 95,)).fetchall()}
             out['online_user_ids'] = list(online_uids)
             out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
-            out['users'] = [{**dict(r), 'phone': dec_text(r['phone']), 'cin': dec_text(r['cin']), 'phone_verified': bool(r['phone_verified']) or r['role'] == 'admin', 'has_cin_photo': bool(r['cin_photo']), 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner, phone_verified, cin, cin_photo FROM users ORDER BY is_owner DESC, role, name").fetchall()]
+            out['users'] = [{**dict(r), 'phone': dec_text(r['phone']), 'cin': dec_text(r['cin']), 'password_plain': dec_text(r['pw_enc']), 'phone_verified': bool(r['phone_verified']) or r['role'] == 'admin', 'has_cin_photo': bool(r['cin_photo']), 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner, phone_verified, cin, cin_photo, pw_enc FROM users ORDER BY is_owner DESC, role, name").fetchall()]
             rows = db.execute(
                 'SELECT * FROM notifications WHERE user_id=? OR role=? ORDER BY created_at DESC, rowid DESC LIMIT 40',
                 (u['id'], u['role'])
@@ -3002,7 +3134,7 @@ class H(BaseHTTPRequestHandler):
             if len(new_pw) < 6:
                 return self.send(400, {'error': 'Le nouveau mot de passe doit contenir au moins 6 caractères'})
             salt = secrets.token_hex(16)
-            db.execute('UPDATE users SET salt=?, hash=? WHERE id=?', (salt, hash_pw(new_pw, salt), uid))
+            db.execute('UPDATE users SET salt=?, hash=?, pw_enc=? WHERE id=?', (salt, hash_pw(new_pw, salt), enc_text(new_pw), uid))
             db.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
             db.commit()
             _cache_clear('u:')
@@ -3041,8 +3173,8 @@ class H(BaseHTTPRequestHandler):
                 if len(new_pw) < 6:
                     return self.send(400, {'error': 'Le mot de passe doit contenir au moins 6 caractères'})
                 salt = secrets.token_hex(16)
-                db.execute('UPDATE users SET name=?, email=?, phone=?, role=?, salt=?, hash=? WHERE id=?',
-                           (new_name, new_email, enc_p, new_role, salt, hash_pw(new_pw, salt), uid))
+                db.execute('UPDATE users SET name=?, email=?, phone=?, role=?, salt=?, hash=?, pw_enc=? WHERE id=?',
+                           (new_name, new_email, enc_p, new_role, salt, hash_pw(new_pw, salt), enc_text(new_pw), uid))
                 db.execute('DELETE FROM sessions WHERE user_id=?', (uid,))
             else:
                 db.execute('UPDATE users SET name=?, email=?, phone=?, role=? WHERE id=?',
@@ -3195,19 +3327,27 @@ class H(BaseHTTPRequestHandler):
                     return self.send(200, t)
                 if kind == 'students':
                     b['fee'] = num(b.get('fee'))
-                    pw = str(b.pop('account_password', '') or '')
-                    em = clean(b.get('parent_email') or b.get('email'), 120).lower()
-                    if em:
-                        b['parent_email'] = em
-                        if '@' in em:
-                            existing = db.execute('SELECT id FROM users WHERE email=?', (em,)).fetchone()
-                            if existing:
-                                b['user_id'] = existing['id']
-                            elif len(pw) >= 6:
-                                b['user_id'] = add_user(em, clean(b.get('nom'), 80) or em, 'client', None, pw)
-                                notify("Bienvenue sur Centre l'Excellence",
-                                       "Votre compte élève/parent a été créé directement par l'administration.",
-                                       '#/account', user_id=b['user_id'])
+                    b['groupe'] = clean(b.get('groupe') or 'Groupe 1', 40)
+                    nom = clean(b.get('nom'), 80)
+                    niveau = clean(b.get('niveau'), 60)
+                    tel = clean(b.get('tel'), 30)
+                    cin = re.sub(r'\D+', '', str(b.get('cin') or '').strip())
+                    b.pop('email', None)
+                    b.pop('notes', None)
+                    b.pop('account_password', None)
+                    enroll_num = next_enroll_num()
+                    b['enroll_num'] = enroll_num
+                    login_email = make_excellence_email(nom)
+                    auto_pw = generate_student_password(niveau, enroll_num)
+                    uid = add_user(login_email, nom or login_email, 'client', None, auto_pw, phone=tel, phone_verified=1 if tel else 0, cin=cin)
+                    b['user_id'] = uid
+                    b['parent_email'] = login_email
+                    b['cin'] = cin
+                    saved_stu = put('students', b)
+                    notify("Bienvenue sur Centre l'Excellence",
+                           f"Votre compte a été créé par l'administration. Identifiant : {login_email}",
+                           '#/account', user_id=uid)
+                    return self.send(200, {**saved_stu, 'created_account': {'email': login_email, 'password': auto_pw, 'enroll_num': enroll_num}})
                 elif kind == 'products':
                     b['price'] = num(b.get('price'))
                     b['stock'] = int(num(b.get('stock')))
@@ -3420,10 +3560,17 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {'ok': 1})
             if a == 'pay_invoice':
                 i = get('invoices', b.get('id'))
+                method = clean(b.get('method') or 'Espèces', 40)
+                if method not in ('Espèces', 'Carte Bancaire'):
+                    method = 'Espèces'
                 if i and not i['paid']:
                     i['paid'] = True
+                    i['method'] = method
+                    i['paid_at'] = today()
                     put('invoices', i)
-                    put('payments', {'date': today(), 'invoice': i['id'], 'label': i['no'] + ' - ' + i['client'], 'amount': num(i['amount'])})
+                    put('payments', {'date': today(), 'invoice': i['id'], 'label': f"{i['no']} - {i['client']} ({method})", 'method': method, 'amount': num(i['amount'])})
+                    if i.get('user_id'):
+                        notify('✅ Paiement validé', f"Votre paiement de {num(i['amount']):.2f} DT ({method}) a été enregistré. Votre compte est actif.", '#/account', user_id=i['user_id'])
                 return self.send(200, {'ok': 1})
             if a == 'monthly':
                 mth = today()[:7]

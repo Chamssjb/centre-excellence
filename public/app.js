@@ -1065,8 +1065,12 @@ function renderDock() {
 async function openChat() {
   if (U && U.role === 'admin') { location.hash = '#/admin/chat'; return; }
   PENDING_ATT.chat = null;
-  openFloatWindow("Chat en direct — Centre l'Excellence", `
-    ${U ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+  openFloatWindow("Chat & Groupes — Centre l'Excellence", `
+    ${U ? `<div class="pills" style="margin-bottom:10px">
+      <button type="button" class="on" onclick="openChat()">💬 Chat Privé (Centre)</button>
+      <button type="button" onclick="openClassGroupsModal()">👥 Groupes de Classe</button>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap">
       <span id="client-adm-status" class="online-pill off">● Vérification…</span>
       <button id="client-call-btn" class="btn sm ok" onclick="startVoiceCall()">${IC.call} Appel vocal avec le centre</button>
     </div>` : ''}
@@ -1653,91 +1657,22 @@ async function submitOrder(e) {
 
 /* ==================== INSCRIPTION & LOCATION ==================== */
 function inscriptionPage() {
-  const preM = prefillProg?.matiere || '';
-  if (!U) {
-    pendingInscription = true;
+  if (!U || U.role !== 'admin') {
     return `
       <div class="wrap"><section class="sec">
-        <div class="sec-head">
-          <div><div class="eyebrow">Inscription · Étape 1 / 2</div><h2>Créez votre compte pour inscrire un élève</h2>
-          <p class="sec-sub">Toute inscription commence par la création de votre compte Parent/Client, puis vous ajoutez votre élève (École, Collège, Lycée, Bac ou Langues).</p></div>
-        </div>
-        <div class="loc-grid">
-          <div class="card">
-            <div class="pills" style="margin-bottom:16px">
-              <button class="${inscAuthMode === 'signup' ? 'on' : ''}" onclick="inscAuthMode='signup';route()">1. Créer un compte</button>
-              <button class="${inscAuthMode === 'login' ? 'on' : ''}" onclick="inscAuthMode='login';route()">J'ai déjà un compte</button>
-            </div>
-            ${inscAuthMode === 'signup' ? `
-              <form class="form-grid" style="grid-template-columns:1fr" onsubmit="doSignup(event)">
-                <div class="field"><label>Nom et prénom du parent *</label><input name="name" required minlength="2" placeholder="Ex: Sonia Ben Ali" oninput="updateExcellenceIdPreview(this.value,'isup-ex-id')"></div>
-                <div id="isup-ex-id" style="font-size:12.5px;color:var(--brand);font-weight:700;margin-top:-6px"></div>
-                ${verifyFieldHtml('phone', 'isup', 'phone', 'Téléphone réel du parent * (vérification SMS)', '', '+216 21 312 947')}
-                <div class="field"><label>Numéro Carte d'Identité (CIN — 8 chiffres) *</label><input name="cin" required maxlength="8" inputmode="numeric" placeholder="Ex: 09123456"></div>
-                <div class="field">
-                  <label>Photo Carte d'Identité (CIN Recto) *</label>
-                  <label class="att-dropzone">${IC.img} <span>Prendre en photo ou choisir la CIN</span><input type="file" accept="image/*" onchange="pickCinPhoto(event,'isup-cin-prev')" style="display:none"></label>
-                  <div id="isup-cin-prev"></div>
-                </div>
-                <div class="field"><label>Email personnel (Gmail — contact / récupération) *</label><input type="email" name="email" required placeholder="parent@gmail.com"></div>
-                <div class="field"><label>Mot de passe * (6 caractères min.)</label><input type="password" name="password" minlength="6" required placeholder="••••••••"></div>
-                <button class="btn brand lg" style="width:100%">Créer mon compte & Ajouter un élève ${IC.arrow}</button>
-              </form>` : `
-              <form class="form-grid" style="grid-template-columns:1fr" onsubmit="doLogin(event)">
-                <div class="field"><label>Email *</label><input type="email" name="email" required placeholder="parent@email.com"></div>
-                <div class="field"><label>Mot de passe *</label><input type="password" name="password" required placeholder="••••••••"></div>
-                <button class="btn brand lg" style="width:100%">Se connecter & Ajouter un élève ${IC.arrow}</button>
-              </form>`}
-          </div>
-          <div class="card" style="background:var(--navy);color:#fff;align-self:start">
-            <h3 style="color:var(--gold-bright);margin-bottom:12px">Parcours d'inscription en 2 étapes</h3>
-            <p style="color:#cbd5e1;font-size:14px">1. Créez votre compte Parent en 20 secondes.</p>
-            <p style="color:#cbd5e1;font-size:14px">2. Ajoutez votre élève en choisissant obligatoirement son <b>Niveau</b> (École, Collège, Lycée, Bac, Langues) et ses <b>Matières</b>.</p>
-            <p style="color:#cbd5e1;font-size:14px">3. Suivez son emploi du temps de la semaine, ses absences et ses paiements depuis votre compte.</p>
+        <div class="card" style="max-width:560px;margin:28px auto;text-align:center;padding:34px 24px">
+          <span class="chip brand" style="margin-bottom:12px">Inscriptions au Centre</span>
+          <h2 class="serif" style="margin-bottom:10px">Inscription réservée à l'administration</h2>
+          <p style="color:var(--muted);margin:0 0 20px;line-height:1.6">L'inscription des élèves et la création des comptes <b>@excellence.tn</b> s'effectuent exclusivement par l'administration du centre.<br>Contactez-nous ou passez à l'accueil pour inscrire votre enfant.</p>
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+            <a class="btn brand" href="#/contact">📍 Nous contacter</a>
+            <a class="btn ghost" href="#/login">🔐 Connexion</a>
           </div>
         </div>
       </section></div>`;
   }
-  prefillProg = null;
-  pendingInscription = false;
-  return `
-    <div class="wrap"><section class="sec">
-      <div class="sec-head">
-        <div><div class="eyebrow">Inscription · Étape 2 / 2</div><h2>Ajouter un élève</h2>
-        <p class="sec-sub">Connecté en tant que <b>${esc(U.name)}</b>. Choisissez obligatoirement le niveau et les matières souhaitées.</p></div>
-      </div>
-      <div class="loc-grid">
-        <div class="card">
-          <form class="form-grid" onsubmit="sendReg(event, false)">
-            <div class="field"><label>Nom de l'élève *</label><input name="nom" required minlength="2" maxlength="50" placeholder="Ex: Ben Ali"></div>
-            <div class="field"><label>Prénom *</label><input name="prenom" required minlength="2" maxlength="50" placeholder="Ex: Youssef"></div>
-            <div class="field"><label>Date de naissance</label><input type="date" name="naissance" min="1990-01-01" max="${today()}"></div>
-            <div class="field"><label>Cycle & Niveau / Branche *</label>
-              <select name="niveau" required onchange="onBranchLevelChange(this,'page-reg-subj-box',${jse(preM)})">${levelSelectOptionsHtml()}</select>
-            </div>
-            <div class="field full"><label>Matières de cette branche * (au moins 1 choix)</label><div id="page-reg-subj-box">${subjectCheckboxesHtml(preM, '')}</div></div>
-            <div class="field"><label>Nom du parent *</label><input name="parent" required minlength="2" maxlength="60" value="${esc(U.name || '')}"></div>
-            ${verifyFieldHtml('phone', 'preg', 'tel', 'Téléphone * (vérification requise)', '', '+216 22 123 456')}
-            ${verifyFieldHtml('email', 'preg', 'email', 'Email * (vérification requise)', U?.email || '', 'parent@email.com')}
-            <div class="field full"><label>Remarques / disponibilités</label><textarea name="notes" maxlength="300"></textarea></div>
-            <div class="field full">
-              <label>Pièce jointe (photo élève, bulletin, justificatif — optionnel)</label>
-              <label class="att-dropzone">${IC.img} <span>Joindre une image ou PDF</span><input type="file" accept="image/*,application/pdf" style="display:none" onchange="pickAttachment(event,'reg','reg-page-att-prev')"></label>
-              <div id="reg-page-att-prev"></div>
-            </div>
-            <div class="field full"><button class="btn brand lg">Ajouter l'élève ${IC.arrow}</button></div>
-          </form>
-        </div>
-        <div class="card" style="background:var(--navy);color:#fff;align-self:start">
-          <h3 style="color:var(--gold-bright);margin-bottom:12px">Tous les cycles disponibles</h3>
-          <p style="color:#cbd5e1;font-size:14px">✓ <b>École Primaire</b> (1ère à 6ème année)</p>
-          <p style="color:#cbd5e1;font-size:14px">✓ <b>Collège</b> (7ème, 8ème & 9ème année)</p>
-          <p style="color:#cbd5e1;font-size:14px">✓ <b>Lycée</b> (1ère, 2ème & 3ème secondaire)</p>
-          <p style="color:#cbd5e1;font-size:14px">✓ <b>Baccalauréat</b> (Toutes sections)</p>
-          <p style="color:#cbd5e1;font-size:14px">✓ <b>Langues</b> (Français, Anglais, Allemand, Espagnol, Italien, Arabe)</p>
-        </div>
-      </div>
-    </section></div>`;
+  setTimeout(() => { location.hash = '#/admin/stu'; }, 0);
+  return '<div class="wrap" style="padding:60px;text-align:center;color:var(--muted)">Redirection vers Admin → Élèves…</div>';
 }
 async function sendReg(e, isModal = false) {
   e.preventDefault();
@@ -1798,46 +1733,20 @@ function switchAuthMode(m, inModal) {
   }
 }
 function loginInnerHtml(inModal = false) {
-  const mFlag = inModal ? 'true' : 'false';
-  if (authMode === 'reset') {
-    const sentLines = [];
-    if (resetState.emailSent) sentLines.push(`📧 Email envoyé à <b>${esc(resetState.email)}</b>`);
-    if (resetState.smsSent) sentLines.push(`📱 SMS envoyé au <b>${esc(resetState.maskedPhone || 'votre numéro')}</b>`);
-    return `
-      <h3 style="margin-bottom:6px">Réinitialiser le mot de passe</h3>
-      <p style="color:var(--muted);font-size:13.5px;margin:0 0 18px">${resetState.step === 1 ? 'Entrez votre email (et optionnellement votre numéro SMS) pour recevoir un code à 6 chiffres.' : 'Entrez le code reçu et votre nouveau mot de passe.'}</p>
-      ${resetState.step === 1 ? `
-        <form onsubmit="reqReset(event,${mFlag})" class="form-grid" style="grid-template-columns:1fr">
-          <div class="field"><label>Email du compte *</label><input type="email" name="email" required value="${esc(resetState.email)}" placeholder="vous@gmail.com"></div>
-          <div class="field"><label>Téléphone SMS (optionnel, ex: +216 21 312 947)</label><input type="tel" name="phone" value="${esc(resetState.phone || '')}" placeholder="+216 ..."></div>
-          <button class="btn brand lg">Envoyer le code (Gmail / SMS)</button>
-        </form>` : `
-        <div style="background:#ECFDF5;border:1px solid #A7F3D0;color:#065F46;border-radius:12px;padding:12px 14px;font-size:13px;line-height:1.6;margin-bottom:14px">
-          ✅ <b>Code envoyé !</b> (valable 15 min)<br>${sentLines.join('<br>') || 'Vérifiez votre Gmail ou vos SMS.'}
-        </div>
-        <form onsubmit="confirmReset(event,${mFlag})" class="form-grid" style="grid-template-columns:1fr">
-          <div class="field"><label>Code à 6 chiffres</label><input name="code" required maxlength="6" placeholder="000000"></div>
-          <div class="field"><label>Nouveau mot de passe (6+)</label><input type="password" name="password" required minlength="6"></div>
-          <button class="btn ok lg">Confirmer</button>
-        </form>`}
-      <div style="margin-top:16px;text-align:center"><a href="#" onclick="switchAuthMode('in',${mFlag});return false" style="font-size:13.5px;font-weight:600">← Retour à la connexion</a></div>`;
-  }
   return `
-    <div class="seg">
-      <button type="button" class="${authMode === 'in' ? 'on' : ''}" onclick="switchAuthMode('in',${mFlag})">Connexion</button>
-      <button type="button" class="${authMode === 'up' ? 'on' : ''}" onclick="switchAuthMode('up',${mFlag})">Créer un compte</button>
+    <div style="text-align:center;margin-bottom:14px">
+      <h3 style="margin:0 0 4px">Connexion sécurisée</h3>
+      <p style="color:var(--muted);font-size:12.5px;margin:0">Utilisez votre identifiant <b>@excellence.tn</b> remis par l'administration.</p>
     </div>
-    <form class="form-grid" style="grid-template-columns:1fr" onsubmit="${authMode === 'in' ? 'doLogin' : 'doSignup'}(event)">
-      ${authMode === 'up' ? '<div class="field"><label>Nom et prénom *</label><input name="name" required minlength="2" placeholder="Ex: Ahmed Ben Ali" oninput="updateExcellenceIdPreview(this.value,\'sup-ex-id\')"></div><div id="sup-ex-id" style="font-size:12.5px;color:var(--brand);font-weight:700;margin-top:-6px"></div>' : ''}
-      ${authMode === 'up' ? verifyFieldHtml('phone', 'sup', 'phone', 'Téléphone réel * (vérification SMS)', '', '+216 21 312 947') : ''}
-      ${authMode === 'up' ? '<div class="field"><label>Numéro Carte d\'Identité (CIN — 8 chiffres) *</label><input name="cin" required maxlength="8" inputmode="numeric" placeholder="Ex: 09123456"></div>' : ''}
-      ${authMode === 'up' ? `<div class="field"><label>Photo Carte d'Identité (CIN Recto) *</label><label class="att-dropzone">${IC.img} <span>Prendre en photo ou choisir la CIN</span><input type="file" accept="image/*" onchange="pickCinPhoto(event,'sup-cin-prev')" style="display:none"></label><div id="sup-cin-prev"></div></div>` : ''}
-      <div class="field"><label>${authMode === 'in' ? 'Identifiant de connexion (@excellence.tn)' : 'Email personnel (Gmail — contact / récupération) *'}</label><input type="email" name="email" required placeholder="${authMode === 'in' ? 'nom.prenom@excellence.tn' : 'votre@gmail.com'}"></div>
-      <div class="field"><label>Mot de passe *</label><input type="password" name="password" required minlength="6" placeholder="••••••••"></div>
-      ${authMode === 'in' ? `<div style="text-align:right;margin-top:-6px"><a href="#" onclick="switchAuthMode('reset',${mFlag});return false" style="font-size:13px;font-weight:600">Mot de passe oublié ?</a></div>` : ''}
-      <button class="btn brand lg">${authMode === 'in' ? 'Se connecter' : 'Créer mon compte vérifié'}</button>
+    <form class="form-grid" style="grid-template-columns:1fr" onsubmit="doLogin(event)">
+      <div class="field"><label>Identifiant de connexion *</label><input type="email" name="email" required placeholder="nom.prenom@excellence.tn"></div>
+      <div class="field"><label>Mot de passe *</label><input type="password" name="password" required minlength="6" placeholder="as2627-..."></div>
+      <button class="btn brand lg">Se connecter</button>
     </form>
-    <div style="margin-top:14px;text-align:center;font-size:11.5px;color:var(--muted)">🔒 Connexion chiffrée AES-256 · Protection anti-intrusion active</div>`;
+    <div style="margin-top:14px;text-align:center;font-size:11.5px;color:var(--muted);line-height:1.5">
+      🔒 Connexion chiffrée AES-256 · Protection anti-intrusion active.<br>
+      Inscription ou mot de passe oublié ? Contactez l'administration du centre.
+    </div>`;
 }
 function loginPage() {
   if (U) {
@@ -1925,6 +1834,7 @@ async function finishLogin(user, isNewAccount = false) {
   pingPresence(false).catch(() => {});
   registerWebPush().catch(() => {});
   setTimeout(() => pollIncomingCall(), 300);
+  setTimeout(() => renderPaymentSuspendGate(), 320);
   setTimeout(() => renderMandatoryKycGate(), 350);
   if (isNewAccount) setTimeout(() => maybeStartTutorial(), 550);
 }
@@ -2556,11 +2466,13 @@ async function accountPage() {
     return;
   }
   const b = d.billing || { status: 'payé', paid_total: 0, credit: 0, unpaid_count: 0, next_deadline: null };
+  if (b.suspended) { U.payment_suspended = true; U.payment_credit = b.credit; U.payment_deadline = b.next_deadline; renderPaymentSuspendGate(); }
   const dlDays = daysDiff(b.next_deadline);
-  const bannerCls = b.credit <= 0 ? 'ok' : (dlDays !== null && dlDays < 0 ? 'due' : 'warn');
+  const bannerCls = b.credit <= 0 ? 'ok' : ((dlDays !== null && dlDays <= 3) ? 'due' : 'warn');
   const dlLabel = !b.next_deadline ? 'Aucune échéance en attente'
-    : dlDays < 0 ? `EN RETARD de ${Math.abs(dlDays)} jour(s) (${b.next_deadline})`
-    : dlDays === 0 ? `Échéance AUJOURD'HUI (${b.next_deadline})`
+    : dlDays < 0 ? `EN RETARD de ${Math.abs(dlDays)} jour(s) (${b.next_deadline}) — Suspension automatique à J+3`
+    : dlDays === 0 ? `⚠️ Échéance AUJOURD'HUI (${b.next_deadline})`
+    : dlDays <= 3 ? `⚠️ ALERTE : Date limite dans ${dlDays} jour(s) (${b.next_deadline}) !`
     : `Date limite dans ${dlDays} jour(s) (${b.next_deadline})`;
 
   $('#view').innerHTML = `<div class="wrap"><section class="sec">
@@ -2588,13 +2500,15 @@ async function accountPage() {
 
     <div class="grid-2" style="margin-bottom:22px">
       <div class="card">
-        <h3 style="margin-bottom:12px">Procédure de paiement</h3>
+        <h3 style="margin-bottom:12px">Modes de paiement acceptés</h3>
         <div class="info-list" style="margin:0 0 14px">
-          <div class="info-item"><div class="info-ic">1</div><div><strong>Espèces ou Chèque au centre</strong><br><small style="color:var(--muted)">À l'accueil (${esc(S.address)}) · ${esc(S.hours)}. Reçu officiel remis sur place.</small></div></div>
-          <div class="info-item"><div class="info-ic">2</div><div><strong>Virement Bancaire (RIB)</strong><br><small style="color:var(--muted)">${esc(b.rib || '')}</small> <button class="btn sm ghost" style="margin-left:6px" onclick="copyText(${jse(b.rib || '')},'RIB copié !')">Copier RIB</button></div></div>
-          <div class="info-item"><div class="info-ic">3</div><div><strong>Paiement D17 / Mobile</strong><br><small style="color:var(--muted)">Numéro centre : <b>${esc(b.d17 || S.phone)}</b> — Envoyez le reçu dans le Chat pour validation immédiate.</small></div></div>
+          <div class="info-item"><div class="info-ic">💵</div><div><strong>Espèces au centre</strong><br><small style="color:var(--muted)">À l'accueil (${esc(S.address)}) · ${esc(S.hours)}. Validation immédiate + reçu officiel.</small></div></div>
+          <div class="info-item"><div class="info-ic">💳</div><div><strong>Carte Bancaire</strong><br><small style="color:var(--muted)">Paiement par carte bancaire (TPE au centre ou demande de règlement ci-dessous).</small></div></div>
         </div>
-        <button class="btn sm brand" onclick="openChat()">${IC.msg} Envoyer un justificatif dans le Chat</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn sm brand" onclick="requestCardPayment('Carte Bancaire')">💳 Régler par Carte Bancaire</button>
+          <button class="btn sm ghost" onclick="openChat()">${IC.msg} Contacter la direction</button>
+        </div>
       </div>
 
       <div class="member-pass">
@@ -3393,7 +3307,7 @@ const AV = {
       active.unread = 0;
       fetch('/api/chat/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread: active.id }) }).catch(() => {});
     }
-    return `<div class="main-head"><h2>Chat en direct avec les clients</h2><button class="btn sm brand" onclick="openNewAdminChat()">+ Nouvelle conversation</button></div>
+    return `<div class="main-head"><h2>Chat en direct & Groupes de Classe</h2><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm ok" onclick="openClassGroupsModal()">👥 Groupes de Classe</button><button class="btn sm brand" onclick="openNewAdminChat()">+ Nouvelle conversation</button></div></div>
       <div class="card"><div class="chat-split">
         <div>
           <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:10px">CONVERSATIONS (${list.length})</div>
@@ -3567,14 +3481,18 @@ const AV = {
           <input placeholder="Rechercher par nom, email, téléphone ou rôle..." value="${esc(usrQ)}" oninput="usrQ=this.value;renderAdmin()">
         </div>
         <div class="tbl"><table>
-          <tr><th>Utilisateur</th><th>Email</th><th>Téléphone & CIN</th><th>Rôle</th><th>Statut</th><th>Actions (Admin)</th></tr>
+          <tr><th>Utilisateur</th><th>Identifiant</th><th>Mot de passe (Admin)</th><th>Téléphone & CIN</th><th>Rôle</th><th>Statut</th><th>Actions (Admin)</th></tr>
           ${users.map(u => {
             const canEditAcc = (!u.is_owner && u.role !== 'admin') || U?.is_owner;
             const canEditPw = !u.is_owner || U?.is_owner;
             const canBlock = !u.is_owner && u.id !== U?.id && (u.role !== 'admin' || U?.is_owner);
+            const pwVal = u.password_plain || '';
             return `<tr>
             <td><b><span class="dot-live ${u.online ? 'on' : 'off'}" title="${u.online ? 'En ligne' : 'Hors ligne'}"></span>${esc(u.name)}</b></td>
-            <td style="color:var(--muted)">${esc(u.email)}</td>
+            <td style="color:var(--muted);font-size:12.5px">${esc(u.email)}</td>
+            <td style="font-size:12.5px">
+              ${pwVal ? `<code id="pw-u-${esc(u.id)}" data-pw="${esc(pwVal)}" data-shown="0" style="background:rgba(37,99,235,.1);padding:2px 6px;border-radius:6px">••••••••</code> <button type="button" class="btn sm ghost" style="padding:2px 6px;font-size:11px" onclick="toggleRevealPw(${jse(u.id)})">👁️</button> <button type="button" class="btn sm ghost" style="padding:2px 6px;font-size:11px" onclick="copyText(${jse(pwVal)},'Mot de passe copié !')">📋</button>` : '<span style="color:var(--muted)">—</span>'}
+            </td>
             <td style="font-size:12.5px">
               <div>${esc(u.phone || '—')} ${u.phone_verified ? '<span class="chip ok" style="padding:1px 6px;font-size:10px">✓ SMS</span>' : '<span class="chip gold" style="padding:1px 6px;font-size:10px">Non vérifié</span>'}</div>
               ${u.cin ? `<div style="margin-top:3px;color:var(--muted)">CIN : <b>${esc(u.cin)}</b> ${u.has_cin_photo ? `<button type="button" class="btn sm ghost" style="padding:2px 7px;font-size:11px;margin-left:4px" onclick="viewUserCinPhoto(${jse(u.id)})">🪪 Voir CIN</button>` : ''}</div>` : ''}
@@ -3591,32 +3509,33 @@ const AV = {
                 : '<span style="color:var(--muted);font-size:12px;align-self:center">Protégé</span>'}
             </td>
           </tr>`;
-          }).join('') || '<tr><td colspan="6" style="color:var(--muted)">Aucun utilisateur trouvé.</td></tr>'}
+          }).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucun utilisateur trouvé.</td></tr>'}
         </table></div>
       </div>`;
   },
   stu() {
-    return `<div class="main-head"><h2>Élèves</h2><button class="btn gold sm" onclick="monthly()">Générer factures du mois</button></div>
-      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Inscrire un élève directement (sans autorisation requise)</h3>
-        <form class="form-grid" onsubmit="addDoc(event,'students')">
-          <div class="field"><label>Nom complet *</label><input name="nom" required></div>
-          <div class="field"><label>Niveau</label><input name="niveau"></div>
-          <div class="field"><label>Téléphone</label><input name="tel"></div>
-          <div class="field"><label>Email parent / compte</label><input type="email" name="parent_email" placeholder="parent@gmail.com"></div>
-          <div class="field"><label>Mot de passe compte (optionnel, 6+)</label><input type="password" name="account_password" minlength="6" placeholder="Active le compte direct"></div>
+    return `<div class="main-head"><h2>Élèves (Inscription Admin uniquement)</h2><button class="btn gold sm" onclick="monthly()">Générer factures du mois</button></div>
+      <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:6px">Inscrire un élève & Générer son compte automatiquement</h3>
+        <p style="color:var(--muted);font-size:12.5px;margin:0 0 14px">Crée automatiquement l'identifiant <code>nom.prenom@excellence.tn</code> et le mot de passe officiel <code>as2627-[classe][s/p/b]-E[num]</code> + l'ajoute au groupe de classe.</p>
+        <form class="form-grid" onsubmit="addStudentAdmin(event)">
+          <div class="field"><label>Nom et prénom de l'élève *</label><input name="nom" required minlength="2" placeholder="Ex: Ahmed Ben Ali"></div>
+          <div class="field"><label>Cycle & Niveau / Branche *</label><select name="niveau" required>${levelSelectOptionsHtml()}</select></div>
+          <div class="field"><label>Groupe de classe *</label><input name="groupe" required value="Groupe 1" placeholder="Ex: Groupe 1, Groupe A..."></div>
+          <div class="field"><label>Téléphone réel *</label><input type="tel" name="tel" required placeholder="+216 21 312 947"></div>
+          <div class="field"><label>Numéro CIN (8 chiffres)</label><input name="cin" maxlength="8" inputmode="numeric" placeholder="09123456"></div>
           <div class="field"><label>Mensualité (DT)</label><input type="number" step="0.001" name="fee" value="0"></div>
-          <div class="field" style="justify-content:end"><button class="btn brand">Ajouter & Activer</button></div>
+          <div class="field" style="justify-content:end"><button class="btn brand">Ajouter & Générer Compte</button></div>
         </form>
       </div>
       <div class="card"><div class="tbl"><table>
-        <tr><th>Élève</th><th>Niveau</th><th>Tél</th><th>Mensualité</th><th>Abs. / Ret.</th><th>Impayés</th><th>Actions</th></tr>
+        <tr><th>N° / Élève</th><th>Niveau & Groupe</th><th>Tél</th><th>Mensualité</th><th>Abs. / Ret.</th><th>Impayés</th><th>Actions</th></tr>
         ${A.students.map(s => {
           const ab = A.sessions.reduce((n, x) => n + (x.att && s.id in x.att && normAtt(x.att[s.id]) === 'absent' ? 1 : 0), 0);
           const rt = A.sessions.reduce((n, x) => n + (x.att && s.id in x.att && normAtt(x.att[s.id]) === 'retard' ? 1 : 0), 0);
           const imp = sum(A.invoices.filter(i => !i.paid && (i.student_id === s.id || i.client === s.nom)));
           return `<tr>
-            <td><a href="#" onclick="openStudent(${jse(s.id)});return false" style="font-weight:700">${esc(s.nom)}</a>${s.user_id ? ' <span class="chip ok">Compte actif</span>' : ''}</td>
-            <td>${esc(s.niveau || '—')}</td><td>${esc(s.tel || '—')}</td><td>${fmt(s.fee)}</td>
+            <td><span class="chip gray" style="font-size:10.5px;margin-right:4px">E${String(s.enroll_num || 1).padStart(3, '0')}</span><a href="#" onclick="openStudent(${jse(s.id)});return false" style="font-weight:700">${esc(s.nom)}</a>${s.user_id ? ' <span class="chip ok">Compte actif</span>' : ''}</td>
+            <td><b>${esc(s.niveau || '—')}</b><br><small style="color:var(--muted)">👥 ${esc(s.groupe || 'Groupe 1')}</small></td><td>${esc(s.tel || '—')}</td><td>${fmt(s.fee)}</td>
             <td><span class="chip ${ab ? 'bad' : 'ok'}">${ab} abs</span> <span class="chip ${rt ? 'gold' : 'gray'}">${rt} ret</span></td>
             <td style="color:${imp ? 'var(--bad)' : 'var(--ok)'};font-weight:700">${fmt(imp)}</td>
             <td><button class="btn sm soft" onclick="openStudent(${jse(s.id)})">Dossier</button> <button class="btn sm bad" onclick="delDoc('students',${jse(s.id)})">Suppr</button></td>
@@ -6099,3 +6018,146 @@ window.submitMandatoryKyc = async function submitMandatoryKyc(e) {
   }
 };
 setTimeout(() => renderMandatoryKycGate(), 1100);
+
+/* ==================== ADMIN STUDENT AUTO-ACCOUNT, PASSWORD REVEAL, PAYMENT SUSPENSION GATE & CLASS GROUP CHAT ==================== */
+window.toggleRevealPw = function toggleRevealPw(uid) {
+  const el = document.getElementById('pw-u-' + uid);
+  if (!el) return;
+  const shown = el.dataset.shown === '1';
+  el.textContent = shown ? '••••••••' : el.dataset.pw;
+  el.dataset.shown = shown ? '0' : '1';
+};
+
+window.addStudentAdmin = async function addStudentAdmin(e) {
+  const o = fd(e);
+  const res = await api('c/students', 'POST', o);
+  e.target.reset();
+  await loadAll();
+  renderAdmin();
+  if (res.created_account) {
+    const ca = res.created_account;
+    const clipTxt = `Centre l'Excellence\nIdentifiant : ${ca.email}\nMot de passe : ${ca.password}`;
+    openFloatWindow('✅ Compte élève créé automatiquement', `
+      <div style="text-align:center">
+        <div class="chip ok" style="margin-bottom:10px">Inscription N° E${String(ca.enroll_num || 1).padStart(3, '0')}</div>
+        <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Remettez ces identifiants à l'élève / parent :</p>
+        <div style="background:rgba(37,99,235,.08);border:1px solid rgba(37,99,235,.25);border-radius:14px;padding:14px;text-align:left;font-size:14px;line-height:1.8;margin-bottom:14px">
+          <div>🆔 Identifiant : <b>${esc(ca.email)}</b></div>
+          <div>🔑 Mot de passe : <b style="color:var(--brand);font-family:monospace;font-size:15px">${esc(ca.password)}</b></div>
+        </div>
+        <button type="button" class="btn brand lg" style="width:100%" onclick="copyText(${jse(clipTxt)},'Identifiants copiés !')">📋 Copier les identifiants</button>
+      </div>`, 'sm');
+  } else {
+    toast('Élève ajouté avec succès');
+  }
+};
+
+window.requestCardPayment = async function requestCardPayment(method = 'Carte Bancaire') {
+  try {
+    const r = await api('payment/card-request', 'POST', { method });
+    toast(r.message || 'Demande envoyée !');
+  } catch (e) {
+    toast(e?.message || 'Erreur', 'err');
+  }
+};
+
+window.renderPaymentSuspendGate = function renderPaymentSuspendGate() {
+  let ov = document.getElementById('ce-pay-suspend-gate');
+  if (!U || U.role !== 'client' || !U.payment_suspended) {
+    if (ov) ov.classList.remove('open');
+    return;
+  }
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'ce-pay-suspend-gate';
+    document.body.appendChild(ov);
+  }
+  ov.innerHTML = `
+    <div class="perm-box" style="max-width:440px;border-color:rgba(239,68,68,.55)">
+      <img src="/img/logo.jpg" class="lock-logo" alt="Logo">
+      <div class="lock-badge" style="background:rgba(239,68,68,.2);color:#fca5a5;border-color:rgba(239,68,68,.45)">🚫 COMPTE SUSPENDU</div>
+      <h3>Paiement en retard (+3 jours)</h3>
+      <p class="perm-sub">Votre accès à l'application (emploi du temps, chat, groupes, examens, jeux) est temporairement suspendu jusqu'au règlement de votre solde.</p>
+      <div style="background:rgba(239,68,68,.14);border:1px solid rgba(248,113,113,.35);border-radius:14px;padding:14px;margin-bottom:16px">
+        <div style="font-size:12px;color:#fecaca;text-transform:uppercase;font-weight:700">Montant à régler</div>
+        <div style="font-size:28px;font-weight:900;color:#fff;margin:4px 0">${fmt(U.payment_credit || 0)}</div>
+        <div style="font-size:12.5px;color:#fecaca">Échéance dépassée : <b>${esc(U.payment_deadline || '')}</b></div>
+      </div>
+      <div style="display:grid;gap:10px">
+        <button type="button" class="btn brand lg" style="width:100%" onclick="requestCardPayment('Carte Bancaire')">💳 Payer par Carte Bancaire</button>
+        <button type="button" class="btn ok lg" style="width:100%" onclick="requestCardPayment('Espèces')">💵 Régler en Espèces au centre</button>
+      </div>
+      <button type="button" class="lock-logout-btn" style="margin-top:14px" onclick="doLogout()">Se déconnecter</button>
+    </div>`;
+  ov.classList.add('open');
+};
+setTimeout(() => renderPaymentSuspendGate(), 1050);
+
+let _activeGroupId = '', _groupCache = null;
+window.openClassGroupsModal = async function openClassGroupsModal(gid = '') {
+  if (!U) { toast('Connectez-vous pour accéder aux groupes', 'err'); return; }
+  openFloatWindow('👥 Groupes de Classe', '<p style="text-align:center;color:var(--muted);padding:30px">Chargement des groupes…</p>', 'md');
+  try {
+    const d = await api('groups');
+    _groupCache = d;
+    const grps = d.groups || [];
+    if (!grps.length) {
+      openFloatWindow('👥 Groupes de Classe', '<div style="text-align:center;padding:24px;color:var(--muted)">Aucun groupe de classe assigné pour le moment.<br>Les groupes sont créés automatiquement selon le niveau et le groupe des élèves.</div>', 'sm');
+      return;
+    }
+    _activeGroupId = (gid && grps.some(g => g.id === gid)) ? gid : (_activeGroupId && grps.some(g => g.id === _activeGroupId) ? _activeGroupId : grps[0].id);
+    renderClassGroupBody();
+  } catch (e) {
+    openFloatWindow('👥 Groupes de Classe', `<p style="text-align:center;color:var(--bad);padding:20px">${esc(e?.message || 'Accès refusé')}</p>`, 'sm');
+  }
+};
+
+function renderClassGroupBody() {
+  if (!_groupCache) return;
+  const grps = _groupCache.groups || [];
+  const active = grps.find(g => g.id === _activeGroupId) || grps[0];
+  const msgs = (_groupCache.messages || {})[active.id] || [];
+  openFloatWindow(`👥 Groupe : ${active.label}`, `
+    ${U?.role !== 'admin' ? `<div class="pills" style="margin-bottom:10px">
+      <button type="button" onclick="openChat()">💬 Chat Privé</button>
+      <button type="button" class="on" onclick="openClassGroupsModal()">👥 Groupes de Classe</button>
+    </div>` : ''}
+    <div class="pills" style="margin-bottom:10px;overflow-x:auto;flex-wrap:nowrap">
+      ${grps.map(g => `<button type="button" class="${g.id === active.id ? 'on' : ''}" onclick="_activeGroupId=${jse(g.id)};renderClassGroupBody()">👥 ${esc(g.label)} (${g.member_count})</button>`).join('')}
+    </div>
+    <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">
+      Membres : ${active.members.slice(0, 10).map(m => `<span class="chip ${m.role === 'prof' ? 'gold' : (m.role === 'admin' ? 'brand' : 'gray')}" style="font-size:10.5px;padding:2px 7px;margin:2px">${esc(m.name)}</span>`).join('')}
+    </div>
+    <div class="chat-box" style="height:360px">
+      <div class="chat-msgs" id="grp-chat-msgs">
+        ${msgs.map(m => {
+          const mine = m.sender_id === U?.id;
+          return `<div class="bubble ${mine ? 'me' : 'them'}">
+            <div style="font-size:11px;font-weight:800;opacity:.85;margin-bottom:2px">${esc(m.sender_name)}</div>
+            ${m.text ? `<div>${esc(m.text)}</div>` : ''}
+            ${m.attachment ? renderAttachmentHtml(m.attachment) : ''}
+            <span class="meta">${esc((m.at || '').slice(11, 16))}</span>
+          </div>`;
+        }).join('') || '<p style="text-align:center;color:var(--muted);margin:auto">Bienvenue dans le groupe <b>' + esc(active.label) + '</b> ! Écrivez le premier message.</p>'}
+      </div>
+      <form class="chat-form" onsubmit="sendClassGroupMsg(event,${jse(active.id)})">
+        <input name="text" required placeholder="Message au groupe ${esc(active.label)}..." autocomplete="off">
+        <button class="btn brand sm">${IC.send}</button>
+      </form>
+    </div>`, 'md');
+  const box = document.getElementById('grp-chat-msgs');
+  if (box) box.scrollTop = box.scrollHeight;
+}
+
+window.sendClassGroupMsg = async function sendClassGroupMsg(e, gid) {
+  e.preventDefault();
+  const inp = e.target.querySelector('input[name="text"]');
+  const text = (inp?.value || '').trim();
+  if (!text) return;
+  inp.value = '';
+  const msg = await api('groups/' + gid + '/msg', 'POST', { text });
+  if (_groupCache) {
+    _groupCache.messages[gid] = (_groupCache.messages[gid] || []).concat([msg]);
+    renderClassGroupBody();
+  }
+};
