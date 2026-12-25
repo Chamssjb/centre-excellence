@@ -4083,7 +4083,27 @@ const AV = {
     const rooms = getRooms();
     const sCols = S.subject_colors || {};
     const lCols = S.level_colors || {};
+    const smsOn = S?.require_phone_verify !== false;
+    const mailOn = !!S?.require_email_verify;
     return `<div class="main-head"><h2>Paramètres</h2></div>
+      <div class="card" style="margin-bottom:20px;border:1px solid ${smsOn ? 'rgba(22,163,74,.35)' : 'var(--line)'}">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+          <div>
+            <h3 style="margin:0 0 4px">📱 Vérification du numéro par SMS (Code OTP)</h3>
+            <p style="color:var(--muted);font-size:13px;margin:0">Activez ou désactivez en 1 clic l'obligation de vérifier le numéro de téléphone par SMS lors de l'ajout d'un élève et de la vérification d'identité.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <span class="chip ${smsOn ? 'ok' : 'gray'}">${smsOn ? '✅ SMS : Activée' : '⏸️ SMS : Désactivée'}</span>
+            <button type="button" class="btn ${smsOn ? 'bad' : 'ok'}" onclick="toggleOtpVerify('phone')">
+              ${smsOn ? '⏸️ Désactiver Vérif. SMS' : '✅ Activer Vérif. SMS'}
+            </button>
+            <button type="button" class="btn sm ${mailOn ? 'ok' : 'ghost'}" onclick="toggleOtpVerify('email')">
+              ${mailOn ? '✅ Vérif. Email : Active' : '⏸️ Vérif. Email : Off'}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div class="card" style="margin-bottom:20px">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
           <h3>Salles d'enseignement (${rooms.length})</h3>
@@ -4526,11 +4546,13 @@ async function toggleOtpVerify(kind = 'phone') {
   if (kind === 'phone') {
     const next = !(S?.require_phone_verify !== false);
     S = await api('site', 'PUT', { require_phone_verify: next });
-    toast(next ? '✅ Vérification SMS du numéro activée !' : 'Vérification SMS désactivée.');
+    if (A) A.site = S;
+    toast(next ? '✅ Vérification SMS du numéro activée !' : '⏸️ Vérification SMS désactivée.');
   } else {
     const next = !S?.require_email_verify;
     S = await api('site', 'PUT', { require_email_verify: next });
-    toast(next ? '✅ Vérification Email activée !' : 'Vérification Email désactivée.');
+    if (A) A.site = S;
+    toast(next ? '✅ Vérification Email activée !' : '⏸️ Vérification Email désactivée.');
   }
   renderAdmin();
 }
