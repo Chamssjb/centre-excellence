@@ -3540,7 +3540,16 @@ class H(BaseHTTPRequestHandler):
             all_tt = lst('timetable')
             all_sess = lst('sessions')
             tmap = {t['id']: t.get('nom', '') for t in lst('teachers')}
-            sched = [x for x in all_tt if t_nom.lower() in (x.get('teacher') or '').lower() or x.get('teacher') == 'Équipe Excellence']
+            def _is_same_teacher(label):
+                lv = (label or '').strip().lower()
+                tn = (t_nom or '').strip().lower()
+                if not tn or not lv:
+                    return False
+                if lv == tn or lv == f'prof. {tn}' or lv == f'prof {tn}':
+                    return True
+                return len(tn) >= 3 and tn in lv
+
+            sched = [x for x in all_tt if _is_same_teacher(x.get('teacher')) or x.get('teacher') == 'Équipe Excellence']
             # Anonymized room availability timetable for teacher: combine timetable + scheduled sessions!
             availability_slots = []
             linked_sids = set()
@@ -3548,7 +3557,7 @@ class H(BaseHTTPRequestHandler):
                 if x.get('session_id'):
                     linked_sids.add(x['session_id'])
                 d_fr = norm_day_fr(x.get('day', ''), x.get('date', ''))
-                is_mine = t_nom.lower() in (x.get('teacher') or '').lower()
+                is_mine = _is_same_teacher(x.get('teacher'))
                 if is_mine:
                     availability_slots.append({
                         'day': d_fr, 'date': x.get('date', ''), 'time': x.get('time', ''), 'room': x.get('room', 'Salle 1'),
@@ -3566,7 +3575,7 @@ class H(BaseHTTPRequestHandler):
                 st_t = str(ses.get('start_time') or '17:00')
                 en_t = str(ses.get('end_time') or calc_end_time(st_t, ses.get('hours', 1.5)))
                 tm_lbl = f"{st_t.replace(':', 'h')} – {en_t.replace(':', 'h')}"
-                is_mine = (ses.get('teacher') == tid) or (t_nom.lower() in (tmap.get(ses.get('teacher'), '') or '').lower())
+                is_mine = (ses.get('teacher') == tid) or _is_same_teacher(tmap.get(ses.get('teacher'), ''))
                 if is_mine:
                     availability_slots.append({
                         'day': d_fr, 'date': ses.get('date', ''), 'time': tm_lbl, 'room': ses.get('room', 'Salle 1'),
