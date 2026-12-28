@@ -22,6 +22,7 @@ import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Base64
+import android.view.WindowManager
 import android.webkit.*
 import java.io.File
 import java.io.FileOutputStream
@@ -305,6 +306,20 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun resetAudioMode() {
             runOnUiThread { releaseCallAudio() }
+        }
+
+        @JavascriptInterface
+        fun setScreenProtected(enabled: Boolean): Boolean {
+            runOnUiThread {
+                try {
+                    if (enabled) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                } catch (_: Throwable) {}
+            }
+            return true
         }
 
         @JavascriptInterface

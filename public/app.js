@@ -1393,6 +1393,8 @@ function homePage() {
       </div>
     </section>
 
+    ${window.renderHomeCoursesSection ? renderHomeCoursesSection() : ''}
+
     <section class="sec alt">
       <div class="wrap">
         <div class="sec-head">
@@ -1940,13 +1942,15 @@ window.renderStudentHub = function renderStudentHub() {
   const pts = gs ? gs.data.points : 0;
   const compCount = gs ? gs.data.completed.length : 0;
   const tabs = [
+    ['cours', IC.book, 'Cours & Vidéos'],
     ['emp', IC.cal, 'Emploi du temps'],
     ['exam', IC.file, 'Suivi Examens'],
     ['cadeau', IC.gift, 'Cadeaux (' + pts + ' pts)'],
     ['jeux', IC.game, 'Jeux · 3 Niveaux (' + compCount + '/3)'],
   ];
   let content = '';
-  if (stab === 'emp') content = renderTimetableTab();
+  if (stab === 'cours') content = window.renderStudentCoursesTab ? renderStudentCoursesTab() : '';
+  else if (stab === 'emp') content = renderTimetableTab();
   else if (stab === 'exam') content = renderExamsTab();
   else if (stab === 'cadeau') content = renderGiftsTab();
   else content = renderGamesTab();
@@ -2652,6 +2656,10 @@ function printClientInv(no, dt, client, label, amount, paid) {
   w.document.close(); w.print();
 }
 function pwCard() {
+  if (!U || U.role !== 'admin') {
+    return `<div class="card"><h3 style="margin-bottom:8px">🔒 Sécurité du mot de passe</h3>
+      <p style="color:var(--muted);font-size:13.5px;margin:0;line-height:1.6">Pour votre sécurité, la modification du mot de passe est gérée exclusivement par l'administration du centre. Contactez l'accueil si vous souhaitez le changer.</p></div>`;
+  }
   return `<div class="card"><h3 style="margin-bottom:14px">Sécurité — Changer le mot de passe</h3>
     <form class="form-grid" onsubmit="chPw(event)">
       <div class="field"><label>Mot de passe actuel</label><input type="password" name="old" required></div>
@@ -2975,6 +2983,8 @@ function renderProfPageBody() {
         </table></div>
       </div>
     </div>
+
+    ${window.renderCourseManagerPanel ? renderCourseManagerPanel(false) : ''}
   </section></div>`;
 }
 function openProfCallModal(sesId) {
@@ -3107,6 +3117,7 @@ async function renderAdmin() {
     {
       label: 'Pédagogie',
       items: [
+        ['courses', IC.book, 'Cours & Vidéos', (A.courses || []).length],
         ['stu', IC.users, 'Élèves', 0],
         ['tea', IC.award, 'Professeurs', 0],
         ['ses', IC.cal, 'Séances & Absences', 0],
@@ -3724,6 +3735,10 @@ const AV = {
           </tr>`;
         }).join('')}
       </table></div></div>`;
+  },
+  courses() {
+    return `<div class="main-head"><h2>Cours, Exercices & Vidéos Protégés</h2><button class="btn brand sm" onclick="openCourseEditorModal()">+ Publier un cours</button></div>
+      ${window.renderCourseManagerPanel ? renderCourseManagerPanel(true) : ''}`;
   },
   tea() {
     return `<div class="main-head"><h2>Professeurs</h2></div>

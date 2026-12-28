@@ -37,7 +37,7 @@ DB_PATH = '/tmp/data.db' if IS_VERCEL else os.path.join(BASE, 'data.db')
 PORT = int(os.environ.get('PORT', 8000))
 HOST = os.environ.get('HOST', '0.0.0.0')
 SECRET = os.environ.get('SESSION_SECRET', 'ce-excellence-2026-hmac-key-v2').encode()
-KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests', 'group_chats', 'audit_logs', 'promos', 'referrals']
+KINDS = ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests', 'group_chats', 'audit_logs', 'promos', 'referrals', 'courses']
 
 SUPABASE_URL = os.environ.get('SUPABASE_URL', 'https://abrwmnapsrqrncojhwmt.supabase.co').rstrip('/')
 SUPABASE_KEY = os.environ.get('SUPABASE_KEY', 'sb_publishable_DgrwhhhERAYeSfOxCjqDxA_R7kXQSam')
@@ -1037,6 +1037,129 @@ def validate_cin_pair(front_url, back_url):
             and res_f['sample'] == res_b['sample']):
         return False, "Les photos CIN Recto et Verso semblent identiques — photographiez bien les deux faces différentes !"
     return True, (res_f['hash'], res_b['hash'])
+
+
+def _course_preview(c):
+    slides = c.get('slides') or []
+    quiz = c.get('quiz') or []
+    corr_steps = c.get('correction_steps') or []
+    return {
+        'id': c.get('id'),
+        'title': c.get('title', ''),
+        'category': c.get('category', 'cours'),
+        'niveau': c.get('niveau', ''),
+        'matiere': c.get('matiere', ''),
+        'groupe': c.get('groupe', ''),
+        'author_name': c.get('author_name', "Équipe Excellence"),
+        'author_id': c.get('author_id', ''),
+        'teacher_id': c.get('teacher_id', ''),
+        'preview_text': c.get('preview_text', ''),
+        'show_on_home': bool(c.get('show_on_home', True)),
+        'slides_count': len(slides),
+        'has_exercises': bool((c.get('exercises_text') or '').strip()),
+        'has_correction': bool((c.get('correction_text') or '').strip() or len(corr_steps) > 0),
+        'has_video': bool((c.get('video_url') or '').strip()),
+        'quiz_count': len(quiz),
+        'created_at': c.get('created_at', ''),
+        'updated_at': c.get('updated_at', ''),
+        'views': int(num(c.get('views'), 0)),
+    }
+
+
+def _sanitize_course_payload(b, u, existing=None):
+    title = clean(b.get('title'), 140)
+    if len(title) < 2:
+        return None, 'Titre du cours obligatoire (2 caractères min.)'
+    cat = clean(b.get('category') or 'cours', 24).lower()
+    if cat not in ('cours', 'exercice', 'correction', 'video', 'fiche'):
+        cat = 'cours'
+    niveau = clean(b.get('niveau'), 60)
+    matiere = clean(b.get('matiere'), 80)
+    groupe = clean(b.get('groupe'), 40)
+    preview_text = clean(b.get('preview_text'), 500)
+    show_on_home = bool(b.get('show_on_home', True))
+    if not niveau or not matiere:
+        return None, 'Niveau et matière sont obligatoires'
+
+    # Reject raw PDF uploads anywhere (courses must be non-downloadable interactive/canvas content!)
+    raw_slides = b.get('slides') or []
+    if not isinstance(raw_slides, list):
+        raw_slides = []
+    slides = []
+    for sl in raw_slides[:25]:
+        if not isinstance(sl, dict):
+            continue
+        st = clean(sl.get('title'), 120)
+        tx = clean(sl.get('text'), 6000)
+        img_raw = str(sl.get('image') or '').strip()
+        if img_raw.startswith('data:application/pdf') or img_raw.lower().endswith('.pdf'):
+            return None, 'Les fichiers PDF téléchargeables sont interdits. Utilisez des pages texte ou des images protégées.'
+        img = ''
+        if img_raw:
+            if len(img_raw) > 1_800_000 or not re.match(r'^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$', img_raw):
+                return None, 'Format image de slide invalide (JPEG/PNG/WEBP < 1.5 Mo).'
+            img = img_raw
+        if st or tx or img:
+            slides.append({'title': st, 'text': tx, 'image': img})
+
+    exercises_text = clean(b.get('exercises_text'), 8000)
+    correction_text = clean(b.get('correction_text'), 8000)
+    raw_steps = b.get('correction_steps') or []
+    if isinstance(raw_steps, str):
+        raw_steps = [x.strip() for x in re.split(r'\n---\n|\r\n---\r\n', raw_steps) if x.strip()]
+    correction_steps = [clean(x, 2000) for x in (raw_steps if isinstance(raw_steps, list) else [])[:20] if clean(x, 2000)]
+
+    video_url = str(b.get('video_url') or '').strip()
+    if video_url:
+        if video_url.lower().endswith('.pdf') or video_url.startswith('data:application/pdf'):
+            return None, 'Format PDF interdit dans le champ vidéo.'
+        if video_url.startswith('data:video/'):
+            if len(video_url) > 4_800_000:
+                return None, 'Vidéo intégrée trop lourde (max 3.5 Mo). Pour les longues vidéos, utilisez un lien YouTube non répertorié / Vimeo.'
+        elif not re.match(r'^https?://[^\s<>"\']{6,500}$', video_url):
+            return None, 'Lien vidéo invalide (utilisez https://... ou importez un court extrait MP4/WebM).'
+
+    raw_quiz = b.get('quiz') or []
+    quiz = []
+    if isinstance(raw_quiz, list):
+        for qit in raw_quiz[:20]:
+            if not isinstance(qit, dict):
+                continue
+            qq = clean(qit.get('q'), 300)
+            opts = [clean(x, 160) for x in (qit.get('opts') or [])[:4] if clean(x, 160)]
+            if qq and len(opts) >= 2:
+                ans = int(num(qit.get('ans'), 0))
+                ans = max(0, min(len(opts) - 1, ans))
+                at_sec = max(0, int(num(qit.get('at_sec'), 0)))
+                quiz.append({'at_sec': at_sec, 'q': qq, 'opts': opts, 'ans': ans, 'exp': clean(qit.get('exp'), 400)})
+
+    if not slides and not exercises_text and not correction_text and not correction_steps and not video_url:
+        return None, 'Ajoutez au moins une page de cours, un exercice, une correction ou une vidéo interactive.'
+
+    doc = dict(existing) if existing else {}
+    doc.update({
+        'title': title,
+        'category': cat,
+        'niveau': niveau,
+        'matiere': matiere,
+        'groupe': groupe,
+        'preview_text': preview_text or (slides[0]['text'][:220] if slides and slides[0].get('text') else f'{matiere} ({niveau}) — Contenu protégé réservé aux élèves inscrits.'),
+        'show_on_home': show_on_home,
+        'slides': slides,
+        'exercises_text': exercises_text,
+        'correction_text': correction_text,
+        'correction_steps': correction_steps,
+        'video_url': video_url,
+        'quiz': quiz,
+        'updated_at': now_iso(),
+    })
+    if not existing:
+        doc['author_id'] = u['id']
+        doc['author_name'] = u['name']
+        doc['teacher_id'] = u.get('teacher_id') or ''
+        doc['created_at'] = today()
+        doc['views'] = 0
+    return doc, ''
 
 
 def log_audit(actor, action, detail='', ip=''):
@@ -2737,6 +2860,33 @@ class H(BaseHTTPRequestHandler):
                 notify("Commande enregistrée", f"Votre commande de {total:.3f} DT{p_note} est en attente de retrait au centre.", '#/account', user_id=u['id'])
             return self.send(200, {'ok': 1, 'total': total, 'discount': discount})
 
+        # ----- PUBLIC COURSES PREVIEW (Never exposes full slides/corrections/videos to guests!) -----
+        if m == 'GET' and path == 'courses':
+            all_c = sorted(lst('courses'), key=lambda c: (c.get('updated_at') or c.get('created_at') or '', c.get('id') or ''), reverse=True)
+            role = u['role'] if u else 'guest'
+            my_levels = set()
+            if u and role == 'client':
+                u_em = (u.get('email') or '').lower()
+                for st in lst('students'):
+                    if st.get('user_id') == u['id'] or (st.get('parent_email') or '').lower() == u_em:
+                        if st.get('niveau'):
+                            my_levels.add(st['niveau'].strip().lower())
+            items = []
+            for c in all_c:
+                if role == 'guest' and not c.get('show_on_home', True):
+                    continue
+                pv = _course_preview(c)
+                pv['can_edit'] = bool(u and (role == 'admin' or (role == 'prof' and (c.get('author_id') == u['id'] or (u.get('teacher_id') and c.get('teacher_id') == u.get('teacher_id'))))))
+                pv['matches_level'] = bool(not my_levels or (c.get('niveau') or '').strip().lower() in my_levels or any(lv in (c.get('niveau') or '').lower() or (c.get('niveau') or '').lower() in lv for lv in my_levels))
+                items.append(pv)
+            return self.send(200, {
+                'items': items,
+                'can_manage': bool(u and role in ('admin', 'prof')),
+                'can_open': bool(u and (role in ('admin', 'prof') or len(my_levels) > 0)),
+                'logged_in': bool(u),
+                'my_levels': list(my_levels),
+            })
+
         # ----- AUTHENTICATED -----
         if not u:
             return self.send(401, {'error': 'Connexion requise'})
@@ -3148,10 +3298,11 @@ class H(BaseHTTPRequestHandler):
             )
             return self.send(200, {'ok': 1, 'message': f'Demande de règlement par {method} envoyée à la direction !'})
 
-        # Payment Suspension Guard: if client is > 3 days overdue, block access to chat, groups, portal, calls, games!
+        # Payment Suspension Guard: if client is > 3 days overdue, block access to chat, groups, portal, calls, games, courses!
         if u['role'] == 'client' and (
             path in ('student/portal', 'my/children', 'groups')
             or path.startswith('groups/')
+            or path.startswith('courses/')
             or path.startswith('chat')
             or path.startswith('call/')
             or path.startswith('claim')
@@ -3164,6 +3315,85 @@ class H(BaseHTTPRequestHandler):
                     'credit': pay_chk.get('credit', 0),
                     'next_deadline': pay_chk.get('next_deadline'),
                 })
+
+        # ----- PROTECTED INTERACTIVE COURSES (READ: Students/Profs/Admin | WRITE: Prof & Admin ONLY) -----
+        if m == 'POST' and path == 'courses':
+            if u['role'] not in ('admin', 'prof'):
+                return self.send(403, {'error': "Seuls les professeurs et l'administration peuvent publier des cours."})
+            doc, err = _sanitize_course_payload(self.body(), u)
+            if err:
+                return self.send(400, {'error': err})
+            saved = put('courses', doc)
+            log_audit(u, 'course_create', f"Cours « {saved['title']} » ({saved['niveau']} · {saved['matiere']})")
+            # Notify enrolled students of this level
+            niv_l = (saved.get('niveau') or '').strip().lower()
+            notified_uids = set()
+            for st in lst('students'):
+                if st.get('user_id') and st['user_id'] not in notified_uids:
+                    sn = (st.get('niveau') or '').strip().lower()
+                    if not niv_l or sn == niv_l or niv_l in sn or sn in niv_l:
+                        notified_uids.add(st['user_id'])
+                        try:
+                            notify(f"📚 Nouveau cours : {saved['matiere']}", f"{saved['title']} ({saved['niveau']}) est disponible dans votre espace protégé.", '#/student/cours', user_id=st['user_id'])
+                        except Exception:
+                            pass
+            return self.send(200, {'ok': 1, 'course': _course_preview(saved), 'id': saved['id']})
+
+        if path.startswith('courses/') and len(path.split('/')) == 3 and path.endswith('/security-alert') and m == 'POST':
+            cid = clean(path.split('/')[1], 40)
+            c = get('courses', cid)
+            reason = clean(self.body().get('reason'), 120) or 'capture_attempt'
+            title_c = c.get('title', cid) if c else cid
+            log_audit(u, 'course_capture_attempt', f"Tentative de capture/impression ({reason}) sur « {title_c} » par {u['name']} ({u['email']})")
+            return self.send(200, {'ok': 1})
+
+        if path.startswith('courses/') and len(path.split('/')) == 2:
+            cid = clean(path.split('/')[1], 40)
+            c = get('courses', cid)
+            if not c:
+                return self.send(404, {'error': 'Cours introuvable'})
+            if m == 'GET':
+                if u['role'] == 'client':
+                    u_em = (u.get('email') or '').lower()
+                    has_child = any(st.get('user_id') == u['id'] or (st.get('parent_email') or '').lower() == u_em for st in lst('students'))
+                    if not has_child:
+                        return self.send(403, {'error': "Accès réservé aux élèves inscrits au centre. Contactez l'administration."})
+                c['views'] = int(num(c.get('views'), 0)) + 1
+                try:
+                    db.execute('INSERT OR REPLACE INTO docs VALUES(?,?,?)', ('courses', c['id'], enc_doc(c)))
+                    db.commit()
+                    _cache_clear('docs')
+                except Exception:
+                    pass
+                cin_plain = dec_text(u.get('cin', ''))
+                wm_parts = [u.get('name', ''), u.get('email', '')]
+                if cin_plain:
+                    wm_parts.append(f'CIN {cin_plain}')
+                wm_parts.append(now_iso())
+                return self.send(200, {
+                    'course': c,
+                    'watermark': ' · '.join(x for x in wm_parts if x),
+                    'can_edit': bool(u['role'] == 'admin' or (u['role'] == 'prof' and (c.get('author_id') == u['id'] or (u.get('teacher_id') and c.get('teacher_id') == u.get('teacher_id'))))),
+                })
+            if m == 'PUT':
+                if u['role'] not in ('admin', 'prof'):
+                    return self.send(403, {'error': "Accès réservé aux professeurs et à l'administration."})
+                if u['role'] == 'prof' and c.get('author_id') != u['id'] and not (u.get('teacher_id') and c.get('teacher_id') == u.get('teacher_id')):
+                    return self.send(403, {'error': 'Vous ne pouvez modifier que vos propres cours.'})
+                doc, err = _sanitize_course_payload(self.body(), u, existing=c)
+                if err:
+                    return self.send(400, {'error': err})
+                saved = put('courses', doc)
+                log_audit(u, 'course_update', f"Cours modifié : « {saved['title']} »")
+                return self.send(200, {'ok': 1, 'course': _course_preview(saved)})
+            if m == 'DELETE':
+                if u['role'] not in ('admin', 'prof'):
+                    return self.send(403, {'error': "Accès réservé aux professeurs et à l'administration."})
+                if u['role'] == 'prof' and c.get('author_id') != u['id'] and not (u.get('teacher_id') and c.get('teacher_id') == u.get('teacher_id')):
+                    return self.send(403, {'error': 'Vous ne pouvez supprimer que vos propres cours.'})
+                rm('courses', cid)
+                log_audit(u, 'course_delete', f"Cours supprimé : « {c.get('title', cid)} »")
+                return self.send(200, {'ok': 1})
 
         # ----- CLASS GROUP CHATS (BY NIVEAU + GROUPE WITH PROFS & ADMIN) -----
         if m == 'GET' and path == 'groups':
@@ -3244,13 +3474,17 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': 1, 'registration': rec})
 
         if m == 'POST' and path == 'password':
+            if u.get('role') != 'admin':
+                return self.send(403, {'error': "Modification du mot de passe désactivée. Seule l'administration du centre peut modifier les mots de passe."})
             b = self.body()
             r = db.execute('SELECT * FROM users WHERE id=?', (u['id'],)).fetchone()
             if not secrets.compare_digest(hash_pw(str(b.get('old', '')), r['salt']), r['hash']) or len(str(b.get('new', ''))) < 6:
                 return self.send(400, {'error': 'Ancien mot de passe incorrect ou nouveau trop court (6+)'})
             s = secrets.token_hex(16)
-            db.execute('UPDATE users SET salt=?, hash=? WHERE id=?', (s, hash_pw(b['new'], s), u['id']))
+            new_pw = str(b['new'])
+            db.execute('UPDATE users SET salt=?, hash=?, pw_enc=? WHERE id=?', (s, hash_pw(new_pw, s), enc_text(new_pw), u['id']))
             db.commit()
+            _cache_clear('u:')
             return self.send(200, {'ok': 1})
 
         if m == 'GET' and path == 'summary':

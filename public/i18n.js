@@ -310,6 +310,32 @@
     'Empreinte / Face ID': ['البصمة / Face ID', 'Fingerprint / Face ID'],
     'Nouveau code promo': ['كود تخفيض جديد', 'New Promo Code'],
     'Règles de Parrainage': ['قواعد برنامج الإحالة', 'Referral Rules'],
+
+    // Protected Courses & Anti-Capture Reader
+    'Cours & Vidéos': ['الدروس والفيديوهات', 'Courses & Videos'],
+    '📚 Cours & Vidéos': ['📚 الدروس والفيديوهات', '📚 Courses & Videos'],
+    'Cours & Ressources': ['الدروس والموارد', 'Courses & Resources'],
+    'Aperçu des Cours, Exercices & Vidéos Interactives': ['معاينة الدروس والتمارين والفيديوهات التفاعلية', 'Preview of Courses, Exercises & Interactive Videos'],
+    'Espace Pédagogique Protégé · Anti-Capture': ['فضاء تعليمي محمي · ضد لقطات الشاشة', 'Protected Learning Hub · Anti-Capture'],
+    '🛡️ Ouvrir (Protégé)': ['🛡️ فتح الدرس (محمي)', '🛡️ Open (Protected)'],
+    '👁️ Aperçu · 🔒 Compte requis': ['👁️ معاينة · 🔒 يتطلب حساب', '👁️ Preview · 🔒 Account Required'],
+    '+ Publier un cours': ['+ نشر درس جديد', '+ Publish Course'],
+    '+ Ajouter un cours / vidéo': ['+ إضافة درس / فيديو', '+ Add Course / Video'],
+    '📚 Tous mes cours': ['📚 كل دروسي', '📚 All My Courses'],
+    '🔐 Connexion Élève': ['🔐 دخول التلميذ', '🔐 Student Login'],
+    '🛡️ LECTURE PROTÉGÉE · ANTI-CAPTURE': ['🛡️ قراءة محمية · ضد التصوير', '🛡️ PROTECTED VIEW · ANTI-CAPTURE'],
+    'Protection Anti-Capture Active': ['الحماية ضد لقطات الشاشة مفعلة', 'Anti-Capture Protection Active'],
+    '▶ Reprendre la lecture protégée': ['▶ متابعة القراءة المحمية', '▶ Resume Protected View'],
+    '✍️ Exercices & Correction': ['✍️ التمارين والإصلاح', '✍️ Exercises & Solutions'],
+    'Tout révéler': ['إظهار الكل', 'Reveal All'],
+    'Page préc.': ['الصفحة السابقة', 'Prev Page'],
+    'Page suiv.': ['الصفحة التالية', 'Next Page'],
+    '📖 Cours': ['📖 درس', '📖 Lesson'],
+    '✍️ Exercice': ['✍️ تمرين', '✍️ Exercise'],
+    '✅ Correction': ['✅ إصلاح', '✅ Solution'],
+    '🎬 Vidéo Interactive': ['🎬 فيديو تفاعلي', '🎬 Interactive Video'],
+    '⚡ Fiche Résumé': ['⚡ ملخص', '⚡ Summary Sheet'],
+    '🔒 Sécurité du mot de passe': ['🔒 أمان كلمة المرور', '🔒 Password Security'],
   };
 
   // Ordered dynamic patterns: [RegExp, arBuilder, enBuilder]
