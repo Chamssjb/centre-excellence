@@ -42,18 +42,6 @@
     try { return (typeof U !== 'undefined' && U) ? U : (window.U || null); } catch { return window.U || null; }
   }
 
-  function liveNowStamp() {
-    const d = new Date();
-    const pad = n => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  }
-
-  function buildLiveWatermark(vi, fallback) {
-    if (!vi) return `${fallback || "Centre l'Excellence"} · ${liveNowStamp()}`;
-    const parts = [vi.name, vi.email, vi.cin ? `CIN ${vi.cin}` : '', vi.phone || '', liveNowStamp()].filter(Boolean);
-    return parts.join(' · ');
-  }
-
   window.getCoursesCache = () => COURSES_DATA;
 
   window.refreshCoursesList = async function refreshCoursesList(reRenderHome = false) {
@@ -167,7 +155,7 @@
         <div style="background:rgba(37,99,235,.07);border:1px solid rgba(37,99,235,.22);border-radius:14px;padding:16px;text-align:center">
           <div style="font-size:26px;margin-bottom:6px">🔒🛡️</div>
           <h4 style="margin:0 0 6px;color:var(--navy)">Contenu détaillé réservé aux élèves inscrits</h4>
-          <p style="margin:0 0 14px;font-size:13px;color:var(--muted)">Ce cours comprend ${c.slides_count || 0} page(s) protégée(s)${c.has_exercises ? ', des exercices' : ''}${c.has_correction ? ', une correction détaillée étape par étape' : ''}${c.has_video ? ' et une vidéo interactive' : ''}. Connectez-vous avec votre compte élève (Email ou CIN) pour y accéder.</p>
+          <p style="margin:0 0 14px;font-size:13px;color:var(--muted)">Ce cours comprend ${c.slides_count || 0} page(s) protégée(s)${c.has_exercises ? ', des exercices' : ''}${c.has_correction ? ', une correction détaillée étape par étape' : ''}${c.has_video ? ' et une vidéo interactive' : ''}. Connectez-vous avec votre compte élève pour y accéder.</p>
           ${!curUser()
             ? `<button type="button" class="btn brand lg" onclick="closeModal();openLoginFloat()">🔐 Se connecter avec mon compte élève</button>`
             : `<a class="btn brand" href="#/contact" onclick="closeModal()">📍 Contacter l'administration pour activer votre accès</a>`}
@@ -199,7 +187,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
           <div>
             <h3 style="margin:0 0 4px">🛡️ Bibliothèque de Cours, Exercices, Corrections & Vidéos Protégés</h3>
-            <p style="color:var(--muted);font-size:13px;margin:0">Lecture haute sécurité : Bouclier Anti-Capture & Anti-Photo Téléphone, sans PDF téléchargeable, filigrane nominatif (Nom · Email · CIN · Tél · Date).</p>
+            <p style="color:var(--muted);font-size:13px;margin:0">Lecture haute sécurité : Bouclier Anti-Capture & Anti-Photo Téléphone, sans PDF téléchargeable, filigrane nominatif.</p>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button type="button" class="btn sm ${_stuLevelMode === 'mine' ? 'brand' : 'ghost'}" onclick="setStuCourseFilter('mode','mine')">Mon niveau (${mine.length})</button>
@@ -1336,7 +1324,7 @@
       ctx.setTransform(st.dpr, 0, 0, st.dpr, 0, 0);
       ctx.clearRect(0, 0, st.W, st.H);
 
-      const wmLive = buildLiveWatermark(_reader.viewerIdentity, _reader.watermark);
+      const wmLive = _reader.watermark || "Centre l'Excellence";
       const half = st.bandH / 2;
       const topEnd = Math.max(0, st.y - half);
       const botStart = Math.min(st.H, st.y + half);
@@ -1549,10 +1537,10 @@
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('beforeprint', onBeforePrint);
 
-    // Refresh live timestamp watermark & drift floating forensic grid every 2.5s
+    // Drift floating watermark & video badge every 2.5s
     _wmTimer = setInterval(() => {
       if (!_reader) return;
-      const liveWm = buildLiveWatermark(_reader.viewerIdentity, _reader.watermark);
+      const liveWm = _reader.watermark || "Centre l'Excellence";
       const wm = document.getElementById('drm-float-wm');
       if (wm) {
         const dx = Math.round((Math.random() - 0.5) * 42);
@@ -1638,8 +1626,7 @@
       const defaultTab = slides.length ? 'slides' : ((c.exercises_text || steps.length) ? 'ex' : 'video');
       _reader = {
         course: c,
-        viewerIdentity: data.viewer_identity || { name: me.name, email: me.email, cin: me.cin || '', phone: me.phone || '', date: liveNowStamp() },
-        watermark: data.watermark || buildLiveWatermark({ name: me.name, email: me.email, cin: me.cin || '', phone: me.phone || '' }),
+        watermark: data.watermark || `${me.name} · ${me.email}`,
         canEdit: !!data.can_edit,
         spotlightOn: true, // Always ON by default (and permanently locked ON for students!)
         tab: defaultTab,
@@ -1666,7 +1653,7 @@
     const hasSlides = (c.slides || []).length > 0;
     const hasEx = !!((c.exercises_text || '').trim() || (c.correction_text || '').trim() || (c.correction_steps || []).length);
     const hasVid = !!((c.video_url || '').trim() || (c.quiz || []).length);
-    const liveWm = buildLiveWatermark(_reader.viewerIdentity, _reader.watermark);
+    const liveWm = _reader.watermark || "Centre l'Excellence";
     ov.innerHTML = `
       <div class="drm-shell" oncontextmenu="return false">
         <div class="drm-topbar">
@@ -1751,7 +1738,7 @@
     if (!box || !_reader) return;
     const c = _reader.course;
     const isStaff = !!(curUser() && ['admin', 'prof'].includes(curUser().role));
-    const liveWm = buildLiveWatermark(_reader.viewerIdentity, _reader.watermark);
+    const liveWm = _reader.watermark || "Centre l'Excellence";
 
     if (_reader.tab === 'slides') {
       const slides = c.slides || [];
@@ -2322,7 +2309,7 @@
       theme: sl.theme || 'navy',
       spacing: sl.spacing || 'normal',
       isDocPage: !!sl.is_doc_page,
-      watermark: buildLiveWatermark({ name: me?.name || 'Aperçu', email: me?.email || '', cin: me?.cin || '', phone: me?.phone || '' }),
+      watermark: `${me?.name || 'Aperçu'} · ${me?.email || "Centre l'Excellence"}`,
     });
   };
 

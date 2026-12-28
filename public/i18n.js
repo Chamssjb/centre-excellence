@@ -344,7 +344,6 @@
     '📞 Ligne Directe — Direction & Administration': ['📞 خط مباشر — المالك والإدارة', '📞 Direct Line — Owner & Administration'],
     'Appels directs autorisés pour les professeurs uniquement': ['مكالمات مباشرة متاحة للأساتذة فقط', 'Direct calls allowed for teachers only'],
     'Appeler': ['اتصال', 'Call'],
-    'Identifiant (Adresse email ou N° CIN) *': ['المعرّف (البريد الإلكتروني أو رقم بطاقة التعريف) *', 'Login ID (Email or ID Card Number) *'],
     '🛡️ ANTI-CAPTURE & ANTI-PHOTO ACTIF': ['🛡️ حماية ضد التصوير ولقطات الشاشة مفعّلة', '🛡️ ANTI-CAPTURE & ANTI-PHOTO ACTIVE'],
     '🔦 Bande Anti-Photo Active': ['🔦 شريط القراءة ضد التصوير مفعّل', '🔦 Anti-Photo Reading Band Active'],
     '🔦 Glisser pour lire :': ['🔦 اسحب للقراءة :', '🔦 Slide to read:'],

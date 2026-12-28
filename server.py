@@ -2774,23 +2774,16 @@ class H(BaseHTTPRequestHandler):
         if m == 'POST' and path == 'login':
             b = self.body()
             ip = self.client_address[0] if self.client_address else '0.0.0.0'
-            raw_id = clean(b.get('email') or b.get('identifiant'), 120)
-            em_try = raw_id.lower()
-            cin_try = re.sub(r'\D+', '', raw_id) if '@' not in raw_id else ''
-            rl_key = f'login:{ip}:{em_try or cin_try}'
+            em_try = clean(b.get('email')).lower()
+            rl_key = f'login:{ip}:{em_try}'
             n, t0 = self.fails.get(rl_key, (0, 0))
             if n >= 5 and time.time() - t0 < 600:
                 return self.send(429, {'error': 'Trop de tentatives échouées. Compte protégé, réessayez dans 10 minutes.'})
-            r = db.execute('SELECT * FROM users WHERE email=?', (em_try,)).fetchone() if em_try else None
-            if not r and len(cin_try) == 8:
-                for cand in db.execute("SELECT * FROM users WHERE COALESCE(cin, '') != ''").fetchall():
-                    if re.sub(r'\D+', '', dec_text(cand['cin'])) == cin_try:
-                        r = cand
-                        break
+            r = db.execute('SELECT * FROM users WHERE email=?', (em_try,)).fetchone()
             if not r or not secrets.compare_digest(hash_pw(str(b.get('password', '')), r['salt']), r['hash']):
                 self.fails[rl_key] = (n + 1, time.time())
-                log_audit(em_try or cin_try, 'login_fail', f'Échec connexion ({n + 1}/5)', ip)
-                return self.send(401, {'error': 'Identifiant (Email / CIN) ou mot de passe incorrect'})
+                log_audit(em_try, 'login_fail', f'Échec connexion ({n + 1}/5)', ip)
+                return self.send(401, {'error': 'Email ou mot de passe incorrect'})
             if dict(r).get('blocked'):
                 return self.send(403, {'error': "Votre compte a été bloqué par l'administration."})
             self.fails.pop(rl_key, None)
@@ -4000,24 +3993,13 @@ class H(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 cin_plain = dec_text(u.get('cin', ''))
-                phone_plain = dec_text(u.get('phone', ''))
-                now_stamp = now_tunis().strftime('%Y-%m-%d %H:%M:%S')
                 wm_parts = [u.get('name', ''), u.get('email', '')]
                 if cin_plain:
                     wm_parts.append(f'CIN {cin_plain}')
-                if phone_plain:
-                    wm_parts.append(phone_plain)
-                wm_parts.append(now_stamp)
+                wm_parts.append(now_iso())
                 return self.send(200, {
                     'course': c,
                     'watermark': ' · '.join(x for x in wm_parts if x),
-                    'viewer_identity': {
-                        'name': u.get('name', ''),
-                        'email': u.get('email', ''),
-                        'cin': cin_plain,
-                        'phone': phone_plain,
-                        'date': now_stamp,
-                    },
                     'can_edit': bool(u['role'] == 'admin' or (u['role'] == 'prof' and (c.get('author_id') == u['id'] or (u.get('teacher_id') and c.get('teacher_id') == u.get('teacher_id'))))),
                 })
             if m == 'PUT':
