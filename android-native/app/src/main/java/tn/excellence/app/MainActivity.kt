@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var commDeviceListener: Any? = null
     private var speakerReapplyRunnable: Runnable? = null
+    private var screenCaptureCallback: Any? = null
 
     private fun acquireCallAudioFocus(am: AudioManager) {
         try {
@@ -155,6 +156,8 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Always-on hardware FLAG_SECURE: blocks Android screenshots, screen recording & Recents thumbnails
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 
         webView = WebView(this)
         setContentView(webView)
@@ -312,11 +315,8 @@ class MainActivity : AppCompatActivity() {
         fun setScreenProtected(enabled: Boolean): Boolean {
             runOnUiThread {
                 try {
-                    if (enabled) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    }
+                    // Keep FLAG_SECURE always locked on Android APK so no clean screenshot can ever be taken
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } catch (_: Throwable) {}
             }
             return true
@@ -511,8 +511,35 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onStart() {
+        super.onStart()
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && screenCaptureCallback == null) {
+            try {
+                val cb = android.app.Activity.ScreenCaptureCallback {
+                    webView.post {
+                        webView.evaluateJavascript("window.__onNativeScreenshotAttempt && window.__onNativeScreenshotAttempt();", null)
+                    }
+                }
+                registerScreenCaptureCallback(mainExecutor, cb)
+                screenCaptureCallback = cb
+            } catch (_: Throwable) {}
+        }
+    }
+
+    override fun onStop() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && screenCaptureCallback != null) {
+            try {
+                unregisterScreenCaptureCallback(screenCaptureCallback as android.app.Activity.ScreenCaptureCallback)
+            } catch (_: Throwable) {}
+            screenCaptureCallback = null
+        }
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         webView.post {
             webView.evaluateJavascript("window.__onNativePermissionsUpdated && window.__onNativePermissionsUpdated();", null)
         }

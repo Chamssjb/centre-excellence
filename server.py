@@ -1096,6 +1096,321 @@ def _course_preview(c):
     }
 
 
+def _parse_omml_math(el):
+    """Convert Word Office Math (OMML m:oMath) XML into clean LaTeX-like formula text."""
+    tag = el.tag.split('}')[-1] if '}' in el.tag else el.tag
+    if tag == 't':
+        return el.text or ''
+    if tag == 'f':
+        num_el = next((c for c in el if c.tag.endswith('}num')), None)
+        den_el = next((c for c in el if c.tag.endswith('}den')), None)
+        n_s = _parse_omml_math(num_el).strip() if num_el is not None else ''
+        d_s = _parse_omml_math(den_el).strip() if den_el is not None else ''
+        return f'\\frac{{{n_s}}}{{{d_s}}}'
+    if tag == 'rad':
+        deg_el = next((c for c in el if c.tag.endswith('}deg')), None)
+        e_el = next((c for c in el if c.tag.endswith('}e')), None)
+        dg = _parse_omml_math(deg_el).strip() if deg_el is not None else ''
+        body = _parse_omml_math(e_el).strip() if e_el is not None else ''
+        return f'\\sqrt[{dg}]{{{body}}}' if dg else f'\\sqrt{{{body}}}'
+    if tag == 'sSup':
+        e_el = next((c for c in el if c.tag.endswith('}e')), None)
+        sup_el = next((c for c in el if c.tag.endswith('}sup')), None)
+        return f"{_parse_omml_math(e_el).strip()}^{{{_parse_omml_math(sup_el).strip()}}}" if (e_el is not None and sup_el is not None) else ''
+    if tag == 'sSub':
+        e_el = next((c for c in el if c.tag.endswith('}e')), None)
+        sub_el = next((c for c in el if c.tag.endswith('}sub')), None)
+        return f"{_parse_omml_math(e_el).strip()}_{{{_parse_omml_math(sub_el).strip()}}}" if (e_el is not None and sub_el is not None) else ''
+    if tag == 'sSubSup':
+        e_el = next((c for c in el if c.tag.endswith('}e')), None)
+        sub_el = next((c for c in el if c.tag.endswith('}sub')), None)
+        sup_el = next((c for c in el if c.tag.endswith('}sup')), None)
+        b_s = _parse_omml_math(e_el).strip() if e_el is not None else ''
+        sb = _parse_omml_math(sub_el).strip() if sub_el is not None else ''
+        sp = _parse_omml_math(sup_el).strip() if sup_el is not None else ''
+        return f"{b_s}_{{{sb}}}^{{{sp}}}"
+    if tag == 'nary':
+        chr_sym = '∫'
+        for c in el:
+            if c.tag.endswith('}naryPr'):
+                for cc in c:
+                    if cc.tag.endswith('}chr'):
+                        for k, v in cc.attrib.items():
+                            if k.endswith('}val') and v:
+                                chr_sym = v
+        sub_el = next((c for c in el if c.tag.endswith('}sub')), None)
+        sup_el = next((c for c in el if c.tag.endswith('}sup')), None)
+        e_el = next((c for c in el if c.tag.endswith('}e')), None)
+        out = '\\sum' if '∑' in chr_sym else '\\int'
+        if sub_el is not None and _parse_omml_math(sub_el).strip():
+            out += f"_{{{_parse_omml_math(sub_el).strip()}}}"
+        if sup_el is not None and _parse_omml_math(sup_el).strip():
+            out += f"^{{{_parse_omml_math(sup_el).strip()}}}"
+        if e_el is not None:
+            out += ' ' + _parse_omml_math(e_el).strip()
+        return out
+    return ''.join(_parse_omml_math(c) for c in el)
+
+
+def _parse_imported_document(filename, raw_bytes):
+    """Parse .docx, .doc, .rtf, .txt, .md into clean structured protected slides (never saves raw file!)."""
+    import io
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    fname = clean(filename, 140)
+    ext = (fname.rsplit('.', 1)[-1].lower() if '.' in fname else 'txt')
+    base_title = re.sub(r'\.[^.]+$', '', fname).replace('_', ' ').replace('-', ' ').strip() or 'Document de Cours'
+
+    blocks = []  # list of {'kind': 'h1'|'text'|'table'|'img'|'break', 'text': ..., 'image': ...}
+
+    if ext == 'docx':
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+        except Exception:
+            return None, 'Fichier Word (.docx) invalide ou corrompu.'
+        with zf:
+            # Map image relationships rId -> base64 data URI
+            img_rels = {}
+            if 'word/_rels/document.xml.rels' in zf.namelist():
+                try:
+                    rels_root = ET.fromstring(zf.read('word/_rels/document.xml.rels'))
+                    for rel in rels_root:
+                        rid = rel.attrib.get('Id', '')
+                        tgt = rel.attrib.get('Target', '')
+                        if rid and tgt:
+                            media_path = 'word/' + tgt.lstrip('./')
+                            if media_path in zf.namelist():
+                                mext = media_path.rsplit('.', 1)[-1].lower()
+                                mime = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'webp': 'image/webp'}.get(mext)
+                                if mime:
+                                    ibytes = zf.read(media_path)
+                                    if 500 <= len(ibytes) <= 1_200_000:
+                                        img_rels[rid] = f'data:{mime};base64,' + base64.b64encode(ibytes).decode('ascii')
+                except Exception:
+                    pass
+            if 'word/document.xml' not in zf.namelist():
+                return None, 'Contenu document.xml introuvable dans ce fichier Word.'
+            root = ET.fromstring(zf.read('word/document.xml'))
+            body = next((c for c in root if c.tag.endswith('}body')), root)
+            num_counter = {}
+
+            for child in body:
+                ctag = child.tag.split('}')[-1] if '}' in child.tag else child.tag
+                if ctag == 'p':
+                    # Check style (Heading / List)
+                    style_val = ''
+                    is_list = False
+                    num_id = ''
+                    has_page_break = False
+                    for sub in child:
+                        stag = sub.tag.split('}')[-1]
+                        if stag == 'pPr':
+                            for pp in sub:
+                                ptag = pp.tag.split('}')[-1]
+                                if ptag == 'pStyle':
+                                    for k, v in pp.attrib.items():
+                                        if k.endswith('}val'):
+                                            style_val = v
+                                elif ptag == 'numPr':
+                                    is_list = True
+                                    for np in pp:
+                                        if np.tag.endswith('}numId'):
+                                            for k, v in np.attrib.items():
+                                                if k.endswith('}val'):
+                                                    num_id = v
+                                elif ptag == 'pageBreakBefore':
+                                    has_page_break = True
+                    if has_page_break:
+                        blocks.append({'kind': 'break'})
+
+                    parts = []
+                    p_imgs = []
+                    for sub in child:
+                        stag = sub.tag.split('}')[-1]
+                        if stag == 'r':
+                            # Check run formatting & page break & drawing images
+                            bold = italic = False
+                            color_hex = ''
+                            for rc in sub:
+                                rctag = rc.tag.split('}')[-1]
+                                if rctag == 'rPr':
+                                    for rp in rc:
+                                        rpt = rp.tag.split('}')[-1]
+                                        if rpt == 'b' and not any(k.endswith('}val') and v in ('0', 'false') for k, v in rp.attrib.items()):
+                                            bold = True
+                                        elif rpt == 'i' and not any(k.endswith('}val') and v in ('0', 'false') for k, v in rp.attrib.items()):
+                                            italic = True
+                                        elif rpt == 'color':
+                                            for k, v in rp.attrib.items():
+                                                if k.endswith('}val') and re.fullmatch(r'[0-9A-Fa-f]{6}', v or ''):
+                                                    if v.upper() not in ('000000', '111111', '222222', 'FFFFFF'):
+                                                        color_hex = '#' + v.upper()
+                                elif rctag == 'br':
+                                    if any(k.endswith('}type') and v == 'page' for k, v in rc.attrib.items()):
+                                        blocks.append({'kind': 'break'})
+                                    else:
+                                        parts.append('\n')
+                                elif rctag == 't':
+                                    txt = rc.text or ''
+                                    if txt:
+                                        if bold and txt.strip():
+                                            txt = f'**{txt}**'
+                                        elif italic and txt.strip():
+                                            txt = f'*{txt}*'
+                                        if color_hex and txt.strip():
+                                            txt = f'[color:{color_hex}]{txt}[/color]'
+                                        parts.append(txt)
+                                elif rctag == 'tab':
+                                    parts.append('    ')
+                                elif rctag == 'drawing':
+                                    for elem in rc.iter():
+                                        if elem.tag.endswith('}blip'):
+                                            for k, v in elem.attrib.items():
+                                                if k.endswith('}embed') and v in img_rels:
+                                                    p_imgs.append(img_rels[v])
+                        elif stag in ('oMath', 'oMathPara'):
+                            eq = _parse_omml_math(sub).strip()
+                            if eq:
+                                parts.append(f'\n$${eq}$$\n' if stag == 'oMathPara' else f' ${eq}$ ')
+
+                    line = ''.join(parts).strip()
+                    sl_low = style_val.lower()
+                    if line:
+                        if any(k in sl_low for k in ('heading1', 'titre1', 'title')):
+                            clean_h = re.sub(r'\[/?color[^\]]*\]|\*{1,2}', '', line).strip()
+                            blocks.append({'kind': 'h1', 'text': f'# {clean_h}'})
+                        elif any(k in sl_low for k in ('heading2', 'titre2', 'subtitle')):
+                            clean_h = re.sub(r'\[/?color[^\]]*\]|\*{1,2}', '', line).strip()
+                            blocks.append({'kind': 'text', 'text': f'## {clean_h}'})
+                        elif any(k in sl_low for k in ('heading3', 'titre3')):
+                            clean_h = re.sub(r'\[/?color[^\]]*\]|\*{1,2}', '', line).strip()
+                            blocks.append({'kind': 'text', 'text': f'### {clean_h}'})
+                        elif is_list:
+                            num_counter[num_id] = num_counter.get(num_id, 0) + 1
+                            blocks.append({'kind': 'text', 'text': f"{num_counter[num_id]}. {line}"})
+                        else:
+                            blocks.append({'kind': 'text', 'text': line})
+                    for im_u in p_imgs:
+                        blocks.append({'kind': 'img', 'image': im_u})
+
+                elif ctag == 'tbl':
+                    t_rows = []
+                    for tr in child:
+                        if not tr.tag.endswith('}tr'):
+                            continue
+                        cells = []
+                        for tc in tr:
+                            if not tc.tag.endswith('}tc'):
+                                continue
+                            c_txt = ' '.join(
+                                (t.text or '') for t in tc.iter() if t.tag.endswith('}t')
+                            ).strip().replace('|', '/')
+                            cells.append(c_txt or '—')
+                        if cells:
+                            t_rows.append('| ' + ' | '.join(cells) + ' |')
+                    if t_rows:
+                        blocks.append({'kind': 'table', 'text': '\n'.join(t_rows)})
+
+    elif ext == 'rtf':
+        txt = raw_bytes.decode('latin-1', 'ignore')
+        txt = re.sub(r"\\'([0-9a-fA-F]{2})", lambda m: bytes.fromhex(m.group(1)).decode('cp1252', 'ignore'), txt)
+        txt = re.sub(r'\\par\b', '\n', txt)
+        txt = re.sub(r'\\[a-zA-Z]+-?\d* ?', '', txt)
+        txt = re.sub(r'[{}]', '', txt)
+        for ln in txt.splitlines():
+            if ln.strip():
+                blocks.append({'kind': 'text', 'text': ln.strip()})
+
+    elif ext == 'doc':
+        # Legacy binary .doc: extract readable UTF-16LE / Latin-1 text runs cleanly
+        extracted = []
+        try:
+            u16 = raw_bytes.decode('utf-16-le', 'ignore')
+            chunks = re.findall(r'[A-Za-zÀ-ÖØ-öø-ÿ\u0600-\u06FF0-9][A-Za-zÀ-ÖØ-öø-ÿ\u0600-\u06FF0-9 ,.;:!?()\[\]{}=+\-*/^%°\'\"«»\n\r]{12,}', u16)
+            extracted = [c.strip() for c in chunks if len(c.strip()) >= 12]
+        except Exception:
+            pass
+        if not extracted:
+            lat = raw_bytes.decode('cp1252', 'ignore')
+            chunks = re.findall(r'[A-Za-zÀ-ÖØ-öø-ÿ0-9][A-Za-zÀ-ÖØ-öø-ÿ0-9 ,.;:!?()=+\-*/^%°\'\"]{14,}', lat)
+            extracted = [c.strip() for c in chunks if len(c.strip()) >= 14]
+        for ch in extracted[:120]:
+            for ln in ch.splitlines():
+                if ln.strip():
+                    blocks.append({'kind': 'text', 'text': ln.strip()})
+        if not blocks:
+            return None, 'Ancien format .doc binaire non lisible. Enregistrez-le en .docx (Word moderne) ou PDF puis importez-le.'
+
+    else:
+        # .txt / .md
+        try:
+            txt = raw_bytes.decode('utf-8')
+        except Exception:
+            txt = raw_bytes.decode('cp1252', 'ignore')
+        for ln in txt.replace('\r', '').splitlines():
+            s_ln = ln.strip()
+            if s_ln == '---PAGE---' or s_ln == '\f':
+                blocks.append({'kind': 'break'})
+            elif s_ln.startswith('# '):
+                blocks.append({'kind': 'h1', 'text': s_ln})
+            else:
+                blocks.append({'kind': 'text', 'text': ln})
+
+    # Paginate blocks cleanly into ordered, well-spaced protected slides (max 25)
+    slides = []
+    cur_title = base_title
+    cur_lines = []
+    cur_img = ''
+
+    def _flush():
+        nonlocal cur_lines, cur_img
+        txt_joined = '\n'.join(cur_lines).strip()
+        if txt_joined or cur_img:
+            slides.append({
+                'title': cur_title[:120] or f'Page {len(slides) + 1}',
+                'text': txt_joined[:7800],
+                'image': cur_img,
+                'theme': 'navy',
+                'spacing': 'normal',
+            })
+        cur_lines = []
+        cur_img = ''
+
+    for blk in blocks:
+        if len(slides) >= 25:
+            break
+        k = blk['kind']
+        if k == 'break':
+            _flush()
+        elif k == 'h1':
+            if cur_lines or cur_img:
+                _flush()
+            cur_title = blk['text'].lstrip('#').strip() or f'Section {len(slides) + 1}'
+            cur_lines.append(blk['text'])
+        elif k == 'img':
+            if cur_img:
+                _flush()
+            cur_img = blk['image']
+        else:
+            t_b = blk.get('text', '')
+            if len(cur_lines) >= 20 or sum(len(x) for x in cur_lines) + len(t_b) > 2200:
+                _flush()
+                cur_title = f"{base_title} — Suite (Page {len(slides) + 1})"
+            cur_lines.append(t_b)
+    _flush()
+
+    if not slides:
+        return None, 'Aucun contenu texte ou image détecté dans ce fichier.'
+
+    first_plain = re.sub(r'\[/?color[^\]]*\]|\*\*|\*|\$\$?|[#|>]+', '', slides[0]['text']).strip()
+    return {
+        'title': base_title,
+        'slides': slides,
+        'preview_text': (first_plain[:260] if first_plain else f'Cours importé ({len(slides)} page(s) protégées)'),
+    }, ''
+
+
 def _sanitize_course_payload(b, u, existing=None):
     title = clean(b.get('title'), 140)
     if len(title) < 2:
@@ -1108,6 +1423,7 @@ def _sanitize_course_payload(b, u, existing=None):
     groupe = clean(b.get('groupe'), 40)
     preview_text = clean(b.get('preview_text'), 500)
     show_on_home = bool(b.get('show_on_home', True))
+    doc_code = clean(b.get('doc_code'), 32)
     if not niveau or not matiere:
         return None, 'Niveau et matière sont obligatoires'
 
@@ -1116,21 +1432,28 @@ def _sanitize_course_payload(b, u, existing=None):
     if not isinstance(raw_slides, list):
         raw_slides = []
     slides = []
-    for sl in raw_slides[:25]:
+    for sl in raw_slides[:30]:
         if not isinstance(sl, dict):
             continue
-        st = clean(sl.get('title'), 120)
-        tx = clean(sl.get('text'), 6000)
+        st = clean(sl.get('title'), 140)
+        tx = clean(sl.get('text'), 8000)
+        theme = clean(sl.get('theme') or 'navy', 16).lower()
+        if theme not in ('navy', 'emerald', 'gold', 'purple', 'ruby'):
+            theme = 'navy'
+        spacing = clean(sl.get('spacing') or 'normal', 16).lower()
+        if spacing not in ('compact', 'normal', 'wide'):
+            spacing = 'normal'
+        is_doc_page = bool(sl.get('is_doc_page'))
         img_raw = str(sl.get('image') or '').strip()
         if img_raw.startswith('data:application/pdf') or img_raw.lower().endswith('.pdf'):
-            return None, 'Les fichiers PDF téléchargeables sont interdits. Utilisez des pages texte ou des images protégées.'
+            return None, 'Les fichiers PDF bruts sont interdits. Utilisez le convertisseur intégré (pages protégées Canvas).'
         img = ''
         if img_raw:
-            if len(img_raw) > 1_800_000 or not re.match(r'^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$', img_raw):
+            if len(img_raw) > 2_000_000 or not re.match(r'^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$', img_raw):
                 return None, 'Format image de slide invalide (JPEG/PNG/WEBP < 1.5 Mo).'
             img = img_raw
         if st or tx or img:
-            slides.append({'title': st, 'text': tx, 'image': img})
+            slides.append({'title': st, 'text': tx, 'image': img, 'theme': theme, 'spacing': spacing, 'is_doc_page': is_doc_page})
 
     exercises_text = clean(b.get('exercises_text'), 8000)
     correction_text = clean(b.get('correction_text'), 8000)
@@ -1175,6 +1498,7 @@ def _sanitize_course_payload(b, u, existing=None):
         'groupe': groupe,
         'preview_text': preview_text or (slides[0]['text'][:220] if slides and slides[0].get('text') else f'{matiere} ({niveau}) — Contenu protégé réservé aux élèves inscrits.'),
         'show_on_home': show_on_home,
+        'doc_code': doc_code or (existing.get('doc_code') if existing else f"EXC-{now_tunis().strftime('%Y%m')}-{secrets.randbelow(900) + 100}"),
         'slides': slides,
         'exercises_text': exercises_text,
         'correction_text': correction_text,
@@ -2450,16 +2774,23 @@ class H(BaseHTTPRequestHandler):
         if m == 'POST' and path == 'login':
             b = self.body()
             ip = self.client_address[0] if self.client_address else '0.0.0.0'
-            em_try = clean(b.get('email')).lower()
-            rl_key = f'login:{ip}:{em_try}'
+            raw_id = clean(b.get('email') or b.get('identifiant'), 120)
+            em_try = raw_id.lower()
+            cin_try = re.sub(r'\D+', '', raw_id) if '@' not in raw_id else ''
+            rl_key = f'login:{ip}:{em_try or cin_try}'
             n, t0 = self.fails.get(rl_key, (0, 0))
             if n >= 5 and time.time() - t0 < 600:
                 return self.send(429, {'error': 'Trop de tentatives échouées. Compte protégé, réessayez dans 10 minutes.'})
-            r = db.execute('SELECT * FROM users WHERE email=?', (em_try,)).fetchone()
+            r = db.execute('SELECT * FROM users WHERE email=?', (em_try,)).fetchone() if em_try else None
+            if not r and len(cin_try) == 8:
+                for cand in db.execute("SELECT * FROM users WHERE COALESCE(cin, '') != ''").fetchall():
+                    if re.sub(r'\D+', '', dec_text(cand['cin'])) == cin_try:
+                        r = cand
+                        break
             if not r or not secrets.compare_digest(hash_pw(str(b.get('password', '')), r['salt']), r['hash']):
                 self.fails[rl_key] = (n + 1, time.time())
-                log_audit(em_try, 'login_fail', f'Échec connexion ({n + 1}/5)', ip)
-                return self.send(401, {'error': 'Email ou mot de passe incorrect'})
+                log_audit(em_try or cin_try, 'login_fail', f'Échec connexion ({n + 1}/5)', ip)
+                return self.send(401, {'error': 'Identifiant (Email / CIN) ou mot de passe incorrect'})
             if dict(r).get('blocked'):
                 return self.send(403, {'error': "Votre compte a été bloqué par l'administration."})
             self.fails.pop(rl_key, None)
@@ -3597,6 +3928,28 @@ class H(BaseHTTPRequestHandler):
                     'next_deadline': pay_chk.get('next_deadline'),
                 })
 
+        # ----- PROTECTED DOCUMENT IMPORTER (Word .docx / .doc / .rtf / .txt -> Non-Downloadable Canvas Slides) -----
+        if m == 'POST' and path == 'courses/import-doc':
+            if u['role'] not in ('admin', 'prof'):
+                return self.send(403, {'error': "Seuls les professeurs et l'administration peuvent importer des documents."})
+            b = self.body()
+            fname = clean(b.get('filename'), 140)
+            b64 = str(b.get('data_b64') or '').strip()
+            if ',' in b64 and b64.startswith('data:'):
+                b64 = b64.split(',', 1)[1]
+            if not fname or not b64:
+                return self.send(400, {'error': 'Fichier manquant'})
+            if len(b64) > 8_500_000:
+                return self.send(400, {'error': 'Fichier trop volumineux (max 6 Mo)'})
+            try:
+                raw_bytes = base64.b64decode(b64, validate=False)
+            except Exception:
+                return self.send(400, {'error': 'Données fichier invalides'})
+            parsed, perr = _parse_imported_document(fname, raw_bytes)
+            if perr:
+                return self.send(400, {'error': perr})
+            return self.send(200, {'ok': 1, **parsed})
+
         # ----- PROTECTED INTERACTIVE COURSES (READ: Students/Profs/Admin | WRITE: Prof & Admin ONLY) -----
         if m == 'POST' and path == 'courses':
             if u['role'] not in ('admin', 'prof'):
@@ -3647,13 +4000,24 @@ class H(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 cin_plain = dec_text(u.get('cin', ''))
+                phone_plain = dec_text(u.get('phone', ''))
+                now_stamp = now_tunis().strftime('%Y-%m-%d %H:%M:%S')
                 wm_parts = [u.get('name', ''), u.get('email', '')]
                 if cin_plain:
                     wm_parts.append(f'CIN {cin_plain}')
-                wm_parts.append(now_iso())
+                if phone_plain:
+                    wm_parts.append(phone_plain)
+                wm_parts.append(now_stamp)
                 return self.send(200, {
                     'course': c,
                     'watermark': ' · '.join(x for x in wm_parts if x),
+                    'viewer_identity': {
+                        'name': u.get('name', ''),
+                        'email': u.get('email', ''),
+                        'cin': cin_plain,
+                        'phone': phone_plain,
+                        'date': now_stamp,
+                    },
                     'can_edit': bool(u['role'] == 'admin' or (u['role'] == 'prof' and (c.get('author_id') == u['id'] or (u.get('teacher_id') and c.get('teacher_id') == u.get('teacher_id'))))),
                 })
             if m == 'PUT':

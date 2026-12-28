@@ -1765,7 +1765,7 @@ function loginInnerHtml(inModal = false) {
       <p style="color:var(--muted);font-size:12.5px;margin:0">Accédez à votre espace personnel.</p>
     </div>
     <form class="form-grid" style="grid-template-columns:1fr" onsubmit="doLogin(event)">
-      <div class="field"><label>Identifiant *</label><input type="email" name="email" required autocomplete="username"></div>
+      <div class="field"><label>Identifiant (Adresse email ou N° CIN) *</label><input type="text" name="email" required autocomplete="username" placeholder="Email ou N° CIN (8 chiffres)"></div>
       <div class="field"><label>Mot de passe *</label><input type="password" name="password" required minlength="6" autocomplete="current-password"></div>
       <button class="btn brand lg">Se connecter</button>
     </form>
@@ -2554,7 +2554,7 @@ async function accountPage() {
 
   $('#view').innerHTML = `<div class="wrap"><section class="sec">
     <div class="sec-head">
-      <div><div class="eyebrow">Espace Parent / Client</div><h2>Bonjour, ${esc(U.name)}</h2><div style="font-size:12.5px;color:var(--muted);margin-top:2px">🆔 Identifiant de connexion : <b>${esc(U.email)}</b></div></div>
+      <div><div class="eyebrow">Espace Parent / Client</div><h2>Bonjour, ${esc(U.name)}</h2><div style="font-size:12.5px;color:var(--muted);margin-top:2px">🆔 Identifiant : <b>${esc(U.email)}</b>${U.cin ? ` · CIN : <b>${esc(U.cin)}</b>` : ''}${U.phone ? ` · Tél : <b>${esc(U.phone)}</b>` : ''}</div></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <a class="btn gold" href="#/student/jeux">${IC.game} Jeux & Cadeaux</a>
         <a class="btn soft" href="#/student/emp">${IC.cal} Emploi & Examens</a>
