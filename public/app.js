@@ -1981,14 +1981,39 @@ window.renderStudentHub = function renderStudentHub() {
 const TT_DAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
 
 function normDayName(d) {
-  const s = String(d || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const map = { lundi: 'Lundi', mardi: 'Mardi', mercredi: 'Mercredi', jeudi: 'Jeudi', vendredi: 'Vendredi', samedi: 'Samedi', dimanche: 'Dimanche' };
-  return map[s] || String(d || '').trim();
+  const raw = String(d || '').trim();
+  const s = raw.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const map = {
+    lundi: 'Lundi', lun: 'Lundi', monday: 'Lundi', mon: 'Lundi', 'الإثنين': 'Lundi', 'الاثنين': 'Lundi', 'إثنين': 'Lundi', 'اثنين': 'Lundi',
+    mardi: 'Mardi', mar: 'Mardi', tuesday: 'Mardi', tue: 'Mardi', 'الثلاثاء': 'Mardi', 'ثلاثاء': 'Mardi',
+    mercredi: 'Mercredi', mer: 'Mercredi', wednesday: 'Mercredi', wed: 'Mercredi', 'الأربعاء': 'Mercredi', 'الاربعاء': 'Mercredi', 'أربعاء': 'Mercredi', 'اربعاء': 'Mercredi',
+    jeudi: 'Jeudi', jeu: 'Jeudi', thursday: 'Jeudi', thu: 'Jeudi', 'الخميس': 'Jeudi', 'خميس': 'Jeudi',
+    vendredi: 'Vendredi', ven: 'Vendredi', friday: 'Vendredi', fri: 'Vendredi', 'الجمعة': 'Vendredi', 'جمعة': 'Vendredi',
+    samedi: 'Samedi', sam: 'Samedi', saturday: 'Samedi', sat: 'Samedi', 'السبت': 'Samedi', 'سبت': 'Samedi',
+    dimanche: 'Dimanche', dim: 'Dimanche', sunday: 'Dimanche', sun: 'Dimanche', 'الأحد': 'Dimanche', 'الاحد': 'Dimanche', 'أحد': 'Dimanche', 'احد': 'Dimanche',
+  };
+  return map[s] || map[raw] || raw;
+}
+
+function parseTimeRangeMin(t) {
+  const matches = [...String(t || '').matchAll(/(\d{1,2})(?:\s*[:h]\s*(\d{2}))?/gi)];
+  if (!matches.length) return null;
+  const toM = m => (+m[1]) * 60 + (+(m[2] || 0));
+  const st = toM(matches[0]);
+  const en = matches.length >= 2 ? toM(matches[1]) : st + 90;
+  return [st, Math.max(st + 15, en)];
+}
+
+function timeRangesOverlap(a, b) {
+  if (String(a || '').trim() === String(b || '').trim()) return true;
+  const ra = parseTimeRangeMin(a), rb = parseTimeRangeMin(b);
+  if (!ra || !rb) return false;
+  return ra[0] < rb[1] && rb[0] < ra[1];
 }
 
 function ttTimeSortKey(t) {
-  const m = /(\d{1,2})\s*[:h]\s*(\d{0,2})/i.exec(String(t || ''));
-  return m ? (+m[1]) * 60 + (+(m[2] || 0)) : 9999;
+  const r = parseTimeRangeMin(t);
+  return r ? r[0] : 9999;
 }
 
 function colorFor(map, text, fallback = '#1e3a8a') {
@@ -2080,7 +2105,7 @@ function adminPickTimetableCell(day, time, isoDate = '', room = '') {
   const selRoom = room || adminAvailRoom || rooms[0] || 'Salle 1';
   openFloatWindow(`Ajouter sur l'emploi — ${day} · ${time}`, `
     <form class="form-grid" onsubmit="submitAdminTimetableModal(event)">
-      <div class="field"><label>Jour *</label><select name="day" required>${TT_DAYS.map(d => `<option ${d === day ? 'selected' : ''}>${d}</option>`).join('')}</select></div>
+      <div class="field"><label>Jour *</label><select name="day" required>${TT_DAYS.map(d => `<option value="${d}" ${d === day ? 'selected' : ''}>${d}</option>`).join('')}</select></div>
       <div class="field"><label>Horaire *</label><input name="time" required value="${esc(time)}"></div>
       <div class="field"><label>Date précise (optionnel)</label><input type="date" name="date" value="${esc(isoDate || '')}"></div>
       <div class="field"><label>Salle *</label><select name="room">${rooms.map(r => `<option value="${esc(r)}" ${r === selRoom ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></div>
@@ -2192,7 +2217,19 @@ function timetableTableHtml(rawTt, isAdmin = false) {
   // Weekly Matrix Table (Rows = Time Slots, Columns = Days of selected week)
   const weekDays = getWeekDates(isAdmin ? ttWeekOffset : 0);
   const weekIsos = new Set(weekDays.map(w => w.iso));
-  const weekTt = tt.filter(x => !x.date || weekIsos.has(x.date));
+  const linkedSids = new Set(tt.map(x => x.session_id).filter(Boolean));
+  const sesForWeek = isAdmin ? (A.sessions || []).filter(s => s.date && weekIsos.has(s.date) && !linkedSids.has(s.id)).map(s => {
+    const dt = new Date(s.date + 'T12:00:00');
+    const st = String(s.start_time || '17:00');
+    const en = String(s.end_time || calcEndTimeClient(st, s.hours));
+    return {
+      id: s.id, day: TT_DAYS[(dt.getDay() + 6) % 7], date: s.date,
+      time: `${st.replace(':', 'h')} – ${en.replace(':', 'h')}`,
+      subject: s.subject || 'Séance', teacher: nameOf(A.teachers || [], s.teacher),
+      level: s.level || 'Séance', room: s.room || 'Salle 1', isSession: true,
+    };
+  }) : [];
+  const weekTt = [...tt.filter(x => !x.date || weekIsos.has(x.date)), ...sesForWeek];
   const hasSunday = weekTt.some(s => s.day === 'Dimanche');
   const days = hasSunday ? weekDays : weekDays.slice(0, 6);
   const times = [...new Set(weekTt.map(s => s.time))].sort((a, b) => ttTimeSortKey(a) - ttTimeSortKey(b));
@@ -2230,7 +2267,7 @@ function timetableTableHtml(rawTt, isAdmin = false) {
                       ${lvlBadge(s.level)}
                       <span class="chip">${esc(s.room || '—')}</span>
                       ${s.date ? '<span class="chip gold" style="font-size:10px">Ponctuel</span>' : ''}
-                      ${isAdmin && s.id ? `<button class="btn sm bad" style="padding:2px 6px;font-size:10px;margin-left:auto" onclick="delDoc('timetable',${jse(s.id)})">✕</button>` : ''}
+                      ${isAdmin && s.id && !s.isSession ? `<button class="btn sm bad" style="padding:2px 6px;font-size:10px;margin-left:auto" onclick="delDoc('timetable',${jse(s.id)})">✕</button>` : ''}
                     </div>
                   </div>`;
                 }).join('')}</td>`;
@@ -2244,7 +2281,19 @@ function timetableTableHtml(rawTt, isAdmin = false) {
 
 function printTimetable(isAdmin = false) {
   const raw = isAdmin ? (A.timetable || []) : (PORTAL?.timetable || []);
-  const all = raw.map(x => ({ ...x, day: normDayName(x.day) }));
+  const linkedSids = new Set(raw.map(x => x.session_id).filter(Boolean));
+  const sesRows = isAdmin ? (A.sessions || []).filter(s => s.date && !linkedSids.has(s.id)).map(s => {
+    const dt = new Date(s.date + 'T12:00:00');
+    const st = String(s.start_time || '17:00');
+    const en = String(s.end_time || calcEndTimeClient(st, s.hours));
+    return {
+      day: TT_DAYS[(dt.getDay() + 6) % 7], date: s.date,
+      time: `${st.replace(':', 'h')} – ${en.replace(':', 'h')}`,
+      subject: s.subject || 'Séance', teacher: nameOf(A.teachers || [], s.teacher),
+      level: s.level || 'Séance', room: s.room || 'Salle 1',
+    };
+  }) : [];
+  const all = [...raw.map(x => ({ ...x, day: normDayName(x.day) })), ...sesRows];
   const tt = ttLevel === 'Tous' ? all : all.filter(x => x.level === ttLevel);
   const hasSunday = tt.some(s => s.day === 'Dimanche');
   const days = hasSunday ? TT_DAYS : TT_DAYS.slice(0, 6);
@@ -2255,7 +2304,7 @@ function printTimetable(isAdmin = false) {
   <table><tr><th>Horaire</th>${days.map(d => `<th>${d}</th>`).join('')}</tr>
   ${times.map(tm => `<tr><td class="hr">${esc(tm)}</td>${days.map(d => {
     const slots = tt.filter(x => x.day === d && x.time === tm);
-    return `<td>${slots.map(s => `<div class="slot"><b>${esc(s.subject)}</b><br>${esc(s.teacher)}<br><small>${esc(s.level || '')} · ${esc(s.room || '')}</small></div>`).join('') || '—'}</td>`;
+    return `<td>${slots.map(s => `<div class="slot"><b>${esc(s.subject)}</b><br>${esc(s.teacher)}<br><small>${esc(s.level || '')} · ${esc(s.room || '')}${s.date ? ' · ' + esc(s.date) : ''}</small></div>`).join('') || '—'}</td>`;
   }).join('')}</tr>`).join('')}</table></body></html>`);
   w.document.close(); w.print();
 }
@@ -2865,8 +2914,9 @@ function renderProfAvailabilityGrid() {
   const slots = (PROF_DATA?.availability_slots || []).map(x => ({ ...x, day: normDayName(x.day) }));
   const roomSlots = slots.filter(x => (x.room || '').toLowerCase() === profAvailRoom.toLowerCase());
   const defaultTimes = ['09h00 – 11h00', '15h00 – 16h30', '16h30 – 18h00', '17h00 – 18h30', '17h30 – 19h00'];
-  const times = [...new Set([...defaultTimes, ...slots.map(x => x.time).filter(Boolean)])].sort((a, b) => ttTimeSortKey(a) - ttTimeSortKey(b));
-  const days = TT_DAYS.slice(0, 6);
+  const times = [...new Set([...defaultTimes, ...roomSlots.map(x => x.time).filter(Boolean)])].sort((a, b) => ttTimeSortKey(a) - ttTimeSortKey(b));
+  const hasSunday = roomSlots.some(x => x.day === 'Dimanche');
+  const days = hasSunday ? TT_DAYS : TT_DAYS.slice(0, 6);
   return `
     <div class="card" style="margin-bottom:22px">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
@@ -2886,15 +2936,15 @@ function renderProfAvailabilityGrid() {
               <tr>
                 <td class="tt-hour-col">${esc(tm)}</td>
                 ${days.map(d => {
-                  const hit = roomSlots.find(x => x.day === d && x.time === tm);
+                  const hit = roomSlots.find(x => x.day === d && (x.time === tm || timeRangesOverlap(x.time, tm)));
                   if (!hit) {
                     return `<td><button type="button" class="avail-free" onclick="pickProfSlot(${jse(d)},${jse(tm)},${jse(profAvailRoom)})">● Libre<br><small>+ Demander</small></button></td>`;
                   }
                   if (hit.mine) {
                     const sc = subjectColor(hit.subject);
-                    return `<td><div class="avail-mine" style="border-left-color:${sc}"><strong style="color:${sc}">${esc(hit.subject)}</strong><br>${lvlBadge(hit.level)}</div></td>`;
+                    return `<td><div class="avail-mine" style="border-left-color:${sc}"><strong style="color:${sc}">${esc(hit.subject)}</strong><br>${lvlBadge(hit.level)}<br><small style="color:var(--muted)">${esc(hit.time)}</small></div></td>`;
                   }
-                  return `<td><div class="avail-busy">● Occupée</div></td>`;
+                  return `<td><div class="avail-busy">● Occupée<br><small style="opacity:.8">${esc(hit.time)}</small></div></td>`;
                 }).join('')}
               </tr>`).join('')}
           </tbody>
@@ -3779,7 +3829,7 @@ const AV = {
       return `<div class="main-head"><h2>Emploi du temps (Tableau)</h2></div>${subtabs}
         <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un créneau à l'emploi du temps (Semaine / Mois)</h3>
           <form id="adm-tt-form" class="form-grid" onsubmit="addDoc(event,'timetable')">
-            <div class="field"><label>Jour *</label><select name="day" required>${TT_DAYS.map(d => `<option>${d}</option>`).join('')}</select></div>
+            <div class="field"><label>Jour *</label><select name="day" required>${TT_DAYS.map(d => `<option value="${d}">${d}</option>`).join('')}</select></div>
             <div class="field"><label>Date précise (optionnel · sinon chaque semaine)</label><input type="date" name="date" onchange="if(this.value){const d=new Date(this.value+'T12:00:00');this.form.day.value=TT_DAYS[(d.getDay()+6)%7];}"></div>
             <div class="field"><label>Horaire *</label><input name="time" required placeholder="Ex: 17h00 – 18h30"></div>
             <div class="field"><label>Matière *</label><input name="subject" required placeholder="Ex: Mathématiques"></div>

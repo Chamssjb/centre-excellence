@@ -422,6 +422,36 @@ def calc_end_time(start_time, hours):
     return '%02d:%02d' % (total_min // 60, total_min % 60)
 
 
+_FR_DAYS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche']
+_DAY_ALIASES = {
+    'lundi': 'Lundi', 'lun': 'Lundi', 'monday': 'Lundi', 'mon': 'Lundi', 'الإثنين': 'Lundi', 'الاثنين': 'Lundi', 'إثنين': 'Lundi', 'اثنين': 'Lundi',
+    'mardi': 'Mardi', 'mar': 'Mardi', 'tuesday': 'Mardi', 'tue': 'Mardi', 'الثلاثاء': 'Mardi', 'ثلاثاء': 'Mardi',
+    'mercredi': 'Mercredi', 'mer': 'Mercredi', 'wednesday': 'Mercredi', 'wed': 'Mercredi', 'الأربعاء': 'Mercredi', 'الاربعاء': 'Mercredi', 'أربعاء': 'Mercredi', 'اربعاء': 'Mercredi',
+    'jeudi': 'Jeudi', 'jeu': 'Jeudi', 'thursday': 'Jeudi', 'thu': 'Jeudi', 'الخميس': 'Jeudi', 'خميس': 'Jeudi',
+    'vendredi': 'Vendredi', 'ven': 'Vendredi', 'friday': 'Vendredi', 'fri': 'Vendredi', 'الجمعة': 'Vendredi', 'جمعة': 'Vendredi',
+    'samedi': 'Samedi', 'sam': 'Samedi', 'saturday': 'Samedi', 'sat': 'Samedi', 'السبت': 'Samedi', 'سبت': 'Samedi',
+    'dimanche': 'Dimanche', 'dim': 'Dimanche', 'sunday': 'Dimanche', 'sun': 'Dimanche', 'الأحد': 'Dimanche', 'الاحد': 'Dimanche', 'أحد': 'Dimanche', 'احد': 'Dimanche',
+}
+
+
+def norm_day_fr(raw_day, date_str=''):
+    d_raw = clean(raw_day, 30)
+    if d_raw:
+        low = d_raw.lower()
+        if low in _DAY_ALIASES:
+            return _DAY_ALIASES[low]
+        for k, v in _DAY_ALIASES.items():
+            if low.startswith(k) or k == low:
+                return v
+    ds = clean(date_str, 10)
+    if ds:
+        try:
+            return _FR_DAYS[date.fromisoformat(ds).weekday()]
+        except Exception:
+            pass
+    return d_raw or 'Lundi'
+
+
 def parse_session_window(date_str, start_time, hours):
     try:
         d = datetime.strptime(clean(date_str, 10), '%Y-%m-%d').date()
@@ -3508,19 +3538,43 @@ class H(BaseHTTPRequestHandler):
                 return self.send(404, {'error': 'Introuvable'})
             t_nom = s['teacher']['nom']
             all_tt = lst('timetable')
+            all_sess = lst('sessions')
+            tmap = {t['id']: t.get('nom', '') for t in lst('teachers')}
             sched = [x for x in all_tt if t_nom.lower() in (x.get('teacher') or '').lower() or x.get('teacher') == 'Équipe Excellence']
-            # Anonymized room availability timetable for teacher: hide other teachers' subjects/details!
+            # Anonymized room availability timetable for teacher: combine timetable + scheduled sessions!
             availability_slots = []
+            linked_sids = set()
             for x in all_tt:
+                if x.get('session_id'):
+                    linked_sids.add(x['session_id'])
+                d_fr = norm_day_fr(x.get('day', ''), x.get('date', ''))
                 is_mine = t_nom.lower() in (x.get('teacher') or '').lower()
                 if is_mine:
                     availability_slots.append({
-                        'day': x.get('day', ''), 'time': x.get('time', ''), 'room': x.get('room', 'Salle 1'),
+                        'day': d_fr, 'date': x.get('date', ''), 'time': x.get('time', ''), 'room': x.get('room', 'Salle 1'),
                         'occupied': True, 'mine': True, 'subject': x.get('subject', ''), 'level': x.get('level', '')
                     })
                 else:
                     availability_slots.append({
-                        'day': x.get('day', ''), 'time': x.get('time', ''), 'room': x.get('room', 'Salle 1'),
+                        'day': d_fr, 'date': x.get('date', ''), 'time': x.get('time', ''), 'room': x.get('room', 'Salle 1'),
+                        'occupied': True, 'mine': False
+                    })
+            for ses in all_sess:
+                if ses.get('id') in linked_sids or not ses.get('date'):
+                    continue
+                d_fr = norm_day_fr('', ses.get('date', ''))
+                st_t = str(ses.get('start_time') or '17:00')
+                en_t = str(ses.get('end_time') or calc_end_time(st_t, ses.get('hours', 1.5)))
+                tm_lbl = f"{st_t.replace(':', 'h')} – {en_t.replace(':', 'h')}"
+                is_mine = (ses.get('teacher') == tid) or (t_nom.lower() in (tmap.get(ses.get('teacher'), '') or '').lower())
+                if is_mine:
+                    availability_slots.append({
+                        'day': d_fr, 'date': ses.get('date', ''), 'time': tm_lbl, 'room': ses.get('room', 'Salle 1'),
+                        'occupied': True, 'mine': True, 'subject': ses.get('subject', 'Séance'), 'level': ses.get('niveau', 'Séance')
+                    })
+                else:
+                    availability_slots.append({
+                        'day': d_fr, 'date': ses.get('date', ''), 'time': tm_lbl, 'room': ses.get('room', 'Salle 1'),
                         'occupied': True, 'mine': False
                     })
             now = now_tunis()
@@ -4004,7 +4058,8 @@ class H(BaseHTTPRequestHandler):
                 if not day or not subj:
                     continue
                 put('timetable', {
-                    'day': day,
+                    'day': norm_day_fr(day, clean(r.get('date'), 10)),
+                    'date': clean(r.get('date'), 10),
                     'time': clean(r.get('time') or r.get('heure') or r.get('horaire'), 40) or '17h00 – 18h30',
                     'subject': subj,
                     'teacher': clean(r.get('teacher') or r.get('prof') or r.get('professeur'), 80) or 'Équipe Excellence',
@@ -4216,6 +4271,14 @@ class H(BaseHTTPRequestHandler):
                 elif kind == 'sessions':
                     doc, _ = save_session_and_alert(b, actor_role='admin')
                     return self.send(200, doc)
+                elif kind == 'timetable':
+                    b['date'] = clean(b.get('date'), 10)
+                    b['day'] = norm_day_fr(b.get('day'), b['date'])
+                    b['time'] = clean(b.get('time'), 40)
+                    b['subject'] = clean(b.get('subject'), 120)
+                    b['teacher'] = clean(b.get('teacher'), 80)
+                    b['level'] = clean(b.get('level'), 60)
+                    b['room'] = clean(b.get('room'), 60) or (site()['rooms'][0] if site().get('rooms') else 'Salle 1')
                 return self.send(200, put(kind, b))
             if m == 'PUT' and len(parts) == 3:
                 cur = get(kind, parts[2])
@@ -4229,6 +4292,9 @@ class H(BaseHTTPRequestHandler):
                     cur['stock'] = int(num(cur.get('stock')))
                 elif kind == 'students':
                     cur['fee'] = num(cur.get('fee'))
+                elif kind == 'timetable':
+                    cur['date'] = clean(cur.get('date'), 10)
+                    cur['day'] = norm_day_fr(cur.get('day'), cur['date'])
                 return self.send(200, put(kind, cur))
             if m == 'DELETE' and len(parts) == 3:
                 if kind == 'teachers':
@@ -4310,16 +4376,32 @@ class H(BaseHTTPRequestHandler):
                     put('session_requests', req)
                     st_time = req.get('start_time', '17:00')
                     hrs = num(req.get('hours'), 1.5)
-                    put('sessions', {
-                        'date': req['date'], 'start_time': st_time, 'end_time': calc_end_time(st_time, hrs),
-                        'room': req.get('room') or (site()['rooms'][0] if site().get('rooms') else 'Salle 1'),
+                    en_time = calc_end_time(st_time, hrs)
+                    rm_name = req.get('room') or (site()['rooms'][0] if site().get('rooms') else 'Salle 1')
+                    saved_ses = put('sessions', {
+                        'date': req['date'], 'start_time': st_time, 'end_time': en_time,
+                        'room': rm_name,
                         'teacher': req['teacher'], 'subject': req['subject'], 'hours': hrs,
                         'tp': True, 't_status': 'pending', 't_late': 0, 'att': {},
                         'attendance_done': False, 'by': 'admin'
                     })
+                    # Also sync accepted session directly into Emploi du temps so the slot is immediately occupied!
+                    t_doc = get('teachers', req['teacher'])
+                    t_label = req.get('teacher_name') or (t_doc.get('nom') if t_doc else '') or 'Professeur'
+                    put('timetable', {
+                        'day': norm_day_fr('', req['date']),
+                        'date': req['date'],
+                        'time': f"{st_time.replace(':', 'h')} – {en_time.replace(':', 'h')}",
+                        'subject': req['subject'],
+                        'teacher': t_label,
+                        'level': req.get('level') or 'Séance',
+                        'room': rm_name,
+                        'student_id': '',
+                        'session_id': saved_ses['id'],
+                    })
                     tu = db.execute('SELECT id FROM users WHERE teacher_id=?', (req['teacher'],)).fetchone()
                     if tu:
-                        notify("Séance acceptée", f"Votre demande « {req['subject']} » ({req['date']} à {st_time}) a été validée.", '#/prof', user_id=tu['id'])
+                        notify("Séance acceptée", f"Votre demande « {req['subject']} » ({req['date']} à {st_time}) a été validée et ajoutée à l'emploi du temps.", '#/prof', user_id=tu['id'])
                 return self.send(200, {'ok': 1})
             if a == 'reject_session_req':
                 req = get('session_requests', b.get('id'))
