@@ -1073,7 +1073,10 @@ async function openChat() {
     </div>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap">
       <span id="client-adm-status" class="online-pill off">● Vérification…</span>
-      <button id="client-call-btn" class="btn sm ok" onclick="startVoiceCall()">${IC.call} Appel vocal avec le centre</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${U.role === 'prof' ? `<button id="prof-owner-call-btn" class="btn sm gold" onclick="startVoiceCall('__owner__','👑 Propriétaire')">👑 ${IC.call} Appeler le Propriétaire</button>` : ''}
+        <button id="client-call-btn" class="btn sm ok" onclick="startVoiceCall()">${IC.call} ${U.role === 'prof' ? "Appeler l'Administration" : 'Appel vocal avec le centre'}</button>
+      </div>
     </div>` : ''}
     <div class="chat-box">
       <div class="chat-msgs" id="chat-msgs"><p style="color:var(--muted);text-align:center">Chargement…</p></div>
@@ -1122,6 +1125,10 @@ async function refreshChatWidget() {
       cBtn.disabled = false;
       cBtn.style.opacity = '1';
       cBtn.title = d.admin_online ? 'Appeler le centre' : 'Appeler le centre (notification si en veille)';
+    }
+    const ownBtn = document.getElementById('prof-owner-call-btn');
+    if (ownBtn) {
+      ownBtn.title = d.owner_online ? 'Propriétaire en ligne — Appel direct' : 'Propriétaire hors ligne / en veille';
     }
     const welcome = `<div class="bubble them"><b>Centre l'Excellence</b><br>Bonjour ! Posez-nous vos questions ou envoyez-nous une image (reçu, photo, document). Nous vous répondons en direct.<small>Accueil</small></div>`;
     box.innerHTML = welcome + msgs.map(m => `
@@ -2980,6 +2987,18 @@ function renderProfPageBody() {
   $('#view').innerHTML = `<div class="wrap"><section class="sec">
     ${teacherView(s, false)}
 
+    <div class="card" style="margin-top:18px;margin-bottom:18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border:1.5px solid rgba(245,158,11,.35);background:linear-gradient(135deg,rgba(245,158,11,.06),rgba(37,99,235,.04))">
+      <div>
+        <div style="font-weight:800;font-size:15px">📞 Ligne Directe — Direction & Administration</div>
+        <div style="font-size:12.5px;color:var(--muted)">Appels directs autorisés pour les professeurs uniquement</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn sm gold" onclick="startVoiceCall('__owner__','👑 Propriétaire')">👑 ${IC.call} Appeler le Propriétaire</button>
+        <button class="btn sm ok" onclick="startVoiceCall('','Administration — Centre l\\'Excellence')">${IC.call} Appeler l'Administration</button>
+        <button class="btn sm soft" onclick="openChat()">${IC.msg} Chat</button>
+      </div>
+    </div>
+
     <div class="card" style="margin-top:22px;margin-bottom:22px">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px">
         <div>
@@ -3394,7 +3413,7 @@ const AV = {
       active.unread = 0;
       fetch('/api/chat/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread: active.id }) }).catch(() => {});
     }
-    return `<div class="main-head"><h2>Chat en direct & Groupes de Classe</h2><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm ok" onclick="openClassGroupsModal()">👥 Groupes de Classe</button><button class="btn sm brand" onclick="openNewAdminChat()">+ Nouvelle conversation</button></div></div>
+    return `<div class="main-head"><h2>Chat en direct & Groupes de Classe</h2><div style="display:flex;gap:8px;flex-wrap:wrap">${!U?.is_owner ? `<button class="btn sm gold" onclick="startVoiceCall('__owner__','👑 Propriétaire')">👑 ${IC.call} Appeler le Propriétaire</button>` : ''}<button class="btn sm ok" onclick="openClassGroupsModal()">👥 Groupes de Classe</button><button class="btn sm brand" onclick="openNewAdminChat()">+ Nouvelle conversation</button></div></div>
       <div class="card"><div class="chat-split">
         <div>
           <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:10px">CONVERSATIONS (${list.length})</div>
@@ -3451,7 +3470,7 @@ const AV = {
       : c.status === 'busy' ? '<span class="chip gold">Reçu en communication</span>'
       : c.status === 'active' ? '<span class="live-pulse">En cours</span>'
       : `<span class="chip ok">Effectué (${fmtDur(c.duration)})</span>`;
-    return `<div class="main-head"><h2>Journal des Appels vocaux</h2><button class="btn sm brand" onclick="adminPage(true)">↻ Actualiser</button></div>
+    return `<div class="main-head"><h2>Journal des Appels vocaux</h2><div style="display:flex;gap:8px;flex-wrap:wrap">${!U?.is_owner ? `<button class="btn sm gold" onclick="startVoiceCall('__owner__','👑 Propriétaire')">👑 ${IC.call} Appeler le Propriétaire</button>` : ''}<button class="btn sm brand" onclick="adminPage(true)">↻ Actualiser</button></div></div>
       <div class="kpi-grid">
         <div class="kpi bad"><span>Appels manqués</span><b>${missed.length}</b></div>
         <div class="kpi gold"><span>Reçus en communication</span><b>${busy.length}</b></div>
@@ -3468,16 +3487,24 @@ const AV = {
         <div class="tbl"><table>
           <tr><th>Date & Heure</th><th>Interlocuteur</th><th>Direction</th><th>Statut & Durée</th><th>Actions</th></tr>
           ${list.map(c => {
-            const isOn = (A.online_user_ids || []).includes(c.thread);
-            const dir = c.initiator === 'admin' ? '<span class="chip">↗ Sortant (Admin)</span>' : '<span class="chip brand">↘ Entrant</span>';
+            const peerId = c.peer_id || c.thread;
+            const isOn = (A.online_user_ids || []).includes(peerId === '__owner__' ? ((A.users || []).find(u => u.is_owner)?.id || '') : peerId);
+            const dir = c.initiator === 'owner' ? '<span class="chip gold">👑 Propriétaire ↗</span>'
+              : c.initiator === 'admin' ? '<span class="chip">↗ Sortant (Admin)</span>'
+              : c.initiator === 'admin_to_owner' ? '<span class="chip gold">🛡️ Admin → Propriétaire</span>'
+              : c.initiator === 'prof_to_owner' ? '<span class="chip gold">🎓 Prof → Propriétaire</span>'
+              : c.initiator === 'prof' ? '<span class="chip brand">↘ Professeur</span>'
+              : '<span class="chip brand">↘ Entrant</span>';
+            const peerLabel = peerId === '__owner__' ? '👑 Propriétaire' : (c.name || 'Client');
+            const canCallBack = peerId && peerId !== U?.id;
             return `<tr>
               <td style="white-space:nowrap"><b>${esc(c.at || '—')}</b></td>
               <td><b><span class="dot-live ${isOn ? 'on' : 'off'}"></span>${esc(c.name || 'Client')}</b></td>
               <td>${dir}</td>
               <td>${stChip(c)}</td>
               <td style="white-space:nowrap">
-                <button class="btn sm ok" onclick="startVoiceCall(${jse(c.thread)},${jse(c.name || 'Client')})">${IC.call} Rappeler</button>
-                <button class="btn sm soft" onclick="adminChatThread=${jse(c.thread)};location.hash='#/admin/chat'">${IC.msg} Chat</button>
+                ${canCallBack ? `<button class="btn sm ok" onclick="startVoiceCall(${jse(peerId)},${jse(peerLabel)})">${IC.call} Rappeler</button>` : ''}
+                ${peerId !== '__owner__' ? `<button class="btn sm soft" onclick="adminChatThread=${jse(c.thread)};location.hash='#/admin/chat'">${IC.msg} Chat</button>` : ''}
               </td>
             </tr>`;
           }).join('') || '<tr><td colspan="5" style="color:var(--muted)">Aucun appel enregistré dans cette catégorie.</td></tr>'}
@@ -3505,6 +3532,7 @@ const AV = {
               <td>${pwVal ? `<code id="pw-own-${esc(u.id)}" data-pw="${esc(pwVal)}" data-shown="0" style="background:rgba(37,99,235,.1);padding:2px 6px;border-radius:6px">••••••••</code> <button type="button" class="btn sm ghost" style="padding:2px 6px;font-size:11px" onclick="const e=document.getElementById('pw-own-${esc(u.id)}');e.textContent=e.dataset.shown==='1'?'••••••••':e.dataset.pw;e.dataset.shown=e.dataset.shown==='1'?'0':'1'">👁️</button>` : '<span style="color:var(--muted)">—</span>'}</td>
               <td>${u.blocked ? '<span class="chip bad">Suspendu</span>' : '<span class="chip ok">Actif</span>'}</td>
               <td style="display:flex;gap:6px;flex-wrap:wrap">
+                ${!u.is_owner ? `<button class="btn sm ${u.online ? 'ok' : 'soft'}" onclick="startVoiceCall(${jse(u.id)},${jse(u.name)})">${IC.call} Appeler</button>` : ''}
                 <button class="btn sm brand" onclick="openEditUserModal(${jse(u.id)})">✏️ Modifier</button>
                 <button class="btn sm ghost" onclick="adminChangeUserPw(${jse(u.id)},${jse(u.name)})">🔑 MDP</button>
                 ${!u.is_owner ? `
@@ -3724,6 +3752,7 @@ const AV = {
             <td>${roleChip(u)}</td>
             <td>${u.blocked ? '<span class="chip bad">Bloqué</span>' : '<span class="chip ok">Actif</span>'}</td>
             <td style="display:flex;gap:6px;flex-wrap:wrap">
+              ${u.id !== U?.id ? `<button class="btn sm ${u.is_owner ? 'gold' : (u.online ? 'ok' : 'soft')}" onclick="startVoiceCall(${jse(u.is_owner ? '__owner__' : u.id)},${jse(u.is_owner ? '👑 Propriétaire' : u.name)})">${u.is_owner ? '👑 ' : ''}${IC.call} Appeler</button>` : ''}
               ${canEditAcc ? `<button class="btn sm brand" onclick="openEditUserModal(${jse(u.id)})">✏️ ${u.role === 'admin' ? 'Modifier Admin' : 'Modifier / Rôle'}</button>` : ''}
               ${canEditPw ? `<button class="btn sm ghost" onclick="adminChangeUserPw(${jse(u.id)},${jse(u.name)})">🔑 MDP</button>` : ''}
               ${canBlock
@@ -4724,9 +4753,9 @@ function openNewAdminChat() {
   const contacts = A.chat_contacts || [];
   openFloatWindow('Nouvelle conversation', `
     <form class="form-grid" style="grid-template-columns:1fr" onsubmit="submitNewAdminChat(event)">
-      <div class="field"><label>Destinataire (Parent / Professeur)</label>
+      <div class="field"><label>Destinataire (${U?.is_owner ? 'Admin / Professeur / Parent' : 'Parent / Professeur'})</label>
         <select name="thread" required>
-          ${contacts.map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.role === 'prof' ? 'Prof' : 'Parent/Client')} · ${esc(c.email)})</option>`).join('') || '<option value="">Aucun contact</option>'}
+          ${contacts.map(c => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.role === 'admin' ? 'Admin' : c.role === 'prof' ? 'Prof' : 'Parent/Client')} · ${esc(c.email)})</option>`).join('') || '<option value="">Aucun contact</option>'}
         </select>
       </div>
       <div class="field"><label>Message *</label><textarea name="text" required placeholder="Écrivez votre message..."></textarea></div>

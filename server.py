@@ -1533,12 +1533,18 @@ def send_real_sms(to_phone, text_body):
     return False, 'Fournisseur SMS (TextBee / Twilio) non configuré'
 
 
-def send_web_push(title, body, link='#/', user_id=None, role=None, extra=None):
+def send_web_push(title, body, link='#/', user_id=None, role=None, extra=None, exclude_owner=False):
     if not HAS_WEBPUSH or not _VAPID_OBJ:
         return 0
     try:
         if user_id:
             rows = db.execute('SELECT endpoint, sub_json FROM push_subs WHERE user_id=?', (user_id,)).fetchall()
+        elif role == 'admin' and exclude_owner:
+            rows = db.execute(
+                "SELECT ps.endpoint, ps.sub_json FROM push_subs ps "
+                "JOIN users us ON us.id=ps.user_id "
+                "WHERE us.role='admin' AND COALESCE(us.is_owner,0)=0 AND COALESCE(us.blocked,0)=0"
+            ).fetchall()
         elif role:
             rows = db.execute('SELECT endpoint, sub_json FROM push_subs WHERE role=?', (role,)).fetchall()
         else:
@@ -1614,7 +1620,7 @@ def _get_fcm_oauth_token(sa):
 _LAST_FCM_ERR = ''
 
 
-def send_fcm_data(data_map, user_id=None, role=None):
+def send_fcm_data(data_map, user_id=None, role=None, exclude_owner=False):
     global _LAST_FCM_ERR
     raw_sa = os.environ.get('FCM_SERVICE_ACCOUNT_JSON', '').strip()
     if not raw_sa:
@@ -1628,6 +1634,12 @@ def send_fcm_data(data_map, user_id=None, role=None):
             return 0
         if user_id:
             rows = db.execute('SELECT token FROM fcm_tokens WHERE user_id=?', (user_id,)).fetchall()
+        elif role == 'admin' and exclude_owner:
+            rows = db.execute(
+                "SELECT ft.token FROM fcm_tokens ft "
+                "JOIN users us ON us.id=ft.user_id "
+                "WHERE us.role='admin' AND COALESCE(us.is_owner,0)=0 AND COALESCE(us.blocked,0)=0"
+            ).fetchall()
         elif role:
             rows = db.execute('SELECT token FROM fcm_tokens WHERE role=?', (role,)).fetchall()
         else:
@@ -1959,12 +1971,20 @@ def init():
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
     CREATE TABLE IF NOT EXISTS reset_codes(email TEXT PRIMARY KEY, code TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS verify_codes(target TEXT PRIMARY KEY, kind TEXT, code TEXT, exp REAL);
-    CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, thread TEXT, name TEXT, initiator TEXT, status TEXT, offer TEXT, answer TEXT, created REAL, updated REAL, answered_at REAL DEFAULT 0, ended_at REAL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, thread TEXT, name TEXT, initiator TEXT, status TEXT, offer TEXT, answer TEXT, created REAL, updated REAL, answered_at REAL DEFAULT 0, ended_at REAL DEFAULT 0, caller_id TEXT DEFAULT '', target_id TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS push_subs(user_id TEXT, role TEXT, endpoint TEXT PRIMARY KEY, sub_json TEXT, updated REAL);
     CREATE TABLE IF NOT EXISTS fcm_tokens(user_id TEXT, role TEXT DEFAULT 'client', token TEXT PRIMARY KEY, updated REAL);
     CREATE TABLE IF NOT EXISTS presence(sid TEXT PRIMARY KEY, user_id TEXT, name TEXT, email TEXT, role TEXT, page TEXT, device TEXT, last_seen REAL);
     CREATE TABLE IF NOT EXISTS views(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, page TEXT, sid TEXT, target_id TEXT, created_at TEXT);
     ''')
+        try:
+            ccols = [r['name'] for r in db.execute('PRAGMA table_info(calls)').fetchall()]
+            if 'caller_id' not in ccols:
+                db.execute("ALTER TABLE calls ADD COLUMN caller_id TEXT DEFAULT ''")
+            if 'target_id' not in ccols:
+                db.execute("ALTER TABLE calls ADD COLUMN target_id TEXT DEFAULT ''")
+        except Exception:
+            pass
         try:
             pcols = [r['name'] for r in db.execute('PRAGMA table_info(push_subs)').fetchall()]
             if 'role' not in pcols:
@@ -2616,10 +2636,26 @@ class H(BaseHTTPRequestHandler):
                         put('chats', c_msg)
                 db.execute("UPDATE notifications SET read=1 WHERE user_id=? AND title='Nouveau message du centre' AND read=0", (u['id'],))
                 db.commit()
-            return self.send(200, {'messages': msgs, 'admin_online': bool(
-                db.execute("SELECT 1 FROM presence WHERE role='admin' AND last_seen>?", (time.time() - 120,)).fetchone()
-                or db.execute("SELECT 1 FROM push_subs WHERE role='admin'").fetchone()
-            )})
+            is_prof_chat = bool(u and u['role'] == 'prof')
+            if is_prof_chat:
+                adm_on = bool(
+                    db.execute("SELECT 1 FROM presence WHERE role='admin' AND last_seen>?", (time.time() - 120,)).fetchone()
+                    or db.execute("SELECT 1 FROM push_subs WHERE role='admin'").fetchone()
+                    or db.execute("SELECT 1 FROM fcm_tokens WHERE role='admin'").fetchone()
+                )
+                own_on = bool(
+                    db.execute("SELECT 1 FROM presence p JOIN users us ON us.id=p.user_id WHERE us.role='admin' AND COALESCE(us.is_owner,0)=1 AND p.last_seen>?", (time.time() - 120,)).fetchone()
+                    or db.execute("SELECT 1 FROM push_subs ps JOIN users us ON us.id=ps.user_id WHERE us.role='admin' AND COALESCE(us.is_owner,0)=1").fetchone()
+                    or db.execute("SELECT 1 FROM fcm_tokens ft JOIN users us ON us.id=ft.user_id WHERE us.role='admin' AND COALESCE(us.is_owner,0)=1").fetchone()
+                )
+            else:
+                adm_on = bool(
+                    db.execute("SELECT 1 FROM presence p JOIN users us ON us.id=p.user_id WHERE us.role='admin' AND COALESCE(us.is_owner,0)=0 AND COALESCE(us.blocked,0)=0 AND p.last_seen>?", (time.time() - 120,)).fetchone()
+                    or db.execute("SELECT 1 FROM push_subs ps JOIN users us ON us.id=ps.user_id WHERE us.role='admin' AND COALESCE(us.is_owner,0)=0 AND COALESCE(us.blocked,0)=0").fetchone()
+                    or db.execute("SELECT 1 FROM fcm_tokens ft JOIN users us ON us.id=ft.user_id WHERE us.role='admin' AND COALESCE(us.is_owner,0)=0 AND COALESCE(us.blocked,0)=0").fetchone()
+                )
+                own_on = False
+            return self.send(200, {'messages': msgs, 'admin_online': adm_on, 'owner_online': own_on})
 
         if m == 'POST' and path == 'chat':
             b = self.body()
@@ -2954,15 +2990,26 @@ class H(BaseHTTPRequestHandler):
             db.commit()
             return self.send(200, {'ok': 1})
 
-        # ----- VOICE CALLS (WebRTC signaling + Missed / Busy / Completed Call Log) -----
+        # ----- VOICE CALLS (WebRTC signaling + Owner/Admin/Prof/Client Routing + Missed/Busy/Completed Call Log) -----
         if path.startswith('call/'):
             global _LAST_CALL_PRUNE
             now_t = time.time()
+            is_owner_u = bool(u.get('is_owner'))
+
+            def _get_owner_user():
+                return db.execute(
+                    "SELECT id, name, email, role, is_owner FROM users WHERE role='admin' AND COALESCE(is_owner,0)=1 AND COALESCE(blocked,0)=0 ORDER BY id LIMIT 1"
+                ).fetchone()
 
             def _log_call_chat(thread, name, initiator, ev_kind):
+                if not thread or initiator in ('admin_to_owner', 'prof_to_owner'):
+                    return
                 if ev_kind == 'busy':
                     txt = "📞 Appel manqué — Le centre était en communication"
                     srole, sname = 'client', name
+                elif initiator == 'owner':
+                    txt = "📞 Appel manqué du Propriétaire — Centre l'Excellence"
+                    srole, sname = 'admin', "👑 Propriétaire"
                 elif initiator == 'admin':
                     txt = "📞 Appel manqué de Centre l'Excellence"
                     srole, sname = 'admin', "Centre l'Excellence"
@@ -2984,16 +3031,74 @@ class H(BaseHTTPRequestHandler):
                 db.execute("UPDATE calls SET status='answered', ended_at=? WHERE status='active' AND updated<?", (now_t, now_t - 60))
                 db.commit()
 
+            def _row_col(row, key, default=''):
+                if not row:
+                    return default
+                try:
+                    return row[key] if row[key] is not None else default
+                except Exception:
+                    return default
+
+            def _is_caller(row):
+                cid_u = _row_col(row, 'caller_id', '')
+                if cid_u:
+                    return cid_u == u['id']
+                return (u['role'] == 'admin') == (row['initiator'] in ('admin', 'owner'))
+
+            def _call_display_name(row):
+                if _is_caller(row):
+                    return row['name']
+                init = row['initiator']
+                cid_u = _row_col(row, 'caller_id', '')
+                cname = ''
+                if cid_u:
+                    cr = db.execute('SELECT name FROM users WHERE id=?', (cid_u,)).fetchone()
+                    cname = cr['name'] if cr else ''
+                if init == 'owner':
+                    return f"👑 Propriétaire — {cname or 'Direction'}"
+                if init == 'admin':
+                    return f"🛡️ Admin · {cname}" if u['role'] == 'admin' and cname else "Centre l'Excellence"
+                if init == 'admin_to_owner':
+                    return f"🛡️ Admin · {cname or row['name']}"
+                if init in ('prof_to_owner', 'prof'):
+                    return f"🎓 Prof. {cname or row['name']}"
+                return row['name']
+
             def _call_view(row):
-                is_init = (u['role'] == 'admin') == (row['initiator'] == 'admin')
-                return {'id': row['id'], 'thread': row['thread'], 'name': row['name'], 'initiator': row['initiator'],
-                        'status': row['status'], 'offer': row['offer'], 'answer': row['answer'], 'is_initiator': is_init}
+                return {
+                    'id': row['id'], 'thread': row['thread'], 'name': _call_display_name(row),
+                    'initiator': row['initiator'], 'status': row['status'],
+                    'offer': row['offer'], 'answer': row['answer'],
+                    'caller_id': _row_col(row, 'caller_id', ''), 'target_id': _row_col(row, 'target_id', ''),
+                    'is_initiator': _is_caller(row),
+                }
 
             def _call_allowed(row):
-                return bool(row) and (u['role'] == 'admin' or row['thread'] == u['id'])
+                if not row:
+                    return False
+                c_id = _row_col(row, 'caller_id', '')
+                t_id = _row_col(row, 'target_id', '')
+                if c_id == u['id'] or t_id == u['id']:
+                    return True
+                if not t_id:
+                    if row['thread'] == u['id']:
+                        return True
+                    if u['role'] == 'admin':
+                        if row['initiator'] == 'client' and is_owner_u:
+                            return False
+                        return True
+                return False
 
-            def _is_online_user(uid=None, role=None):
+            def _is_online_user(uid=None, role=None, exclude_owner=False):
                 cutoff = now_t - 95
+                if role == 'admin' and exclude_owner:
+                    r_on = db.execute(
+                        "SELECT (EXISTS(SELECT 1 FROM presence p JOIN users us ON us.id=p.user_id WHERE us.role='admin' AND COALESCE(us.is_owner,0)=0 AND COALESCE(us.blocked,0)=0 AND p.last_seen>?) "
+                        "OR EXISTS(SELECT 1 FROM push_subs ps JOIN users us ON us.id=ps.user_id WHERE us.role='admin' AND COALESCE(us.is_owner,0)=0 AND COALESCE(us.blocked,0)=0) "
+                        "OR EXISTS(SELECT 1 FROM fcm_tokens ft JOIN users us ON us.id=ft.user_id WHERE us.role='admin' AND COALESCE(us.is_owner,0)=0 AND COALESCE(us.blocked,0)=0)) AS ok",
+                        (cutoff,)
+                    ).fetchone()
+                    return bool(r_on and r_on['ok'])
                 if role:
                     r_on = db.execute(
                         'SELECT (EXISTS(SELECT 1 FROM presence WHERE role=? AND last_seen>?) '
@@ -3015,7 +3120,6 @@ class H(BaseHTTPRequestHandler):
                 if not force and (t_now - _LAST_CALL_PRUNE) < 8.0:
                     return
                 _LAST_CALL_PRUNE = t_now
-                # Active calls poll every 2s; >22s without heartbeat means dead/closed tab -> auto-close so never ghost-busy!
                 db.execute("UPDATE calls SET status='answered', ended_at=updated WHERE status='active' AND updated<?", (t_now - 22,))
                 db.execute("UPDATE calls SET status='missed', ended_at=? WHERE status='ringing' AND updated<?", (t_now, t_now - 50))
                 db.execute("UPDATE calls SET status='busy', ended_at=? WHERE status='waiting' AND updated<?", (t_now, t_now - 25))
@@ -3023,20 +3127,35 @@ class H(BaseHTTPRequestHandler):
             def _notify_promoted_call(nxt):
                 if not nxt:
                     return
+                t_uid = nxt.get('target_id') if isinstance(nxt, dict) else _row_col(nxt, 'target_id', '')
+                init_p = nxt.get('initiator') if isinstance(nxt, dict) else nxt['initiator']
+                excl_own = (init_p == 'client')
                 def _pf():
-                    send_fcm_data({'type': 'incoming_call', 'call_id': nxt['id'], 'caller_name': nxt['name'], 'thread': nxt['thread']}, role='admin')
+                    if t_uid:
+                        send_fcm_data({'type': 'incoming_call', 'call_id': nxt['id'], 'caller_name': nxt['name'], 'thread': nxt['thread']}, user_id=t_uid)
+                    else:
+                        send_fcm_data({'type': 'incoming_call', 'call_id': nxt['id'], 'caller_name': nxt['name'], 'thread': nxt['thread']}, role='admin', exclude_owner=excl_own)
                 def _pw():
-                    send_web_push(f"📞 Appel en attente — {nxt['name']}", 'Appel vocal prêt — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': nxt['id']})
+                    if t_uid:
+                        send_web_push(f"📞 Appel en attente — {nxt['name']}", 'Appel vocal prêt — Appuyez pour répondre', '#/admin/calls', user_id=t_uid, extra={'type': 'incoming_call', 'call_id': nxt['id']})
+                    else:
+                        send_web_push(f"📞 Appel en attente — {nxt['name']}", 'Appel vocal prêt — Appuyez pour répondre', '#/admin/chat', role='admin', exclude_owner=excl_own, extra={'type': 'incoming_call', 'call_id': nxt['id']})
                 ex_p = ThreadPoolExecutor(max_workers=2)
                 f1, f2 = ex_p.submit(_pf), ex_p.submit(_pw)
                 futures_wait([f1, f2], timeout=1.2)
                 ex_p.shutdown(wait=False)
 
-            def _promote_waiting_call(t_now):
-                has_live = db.execute("SELECT 1 FROM calls WHERE status IN ('active','ringing') AND updated>?", (t_now - 22,)).fetchone()
-                if has_live:
-                    return None
-                nxt = db.execute("SELECT * FROM calls WHERE status='waiting' AND updated>? ORDER BY created ASC LIMIT 1", (t_now - 25,)).fetchone()
+            def _promote_waiting_call(t_now, target_id=''):
+                if target_id:
+                    has_live = db.execute("SELECT 1 FROM calls WHERE status IN ('active','ringing') AND (caller_id=? OR target_id=?) AND updated>?", (target_id, target_id, t_now - 22)).fetchone()
+                    if has_live:
+                        return None
+                    nxt = db.execute("SELECT * FROM calls WHERE status='waiting' AND target_id=? AND updated>? ORDER BY created ASC LIMIT 1", (target_id, t_now - 25)).fetchone()
+                else:
+                    has_live = db.execute("SELECT 1 FROM calls WHERE status IN ('active','ringing') AND COALESCE(target_id,'')='' AND updated>?", (t_now - 22,)).fetchone()
+                    if has_live:
+                        return None
+                    nxt = db.execute("SELECT * FROM calls WHERE status='waiting' AND COALESCE(target_id,'')='' AND updated>? ORDER BY created ASC LIMIT 1", (t_now - 25,)).fetchone()
                 if not nxt:
                     return None
                 db.execute("UPDATE calls SET status='ringing', updated=? WHERE id=?", (t_now, nxt['id']))
@@ -3050,53 +3169,172 @@ class H(BaseHTTPRequestHandler):
                 offer = clean(b.get('offer'), 30000)
                 if not offer:
                     return self.send(400, {'error': 'Offre audio manquante'})
+                raw_thread = clean(b.get('thread'), 60)
+                owner_row = _get_owner_user()
+                owner_id = owner_row['id'] if owner_row else ''
                 is_waiting = False
+                caller_id = u['id']
+                target_id = ''
+                push_target_uid = None
+                push_role = None
+                push_exclude_owner = False
+                push_caller_label = u['name']
+                push_link = '#/account'
+
                 if u['role'] == 'admin':
-                    thread = clean(b.get('thread'), 60)
-                    target = db.execute('SELECT name FROM users WHERE id=?', (thread,)).fetchone()
-                    if not thread or not target:
+                    # Owner can call EVERYONE (secondary admins, profs, clients); Secondary Admin can call Owner, profs, clients
+                    t_uid = owner_id if raw_thread == '__owner__' else raw_thread
+                    target = db.execute('SELECT id, name, role, is_owner, blocked FROM users WHERE id=?', (t_uid,)).fetchone() if t_uid else None
+                    if not target:
                         return self.send(400, {'error': 'Destinataire introuvable'})
-                    if not _is_online_user(uid=thread):
-                        cid = uuid.uuid4().hex[:10]
-                        db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                                   (cid, thread, target['name'], 'admin', 'missed', '', '', now_t, now_t, 0.0, now_t))
-                        db.commit()
-                        _log_call_chat(thread, target['name'], 'admin', 'missed')
-                        return self.send(409, {'error': f"{target['name']} est hors ligne (déconnecté). Un avis d'appel manqué a été laissé dans le chat.", 'offline': True})
-                    initiator, name = 'admin', target['name']
+                    if target['id'] == u['id']:
+                        return self.send(400, {'error': 'Vous ne pouvez pas vous appeler vous-même'})
+                    target_id = target['id']
+                    if is_owner_u:
+                        # Owner calling ANYONE (Secondary Admin, Prof, or Client)
+                        if not _is_online_user(uid=target_id):
+                            cid = uuid.uuid4().hex[:10]
+                            db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at,caller_id,target_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                       (cid, target_id, target['name'], 'owner', 'missed', '', '', now_t, now_t, 0.0, now_t, caller_id, target_id))
+                            db.commit()
+                            if target['role'] != 'admin':
+                                _log_call_chat(target_id, target['name'], 'owner', 'missed')
+                            return self.send(409, {'error': f"{target['name']} est hors ligne (déconnecté). Un avis d'appel manqué a été laissé.", 'offline': True})
+                        db.execute("UPDATE calls SET status='missed', ended_at=? WHERE caller_id=? AND target_id=? AND status IN ('ringing','waiting')", (now_t, caller_id, target_id))
+                        thread, initiator, name = target_id, 'owner', target['name']
+                        push_target_uid = target_id
+                        push_caller_label = f"👑 Propriétaire — {u['name']}"
+                        push_link = '#/admin/calls' if target['role'] == 'admin' else '#/account'
+                    elif target['is_owner']:
+                        # Secondary Admin calling Owner (ALLOWED!)
+                        db.execute("UPDATE calls SET status=CASE WHEN status='active' THEN 'answered' ELSE 'missed' END, ended_at=? WHERE caller_id=? AND target_id=? AND status IN ('active','ringing','waiting')", (now_t, caller_id, target_id))
+                        busy_own = db.execute("SELECT id FROM calls WHERE status='active' AND (caller_id=? OR target_id=?) AND updated>?", (target_id, target_id, now_t - 22)).fetchone()
+                        if busy_own:
+                            is_waiting = True
+                        elif not _is_online_user(uid=target_id):
+                            cid = uuid.uuid4().hex[:10]
+                            db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at,caller_id,target_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                       (cid, u['id'], f"Admin · {u['name']}", 'admin_to_owner', 'missed', '', '', now_t, now_t, 0.0, now_t, caller_id, target_id))
+                            db.commit()
+                            return self.send(409, {'error': "Le Propriétaire est actuellement hors ligne. Votre appel manqué a été enregistré.", 'offline': True})
+                        thread, initiator, name = u['id'], 'admin_to_owner', f"Admin · {u['name']}"
+                        push_target_uid = target_id
+                        push_caller_label = f"🛡️ Admin · {u['name']}"
+                        push_link = '#/admin/calls'
+                    else:
+                        # Secondary Admin calling Prof / Client / other Secondary Admin
+                        if not _is_online_user(uid=target_id):
+                            cid = uuid.uuid4().hex[:10]
+                            db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at,caller_id,target_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                       (cid, target_id, target['name'], 'admin', 'missed', '', '', now_t, now_t, 0.0, now_t, caller_id, target_id))
+                            db.commit()
+                            if target['role'] != 'admin':
+                                _log_call_chat(target_id, target['name'], 'admin', 'missed')
+                            return self.send(409, {'error': f"{target['name']} est hors ligne (déconnecté). Un avis d'appel manqué a été laissé dans le chat.", 'offline': True})
+                        db.execute("UPDATE calls SET status='missed', ended_at=? WHERE caller_id=? AND target_id=? AND status IN ('ringing','waiting')", (now_t, caller_id, target_id))
+                        thread, initiator, name = target_id, 'admin', target['name']
+                        push_target_uid = target_id
+                        push_caller_label = f"🛡️ Admin · {u['name']}" if target['role'] == 'admin' else "Centre l'Excellence"
+                        push_link = '#/admin/calls' if target['role'] == 'admin' else '#/account'
+
+                elif u['role'] == 'prof':
+                    # Prof can call Owner (__owner__ or owner_id) OR Administration (default '')
+                    wants_owner = bool(raw_thread == '__owner__' or (owner_id and raw_thread == owner_id))
+                    if wants_owner:
+                        if not owner_row:
+                            return self.send(404, {'error': 'Compte Propriétaire introuvable'})
+                        target_id = owner_id
+                        db.execute("UPDATE calls SET status=CASE WHEN status='active' THEN 'answered' ELSE 'missed' END, ended_at=? WHERE caller_id=? AND status IN ('active','ringing','waiting')", (now_t, caller_id))
+                        busy_own = db.execute("SELECT id FROM calls WHERE status='active' AND (caller_id=? OR target_id=?) AND updated>?", (owner_id, owner_id, now_t - 22)).fetchone()
+                        if busy_own:
+                            is_waiting = True
+                        elif not _is_online_user(uid=owner_id):
+                            cid = uuid.uuid4().hex[:10]
+                            db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at,caller_id,target_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                       (cid, u['id'], f"Prof. {u['name']}", 'prof_to_owner', 'missed', '', '', now_t, now_t, 0.0, now_t, caller_id, owner_id))
+                            db.commit()
+                            return self.send(409, {'error': "Le Propriétaire est actuellement hors ligne. Votre appel manqué a été enregistré.", 'offline': True})
+                        thread, initiator, name = u['id'], 'prof_to_owner', f"Prof. {u['name']}"
+                        push_target_uid = owner_id
+                        push_caller_label = f"🎓 Prof. {u['name']}"
+                        push_link = '#/admin/calls'
+                    elif raw_thread:
+                        target = db.execute('SELECT id, name, role, is_owner FROM users WHERE id=?', (raw_thread,)).fetchone()
+                        if not target or target['role'] != 'admin':
+                            return self.send(403, {'error': "Les professeurs peuvent appeler uniquement le Propriétaire ou l'Administration."})
+                        target_id = target['id']
+                        db.execute("UPDATE calls SET status=CASE WHEN status='active' THEN 'answered' ELSE 'missed' END, ended_at=? WHERE caller_id=? AND status IN ('active','ringing','waiting')", (now_t, caller_id))
+                        if not _is_online_user(uid=target_id):
+                            cid = uuid.uuid4().hex[:10]
+                            db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at,caller_id,target_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                       (cid, u['id'], f"Prof. {u['name']}", 'prof_to_owner' if target['is_owner'] else 'prof', 'missed', '', '', now_t, now_t, 0.0, now_t, caller_id, target_id))
+                            db.commit()
+                            return self.send(409, {'error': f"{target['name']} est actuellement hors ligne.", 'offline': True})
+                        thread, initiator, name = u['id'], ('prof_to_owner' if target['is_owner'] else 'prof'), f"Prof. {u['name']}"
+                        push_target_uid = target_id
+                        push_caller_label = f"🎓 Prof. {u['name']}"
+                        push_link = '#/admin/calls'
+                    else:
+                        # Prof calling general Administration (both Secondary Admins and Owner can answer)
+                        db.execute("UPDATE calls SET status=CASE WHEN status='active' THEN 'answered' ELSE 'missed' END, ended_at=? WHERE (caller_id=? OR thread=?) AND status IN ('active','ringing','waiting')", (now_t, caller_id, u['id']))
+                        busy_row = db.execute("SELECT id FROM calls WHERE status='active' AND COALESCE(target_id,'')='' AND thread!=? AND updated>?", (u['id'], now_t - 22)).fetchone()
+                        if busy_row:
+                            is_waiting = True
+                        elif not _is_online_user(role='admin'):
+                            cid = uuid.uuid4().hex[:10]
+                            db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at,caller_id,target_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                       (cid, u['id'], f"Prof. {u['name']}", 'prof', 'missed', '', '', now_t, now_t, 0.0, now_t, caller_id, ''))
+                            db.commit()
+                            _log_call_chat(u['id'], f"Prof. {u['name']}", 'prof', 'missed')
+                            return self.send(409, {'error': "Le centre est actuellement hors ligne. Votre appel manqué a été enregistré.", 'offline': True})
+                        thread, initiator, name = u['id'], 'prof', f"Prof. {u['name']}"
+                        push_role = 'admin'
+                        push_exclude_owner = False
+                        push_caller_label = f"🎓 Prof. {u['name']}"
+                        push_link = '#/admin/chat'
+
                 else:
-                    # Clean up any stale call from THIS same caller in 1 single query
-                    db.execute("UPDATE calls SET status=CASE WHEN status='active' THEN 'answered' ELSE 'missed' END, ended_at=? WHERE thread=? AND status IN ('active','ringing','waiting')", (now_t, u['id']))
-                    # Check if Admin is already in another live active call -> put caller in WAITING queue!
-                    busy_row = db.execute("SELECT id FROM calls WHERE status='active' AND thread!=? AND updated>?", (u['id'], now_t - 22)).fetchone()
+                    # Client / Student: STRICTLY FORBIDDEN from calling Owner! Routes ONLY to Secondary Admins!
+                    if raw_thread:
+                        if raw_thread == '__owner__' or (owner_id and raw_thread == owner_id):
+                            return self.send(403, {'error': "Seuls l'administration et les professeurs peuvent appeler directement le Propriétaire."})
+                        tgt_chk = db.execute('SELECT role, is_owner FROM users WHERE id=?', (raw_thread,)).fetchone()
+                        if tgt_chk and tgt_chk['is_owner']:
+                            return self.send(403, {'error': "Seuls l'administration et les professeurs peuvent appeler directement le Propriétaire."})
+                        return self.send(403, {'error': "Vous pouvez appeler uniquement l'administration du centre."})
+                    db.execute("UPDATE calls SET status=CASE WHEN status='active' THEN 'answered' ELSE 'missed' END, ended_at=? WHERE (caller_id=? OR thread=?) AND status IN ('active','ringing','waiting')", (now_t, caller_id, u['id']))
+                    busy_row = db.execute("SELECT id FROM calls WHERE status='active' AND COALESCE(target_id,'')='' AND thread!=? AND updated>?", (u['id'], now_t - 22)).fetchone()
                     if busy_row:
                         is_waiting = True
-                    elif not _is_online_user(role='admin'):
+                    elif not _is_online_user(role='admin', exclude_owner=True):
                         cid = uuid.uuid4().hex[:10]
-                        db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                                   (cid, u['id'], u['name'], 'client', 'missed', '', '', now_t, now_t, 0.0, now_t))
+                        db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at,caller_id,target_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                   (cid, u['id'], u['name'], 'client', 'missed', '', '', now_t, now_t, 0.0, now_t, caller_id, ''))
                         db.commit()
                         _log_call_chat(u['id'], u['name'], 'client', 'missed')
-                        return self.send(409, {'error': "Le centre est actuellement hors ligne. Votre appel manqué a été enregistré.", 'offline': True})
+                        return self.send(409, {'error': "L'administration est actuellement hors ligne. Votre appel manqué a été enregistré.", 'offline': True})
                     thread, initiator, name = u['id'], 'client', u['name']
-                if u['role'] == 'admin':
-                    db.execute("UPDATE calls SET status='missed', ended_at=? WHERE thread=? AND status IN ('ringing','waiting')", (now_t, thread))
+                    push_role = 'admin'
+                    push_exclude_owner = True
+                    push_caller_label = u['name']
+                    push_link = '#/admin/chat'
+
                 cid = uuid.uuid4().hex[:10]
                 init_status = 'waiting' if is_waiting else 'ringing'
-                db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-                           (cid, thread, name, initiator, init_status, offer, '', now_t, now_t, 0.0, 0.0))
+                db.execute('INSERT INTO calls(id,thread,name,initiator,status,offer,answer,created,updated,answered_at,ended_at,caller_id,target_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                           (cid, thread, name, initiator, init_status, offer, '', now_t, now_t, 0.0, 0.0, caller_id, target_id))
                 db.commit()
                 if not is_waiting:
                     def _push_fcm():
-                        if initiator == 'client':
-                            send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': name, 'thread': thread}, role='admin')
-                        else:
-                            send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': "Centre l'Excellence", 'thread': thread}, user_id=thread)
+                        if push_target_uid:
+                            send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': push_caller_label, 'thread': thread}, user_id=push_target_uid)
+                        elif push_role:
+                            send_fcm_data({'type': 'incoming_call', 'call_id': cid, 'caller_name': push_caller_label, 'thread': thread}, role=push_role, exclude_owner=push_exclude_owner)
                     def _push_web():
-                        if initiator == 'client':
-                            send_web_push(f'📞 Appel vocal — {name}', 'Appel vocal entrant — Appuyez pour répondre', '#/admin/chat', role='admin', extra={'type': 'incoming_call', 'call_id': cid})
-                        else:
-                            send_web_push("📞 Appel vocal — Centre l'Excellence", 'Le centre vous appelle — Appuyez pour répondre', '#/account', user_id=thread, extra={'type': 'incoming_call', 'call_id': cid})
+                        if push_target_uid:
+                            send_web_push(f'📞 Appel vocal — {push_caller_label}', 'Appel vocal entrant — Appuyez pour répondre', push_link, user_id=push_target_uid, extra={'type': 'incoming_call', 'call_id': cid})
+                        elif push_role:
+                            send_web_push(f'📞 Appel vocal — {push_caller_label}', 'Appel vocal entrant — Appuyez pour répondre', push_link, role=push_role, exclude_owner=push_exclude_owner, extra={'type': 'incoming_call', 'call_id': cid})
                     ex_p = ThreadPoolExecutor(max_workers=2)
                     f1, f2 = ex_p.submit(_push_fcm), ex_p.submit(_push_web)
                     futures_wait([f1, f2], timeout=1.5)
@@ -3107,7 +3345,8 @@ class H(BaseHTTPRequestHandler):
                 cid = clean(q.get('id'), 20)
                 if USE_SUPABASE:
                     res = db.rpc('ce_call_poll', {
-                        'p_uid': u['id'], 'p_role': u['role'], 'p_cid': cid, 'p_now': now_t
+                        'p_uid': u['id'], 'p_role': u['role'], 'p_cid': cid, 'p_now': now_t,
+                        'p_is_owner': 1 if is_owner_u else 0,
                     })
                     if res.get('promoted'):
                         _notify_promoted_call(res['promoted'])
@@ -3128,32 +3367,44 @@ class H(BaseHTTPRequestHandler):
                         db.execute('UPDATE calls SET updated=? WHERE id=?', (now_t, cid))
                         db.commit()
                     if row['status'] == 'waiting':
-                        promoted = _promote_waiting_call(now_t)
+                        promoted = _promote_waiting_call(now_t, target_id=_row_col(row, 'target_id', ''))
                         if promoted and promoted['id'] == cid:
                             row = db.execute('SELECT * FROM calls WHERE id=?', (cid,)).fetchone()
                     res_p = {'call': _call_view(row)}
                     if u['role'] == 'admin' and row['status'] == 'active':
-                        wrows = db.execute("SELECT * FROM calls WHERE status='waiting' AND updated>? ORDER BY created ASC LIMIT 3", (now_t - 25,)).fetchall()
+                        if is_owner_u:
+                            wrows = db.execute("SELECT * FROM calls WHERE status='waiting' AND initiator!='client' AND (target_id=? OR (COALESCE(target_id,'')='' AND initiator='prof')) AND updated>? ORDER BY created ASC LIMIT 3", (u['id'], now_t - 25)).fetchall()
+                        else:
+                            wrows = db.execute("SELECT * FROM calls WHERE status='waiting' AND (target_id=? OR (COALESCE(target_id,'')='' AND initiator IN ('client','prof'))) AND updated>? ORDER BY created ASC LIMIT 3", (u['id'], now_t - 25)).fetchall()
                         res_p['waiting_calls'] = [_call_view(wr) for wr in wrows]
                     return self.send(200, res_p)
-                if u['role'] == 'admin':
-                    _promote_waiting_call(now_t)
-                    rows = db.execute("SELECT * FROM calls WHERE status='ringing' AND initiator='client' AND updated>? ORDER BY created DESC LIMIT 3", (now_t - 50,)).fetchall()
+                if u['role'] == 'admin' and is_owner_u:
+                    _promote_waiting_call(now_t, target_id=u['id'])
+                    rows = db.execute("SELECT * FROM calls WHERE status='ringing' AND COALESCE(caller_id,'')!=? AND initiator!='client' AND (target_id=? OR (COALESCE(target_id,'')='' AND initiator='prof')) AND updated>? ORDER BY created DESC LIMIT 3", (u['id'], u['id'], now_t - 50)).fetchall()
+                elif u['role'] == 'admin':
+                    _promote_waiting_call(now_t, target_id='')
+                    rows = db.execute("SELECT * FROM calls WHERE status='ringing' AND COALESCE(caller_id,'')!=? AND (target_id=? OR (COALESCE(target_id,'')='' AND initiator IN ('client','prof'))) AND updated>? ORDER BY created DESC LIMIT 3", (u['id'], u['id'], now_t - 50)).fetchall()
                 else:
-                    rows = db.execute("SELECT * FROM calls WHERE status='ringing' AND initiator='admin' AND thread=? AND updated>? ORDER BY created DESC LIMIT 1", (u['id'], now_t - 50)).fetchall()
+                    rows = db.execute("SELECT * FROM calls WHERE status='ringing' AND COALESCE(caller_id,'')!=? AND (target_id=? OR (COALESCE(target_id,'')='' AND initiator IN ('admin','owner') AND thread=?)) AND updated>? ORDER BY created DESC LIMIT 1", (u['id'], u['id'], u['id'], now_t - 50)).fetchall()
                 db.commit()
                 return self.send(200, {'incoming': [_call_view(r) for r in rows]})
 
             if m == 'POST' and path == 'call/answer':
                 b = self.body()
                 row = db.execute('SELECT * FROM calls WHERE id=?', (clean(b.get('id'), 20),)).fetchone()
-                if not _call_allowed(row) or row['status'] not in ('ringing', 'waiting'):
+                if not row or row['status'] not in ('ringing', 'waiting'):
                     return self.send(400, {'error': 'Appel terminé ou indisponible'})
-                if (u['role'] == 'admin') == (row['initiator'] == 'admin'):
+                if row['initiator'] == 'client' and is_owner_u:
+                    return self.send(403, {'error': "Seuls l'administration et les professeurs peuvent appeler le Propriétaire."})
+                if not _call_allowed(row):
+                    return self.send(403, {'error': 'Appel non autorisé'})
+                if _is_caller(row):
                     return self.send(400, {'error': 'Vous ne pouvez pas répondre à votre propre appel'})
-                # If Admin answers a waiting call while in another call, cleanly end the previous active call
                 if u['role'] == 'admin' and row['status'] == 'waiting':
-                    db.execute("UPDATE calls SET status='answered', ended_at=?, updated=? WHERE status='active' AND id!=?", (now_t, now_t, row['id']))
+                    if is_owner_u:
+                        db.execute("UPDATE calls SET status='answered', ended_at=?, updated=? WHERE status='active' AND (caller_id=? OR target_id=?) AND id!=?", (now_t, now_t, u['id'], u['id'], row['id']))
+                    else:
+                        db.execute("UPDATE calls SET status='answered', ended_at=?, updated=? WHERE status='active' AND (caller_id=? OR target_id=? OR COALESCE(target_id,'')='') AND id!=?", (now_t, now_t, u['id'], u['id'], row['id']))
                 db.execute("UPDATE calls SET answer=?, status='active', answered_at=?, updated=? WHERE id=?", (clean(b.get('answer'), 30000), now_t, now_t, row['id']))
                 db.commit()
                 return self.send(200, {'ok': 1})
@@ -3174,7 +3425,7 @@ class H(BaseHTTPRequestHandler):
                 elif row['status'] == 'active':
                     db.execute("UPDATE calls SET status='answered', ended_at=?, updated=? WHERE id=?", (now_t, now_t, row['id']))
                     db.commit()
-                    _promote_waiting_call(now_t)
+                    _promote_waiting_call(now_t, target_id=_row_col(row, 'target_id', ''))
                 else:
                     db.execute("UPDATE calls SET updated=? WHERE id=?", (now_t, row['id']))
                     db.commit()
@@ -3720,9 +3971,10 @@ class H(BaseHTTPRequestHandler):
                     out['audit_logs'].sort(key=lambda x: float(x.get('ts') or 0), reverse=True)
                     out['audit_logs'] = out['audit_logs'][:120]
                 out['users'] = all_users
-                out['chat_contacts'] = [r for r in all_users if r.get('role') != 'admin']
+                out['chat_contacts'] = [r for r in all_users if (r.get('id') != u['id'] if is_own else r.get('role') != 'admin')]
                 nitems = b.get('notifications') or []
                 out['notifications'] = {'items': nitems, 'unread': sum(1 for x in nitems if not x.get('read'))}
+                owner_ids = {r['id'] for r in all_users if r.get('is_owner')}
                 def _fmt_call(c):
                     st = c.get('status') or 'missed'
                     if st == 'ended':
@@ -3731,8 +3983,16 @@ class H(BaseHTTPRequestHandler):
                     end = float(c.get('ended_at') or c.get('updated') or 0)
                     dur = max(0, int(end - ans)) if ans > 0 and end >= ans else 0
                     at_dt = datetime.fromtimestamp(float(c.get('created') or now_ts), TUNIS_TZ).strftime('%Y-%m-%d %H:%M')
-                    return {'id': c.get('id'), 'thread': c.get('thread'), 'name': c.get('name'), 'initiator': c.get('initiator'), 'status': st, 'at': at_dt, 'duration': dur}
-                out['calls'] = [_fmt_call(c) for c in (b.get('calls') or [])]
+                    cid_u = c.get('caller_id') or ''
+                    tid_u = c.get('target_id') or ''
+                    peer_id = (tid_u if cid_u == u['id'] else (cid_u or c.get('thread') or ''))
+                    if peer_id in owner_ids and not is_own:
+                        peer_id = '__owner__'
+                    return {'id': c.get('id'), 'thread': c.get('thread'), 'name': c.get('name'), 'initiator': c.get('initiator'), 'caller_id': cid_u, 'target_id': tid_u, 'peer_id': peer_id, 'status': st, 'at': at_dt, 'duration': dur}
+                raw_calls = b.get('calls') or []
+                if not is_own:
+                    raw_calls = [c for c in raw_calls if ((c.get('caller_id') or '') not in owner_ids and (c.get('target_id') or '') not in owner_ids) or c.get('caller_id') == u['id'] or c.get('target_id') == u['id']]
+                out['calls'] = [_fmt_call(c) for c in raw_calls]
                 vw = b.get('views') or {}
                 by_day_map = {r['day']: (r['count'], r['unique']) for r in (vw.get('by_day') or [])}
                 out['analytics'] = {
@@ -3771,8 +4031,11 @@ class H(BaseHTTPRequestHandler):
             out['site'] = site()
             online_uids = {r['user_id'] for r in db.execute('SELECT DISTINCT user_id FROM presence WHERE user_id IS NOT NULL AND last_seen>?', (time.time() - 95,)).fetchall()}
             out['online_user_ids'] = list(online_uids)
-            out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
             is_own = bool(u.get('is_owner'))
+            if is_own:
+                out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner FROM users WHERE id != ? ORDER BY role, name", (u['id'],)).fetchall()]
+            else:
+                out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
             out['users'] = [{**dict(r), 'phone': dec_text(r['phone']), 'cin': dec_text(r['cin']), 'password_plain': (dec_text(r['pw_enc']) if (is_own or r['role'] != 'admin') else ''), 'phone_verified': bool(r['phone_verified']) or r['role'] == 'admin', 'has_cin_photo': bool(r['cin_photo']), 'has_cin_back': bool(r['cin_photo_back']), 'cin_status': r['cin_status'] or '', 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner, phone_verified, cin, cin_photo, pw_enc, cin_photo_back, cin_status FROM users ORDER BY is_owner DESC, role, name").fetchall()]
             if not is_own:
                 out['audit_logs'] = []

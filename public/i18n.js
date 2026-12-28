@@ -336,6 +336,14 @@
     '🎬 Vidéo Interactive': ['🎬 فيديو تفاعلي', '🎬 Interactive Video'],
     '⚡ Fiche Résumé': ['⚡ ملخص', '⚡ Summary Sheet'],
     '🔒 Sécurité du mot de passe': ['🔒 أمان كلمة المرور', '🔒 Password Security'],
+
+    // Owner / Admin / Prof Direct Call Routing
+    'Appeler le Propriétaire': ['الاتصال بالمالك', 'Call Owner'],
+    '👑 Appeler le Propriétaire': ['👑 الاتصال بالمالك', '👑 Call Owner'],
+    "Appeler l'Administration": ['الاتصال بالإدارة', 'Call Administration'],
+    '📞 Ligne Directe — Direction & Administration': ['📞 خط مباشر — المالك والإدارة', '📞 Direct Line — Owner & Administration'],
+    'Appels directs autorisés pour les professeurs uniquement': ['مكالمات مباشرة متاحة للأساتذة فقط', 'Direct calls allowed for teachers only'],
+    'Appeler': ['اتصال', 'Call'],
   };
 
   // Ordered dynamic patterns: [RegExp, arBuilder, enBuilder]
