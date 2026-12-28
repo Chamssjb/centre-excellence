@@ -149,9 +149,18 @@ class SupabaseDB:
                 vals_part = m.group(3)
                 pk, all_cols = self._UPSERT_META[tbl]
                 pk_set = set(pk.split(','))
-                cols_sql = cols_part if cols_part else '(' + ','.join(all_cols) + ')'
-                upd = ', '.join(f'{c}=EXCLUDED.{c}' for c in all_cols if c not in pk_set)
-                s = f'INSERT INTO {tbl}{cols_sql} VALUES{vals_part} ON CONFLICT({pk}) DO UPDATE SET {upd}'
+                if cols_part:
+                    used_cols = [c.strip() for c in cols_part.strip('()').split(',') if c.strip()]
+                    cols_sql = cols_part
+                else:
+                    used_cols = list(all_cols)
+                    cols_sql = '(' + ','.join(all_cols) + ')'
+                upd_cols = [c for c in used_cols if c not in pk_set]
+                if upd_cols:
+                    upd = ', '.join(f'{c}=EXCLUDED.{c}' for c in upd_cols)
+                    s = f'INSERT INTO {tbl}{cols_sql} VALUES{vals_part} ON CONFLICT({pk}) DO UPDATE SET {upd}'
+                else:
+                    s = f'INSERT INTO {tbl}{cols_sql} VALUES{vals_part} ON CONFLICT({pk}) DO NOTHING'
         out = []
         idx = 0
         p_list = list(params or ())
@@ -909,21 +918,30 @@ def restore_snapshot(snap):
             for doc in arr:
                 if isinstance(doc, dict):
                     doc.setdefault('id', uuid.uuid4().hex[:10])
-                    db.execute('INSERT OR REPLACE INTO docs VALUES(?,?,?)', (k, doc['id'], json.dumps(doc)))
+                    db.execute('INSERT OR REPLACE INTO docs VALUES(?,?,?)', (k, doc['id'], enc_doc(doc)))
     if isinstance(snap.get('settings'), dict):
         for k, v in snap['settings'].items():
             db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (k, json.dumps(v)))
     if isinstance(snap.get('users'), list) and snap['users']:
         db.execute('DELETE FROM users')
         for u in snap['users']:
-            db.execute('INSERT OR REPLACE INTO users(id, email, name, role, teacher_id, salt, hash, blocked) VALUES(?,?,?,?,?,?,?,?)',
-                       (u['id'], u['email'], u['name'], u['role'], u.get('teacher_id'), u['salt'], u['hash'], int(u.get('blocked', 0))))
+            db.execute(
+                'INSERT OR REPLACE INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email, pw_enc, cin_photo_back, cin_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (
+                    u['id'], u['email'], u['name'], u['role'], u.get('teacher_id'), u['salt'], u['hash'],
+                    int(u.get('blocked', 0)), u.get('phone', ''), int(u.get('is_owner', 0)),
+                    int(u.get('phone_verified', 0)), u.get('cin', ''), u.get('cin_photo', ''),
+                    u.get('contact_email', ''), u.get('pw_enc', ''), u.get('cin_photo_back', ''),
+                    u.get('cin_status', '')
+                )
+            )
     if isinstance(snap.get('notifications'), list):
         db.execute('DELETE FROM notifications')
         for n in snap['notifications']:
             db.execute('INSERT OR REPLACE INTO notifications VALUES(?,?,?,?,?,?,?,?)',
                        (n['id'], n.get('user_id'), n.get('role'), n['title'], n['body'], n.get('link', ''), int(n.get('read', 0)), n.get('created_at', now_iso())))
     db.commit()
+    _cache_clear()
 
 
 def num(x, d=0.0):
@@ -1179,7 +1197,8 @@ def _parse_imported_document(filename, raw_bytes):
                         rid = rel.attrib.get('Id', '')
                         tgt = rel.attrib.get('Target', '')
                         if rid and tgt:
-                            media_path = 'word/' + tgt.lstrip('./')
+                            clean_tgt = tgt.lstrip('/')
+                            media_path = clean_tgt if clean_tgt.startswith('word/') else ('word/' + clean_tgt.lstrip('./'))
                             if media_path in zf.namelist():
                                 mext = media_path.rsplit('.', 1)[-1].lower()
                                 mime = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'webp': 'image/webp'}.get(mext)
@@ -1191,6 +1210,9 @@ def _parse_imported_document(filename, raw_bytes):
                     pass
             if 'word/document.xml' not in zf.namelist():
                 return None, 'Contenu document.xml introuvable dans ce fichier Word.'
+            xml_info = zf.getinfo('word/document.xml')
+            if xml_info.file_size > 12_000_000:
+                return None, 'Document Word trop volumineux (max 12 Mo décompressé).'
             root = ET.fromstring(zf.read('word/document.xml'))
             body = next((c for c in root if c.tag.endswith('}body')), root)
             num_counter = {}
@@ -1640,11 +1662,16 @@ def build_auto_sheets():
 
 def sheet_to_csv(sheet):
     import csv, io
+    def _safe_csv(val):
+        s = str(val if val is not None else '')
+        if s and s[0] in ('=', '+', '-', '@', '\t', '\r'):
+            return "'" + s
+        return s
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=';')
-    w.writerow(sheet['cols'])
+    w.writerow([_safe_csv(c) for c in sheet['cols']])
     for row in sheet['rows']:
-        w.writerow([str(v if v is not None else '') for v in row])
+        w.writerow([_safe_csv(v) for v in row])
     return '\ufeff' + buf.getvalue()
 
 
@@ -2571,8 +2598,8 @@ class H(BaseHTTPRequestHandler):
 
     def body(self):
         n = int(self.headers.get('Content-Length') or 0)
-        if n > 6_000_000:
-            return {}
+        if n > 9_000_000:
+            return {'__too_large__': True}
         try:
             return json.loads(self.rfile.read(n) or b'{}')
         except ValueError:
@@ -2664,10 +2691,19 @@ class H(BaseHTTPRequestHandler):
             path = '/index.html'
         if path.startswith('/uploads/'):
             f = os.path.normpath(os.path.join(UPLOADS, path[9:]))
-            if f.startswith(UPLOADS) and os.path.isfile(f):
+            try:
+                in_up = os.path.commonpath([os.path.abspath(UPLOADS), os.path.abspath(f)]) == os.path.abspath(UPLOADS)
+            except Exception:
+                in_up = False
+            if in_up and os.path.isfile(f):
                 return self.serve_file(f)
+            return self.send(404, {'error': 'Fichier introuvable'})
         f = os.path.normpath(os.path.join(STATIC, path.lstrip('/')))
-        if not f.startswith(STATIC) or not os.path.isfile(f):
+        try:
+            in_st = os.path.commonpath([os.path.abspath(STATIC), os.path.abspath(f)]) == os.path.abspath(STATIC)
+        except Exception:
+            in_st = False
+        if not in_st or not os.path.isfile(f):
             f = os.path.join(STATIC, 'index.html')
         self.serve_file(f)
 
@@ -2889,11 +2925,17 @@ class H(BaseHTTPRequestHandler):
         if m == 'POST' and path in ('reset/request', 'reset/confirm'):
             return self.send(403, {'error': "Seule l'administration peut modifier les mots de passe. Contactez le centre."})
 
-        # ----- EMAIL & PHONE VERIFICATION (Stateless + DB OTP) -----
+        # ----- EMAIL & PHONE VERIFICATION (Stateless + DB OTP, Rate-Limited) -----
         if m == 'POST' and path == 'verify/send':
             b = self.body()
             kind = clean(b.get('kind'), 10).lower()
             raw_val = clean(b.get('value'), 120)
+            ip = self.client_address[0] if self.client_address else '0.0.0.0'
+            rl_v = f'otp:{ip}:{kind}:{raw_val[:30]}'
+            vn, vt0 = self.fails.get(rl_v, (0, 0))
+            if vn >= 5 and time.time() - vt0 < 600:
+                return self.send(429, {'error': 'Trop de demandes de code. Réessayez dans 10 minutes.'})
+            self.fails[rl_v] = (vn + 1 if time.time() - vt0 < 600 else 1, vt0 if time.time() - vt0 < 600 else time.time())
             if kind == 'email':
                 if not valid_email(raw_val):
                     return self.send(400, {'error': 'Adresse email invalide (ex: nom@domaine.com)'})
@@ -2945,12 +2987,40 @@ class H(BaseHTTPRequestHandler):
             vtok = sign_token({'verified': 1, 'kind': kind, 'value': norm_val, 'exp': time.time() + 3600})
             return self.send(200, {'ok': 1, 'verified': True, 'token': vtok, 'normalized': norm_val})
 
-        # ----- LIVE CHAT (Client / Visitor <-> Admin) -----
+        # ----- GLOBAL PAYMENT SUSPENSION GUARD (Must run BEFORE chat, student/portal, gifts/claim, call/*, groups, courses/*) -----
+        if u and u.get('role') == 'client' and (
+            path in ('student/portal', 'my/children', 'groups', 'gifts/claim')
+            or path.startswith('groups/')
+            or path.startswith('courses/')
+            or path == 'chat'
+            or path.startswith('chat/')
+            or path.startswith('call/')
+        ):
+            pay_chk = evaluate_client_payment(u, send_alerts=True)
+            if pay_chk.get('suspended'):
+                return self.send(402, {
+                    'error': 'Compte suspendu (retard de paiement > 3 jours). Veuillez régler en Espèces ou par Carte Bancaire pour réactiver votre accès.',
+                    'payment_suspended': True,
+                    'credit': pay_chk.get('credit', 0),
+                    'next_deadline': pay_chk.get('next_deadline'),
+                })
+
+        # ----- LIVE CHAT (Client / Visitor <-> Admin — Strictly Isolated against IDOR) -----
         if m == 'GET' and path == 'chat':
-            tid = q.get('thread') or (u['id'] if u else clean(q.get('guest'), 40))
             all_c = sorted(lst('chats'), key=lambda c: (c.get('at') or '', float(c.get('ts') or 0), c.get('id') or ''))
-            if u and u['role'] == 'admin' and not q.get('thread'):
-                return self.send(200, {'messages': all_c})
+            if u and u['role'] == 'admin':
+                if not q.get('thread'):
+                    return self.send(200, {'messages': all_c})
+                tid = clean(q.get('thread'), 60)
+            elif u:
+                # Authenticated non-admins can ONLY ever read their own thread!
+                tid = u['id']
+            else:
+                # Unauthenticated visitors can ONLY read ephemeral guest threads prefixed with 'g-'!
+                req_g = clean(q.get('guest'), 40)
+                if not req_g.startswith('g-') or len(req_g) < 4:
+                    return self.send(200, {'messages': [], 'admin_online': False, 'owner_online': False})
+                tid = req_g
             msgs = [c for c in all_c if c.get('thread') == tid]
             if u and u['role'] != 'admin' and tid == u['id']:
                 for c_msg in msgs:
@@ -2988,7 +3058,13 @@ class H(BaseHTTPRequestHandler):
             if not text and not att:
                 return self.send(400, {'error': 'Message ou pièce jointe requis'})
             is_adm = bool(u and u['role'] == 'admin')
-            thread = clean(b.get('thread'), 60) if is_adm else (u['id'] if u else clean(b.get('guest'), 40) or 'guest')
+            if is_adm:
+                thread = clean(b.get('thread'), 60)
+            elif u:
+                thread = u['id']
+            else:
+                raw_g = clean(b.get('guest'), 40)
+                thread = raw_g if raw_g.startswith('g-') and len(raw_g) >= 4 else ('g-' + re.sub(r'[^a-zA-Z0-9_-]', '', raw_g)[:20] or 'g-guest')
             if is_adm and not thread:
                 return self.send(400, {'error': 'Destinataire requis'})
             sname = "Centre l'Excellence" if is_adm else (u['name'] if u else clean(b.get('name'), 60) or 'Visiteur')
@@ -3108,21 +3184,24 @@ class H(BaseHTTPRequestHandler):
             })
 
         if m == 'POST' and path == 'gifts/claim':
+            if not u:
+                return self.send(401, {'error': 'Connexion requise pour réclamer un cadeau.'})
             b = self.body()
             gid = clean(b.get('gift_id'), 40)
             gift = next((g for g in DEFAULT_GIFTS if g['id'] == gid), None)
-            nom = clean(b.get('nom') or (u['name'] if u else ''), 80)
-            tel = clean(b.get('tel'), 30)
+            nom = clean(b.get('nom') or u['name'], 80)
+            tel = clean(b.get('tel') or dec_text(u.get('phone', '')), 30)
             if not gift or not nom or not tel:
                 return self.send(400, {'error': 'Cadeau, nom et téléphone requis'})
+            if any(c.get('user') == u['id'] and c.get('gift_id') == gift['id'] for c in lst('claims')):
+                return self.send(409, {'error': 'Vous avez déjà réclamé ce cadeau.'})
             code = 'CAD-' + secrets.token_hex(3).upper()
             claim = put('claims', {
                 'date': today(), 'code': code, 'gift_id': gift['id'], 'gift_title': gift['title'],
-                'nom': nom, 'tel': tel, 'user': u['id'] if u else None, 'status': 'validé'
+                'nom': nom, 'tel': tel, 'user': u['id'], 'status': 'validé'
             })
             notify("Cadeau réclamé", f"{nom} ({tel}) a débloqué : {gift['title']} (Code {code})", '#/admin/dash', role='admin')
-            if u:
-                notify("Cadeau confirmé", f"Votre bon {code} pour « {gift['title']} » est prêt au centre !", '#/student/cadeau', user_id=u['id'])
+            notify("Cadeau confirmé", f"Votre bon {code} pour « {gift['title']} » est prêt au centre !", '#/student/cadeau', user_id=u['id'])
             return self.send(200, {'ok': 1, 'claim': claim})
 
         if m == 'POST' and path == 'contact':
@@ -3345,15 +3424,6 @@ class H(BaseHTTPRequestHandler):
                     'text': txt, 'at': now_iso(), 'ts': time.time(),
                     'read_admin': (srole == 'admin'), 'read_client': False, 'call_event': ev_kind
                 })
-
-            if now_t - _LAST_CALL_PRUNE > 20:
-                _LAST_CALL_PRUNE = now_t
-                stale_ring = db.execute("SELECT id, thread, name, initiator FROM calls WHERE status='ringing' AND updated<?", (now_t - 45,)).fetchall()
-                for sr in stale_ring:
-                    db.execute("UPDATE calls SET status='missed', ended_at=? WHERE id=?", (now_t, sr['id']))
-                    _log_call_chat(sr['thread'], sr['name'], sr['initiator'], 'missed')
-                db.execute("UPDATE calls SET status='answered', ended_at=? WHERE status='active' AND updated<?", (now_t, now_t - 60))
-                db.commit()
 
             def _row_col(row, key, default=''):
                 if not row:
@@ -3903,29 +3973,13 @@ class H(BaseHTTPRequestHandler):
             )
             return self.send(200, {'ok': 1, 'message': f'Demande de règlement par {method} envoyée à la direction !'})
 
-        # Payment Suspension Guard: if client is > 3 days overdue, block access to chat, groups, portal, calls, games, courses!
-        if u['role'] == 'client' and (
-            path in ('student/portal', 'my/children', 'groups')
-            or path.startswith('groups/')
-            or path.startswith('courses/')
-            or path.startswith('chat')
-            or path.startswith('call/')
-            or path.startswith('claim')
-        ):
-            pay_chk = evaluate_client_payment(u, send_alerts=True)
-            if pay_chk.get('suspended'):
-                return self.send(402, {
-                    'error': 'Compte suspendu (retard de paiement > 3 jours). Veuillez régler en Espèces ou par Carte Bancaire pour réactiver votre accès.',
-                    'payment_suspended': True,
-                    'credit': pay_chk.get('credit', 0),
-                    'next_deadline': pay_chk.get('next_deadline'),
-                })
-
         # ----- PROTECTED DOCUMENT IMPORTER (Word .docx / .doc / .rtf / .txt -> Non-Downloadable Canvas Slides) -----
         if m == 'POST' and path == 'courses/import-doc':
             if u['role'] not in ('admin', 'prof'):
                 return self.send(403, {'error': "Seuls les professeurs et l'administration peuvent importer des documents."})
             b = self.body()
+            if b.get('__too_large__'):
+                return self.send(413, {'error': 'Fichier trop volumineux (max 6 Mo)'})
             fname = clean(b.get('filename'), 140)
             b64 = str(b.get('data_b64') or '').strip()
             if ',' in b64 and b64.startswith('data:'):
@@ -4112,7 +4166,11 @@ class H(BaseHTTPRequestHandler):
             db.execute('UPDATE users SET salt=?, hash=?, pw_enc=? WHERE id=?', (s, hash_pw(new_pw, s), enc_text(new_pw), u['id']))
             db.commit()
             _cache_clear('u:')
-            return self.send(200, {'ok': 1})
+            fresh_u = dict(db.execute('SELECT * FROM users WHERE id=?', (u['id'],)).fetchone())
+            u_pub = self.pub(fresh_u)
+            tok = sign_token({**u_pub, 'pv': s[:8], 'exp': time.time() + 7 * 86400})
+            sec = '; Secure' if IS_VERCEL else ''
+            return self.send(200, {'ok': 1}, {'Set-Cookie': f'sid={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{sec}'})
 
         if m == 'GET' and path == 'summary':
             sync_auto_teacher_absences()
@@ -4301,6 +4359,7 @@ class H(BaseHTTPRequestHandler):
                     k = row.get('kind')
                     if k in out:
                         out[k].append(dec_doc(row.get('doc')))
+                out['courses'] = [_course_preview(c) for c in out.get('courses', [])]
                 out['chats'].sort(key=lambda c: (c.get('at') or '', float(c.get('ts') or 0), c.get('id') or ''))
                 s_norm = normalize_site_dict(b.get('site'))
                 _cache_set('site', s_norm)
@@ -4310,7 +4369,7 @@ class H(BaseHTTPRequestHandler):
                 online_uids = {r['user_id'] for r in online_rows if r.get('user_id')}
                 out['online_user_ids'] = list(online_uids)
                 is_own = bool(u.get('is_owner'))
-                all_users = [{**r, 'phone': dec_text(r.get('phone', '')), 'cin': dec_text(r.get('cin', '')), 'password_plain': (dec_text(r.get('pw_enc', '')) if (is_own or r.get('role') != 'admin') else ''), 'phone_verified': bool(r.get('phone_verified')) or r.get('role') == 'admin', 'has_cin_photo': bool(r.get('has_cin_photo')), 'has_cin_back': bool(r.get('has_cin_back')), 'cin_status': r.get('cin_status') or '', 'is_owner': bool(r.get('is_owner')), 'online': r['id'] in online_uids} for r in (b.get('users') or [])]
+                all_users = [{**{k: v for k, v in r.items() if k not in ('pw_enc', 'cin_photo', 'cin_photo_back')}, 'phone': dec_text(r.get('phone', '')), 'cin': dec_text(r.get('cin', '')), 'password_plain': (dec_text(r.get('pw_enc', '')) if (is_own or r.get('role') != 'admin') else ''), 'phone_verified': bool(r.get('phone_verified')) or r.get('role') == 'admin', 'has_cin_photo': bool(r.get('has_cin_photo')), 'has_cin_back': bool(r.get('has_cin_back')), 'cin_status': r.get('cin_status') or '', 'is_owner': bool(r.get('is_owner')), 'online': r['id'] in online_uids} for r in (b.get('users') or [])]
                 if not is_own:
                     out['audit_logs'] = []
                 else:
@@ -4374,6 +4433,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, out)
             sync_auto_teacher_absences()
             out = lst_all()
+            out['courses'] = [_course_preview(c) for c in out.get('courses', [])]
             out['site'] = site()
             online_uids = {r['user_id'] for r in db.execute('SELECT DISTINCT user_id FROM presence WHERE user_id IS NOT NULL AND last_seen>?', (time.time() - 95,)).fetchall()}
             out['online_user_ids'] = list(online_uids)
@@ -4382,7 +4442,20 @@ class H(BaseHTTPRequestHandler):
                 out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner FROM users WHERE id != ? ORDER BY role, name", (u['id'],)).fetchall()]
             else:
                 out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
-            out['users'] = [{**dict(r), 'phone': dec_text(r['phone']), 'cin': dec_text(r['cin']), 'password_plain': (dec_text(r['pw_enc']) if (is_own or r['role'] != 'admin') else ''), 'phone_verified': bool(r['phone_verified']) or r['role'] == 'admin', 'has_cin_photo': bool(r['cin_photo']), 'has_cin_back': bool(r['cin_photo_back']), 'cin_status': r['cin_status'] or '', 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner, phone_verified, cin, cin_photo, pw_enc, cin_photo_back, cin_status FROM users ORDER BY is_owner DESC, role, name").fetchall()]
+            out['users'] = [{**{k: v for k, v in dict(r).items() if k not in ('pw_enc', 'cin_photo', 'cin_photo_back')}, 'phone': dec_text(r['phone']), 'cin': dec_text(r['cin']), 'password_plain': (dec_text(r['pw_enc']) if (is_own or r['role'] != 'admin') else ''), 'phone_verified': bool(r['phone_verified']) or r['role'] == 'admin', 'has_cin_photo': bool(r['cin_photo']), 'has_cin_back': bool(r['cin_photo_back']), 'cin_status': r['cin_status'] or '', 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner, phone_verified, cin, cin_photo, pw_enc, cin_photo_back, cin_status FROM users ORDER BY is_owner DESC, role, name").fetchall()]
+            now_ts = time.time()
+            owner_ids = {r['id'] for r in out['users'] if r.get('is_owner')}
+            raw_c_sql = [dict(c) for c in db.execute('SELECT * FROM calls ORDER BY created DESC LIMIT 80').fetchall()]
+            if not is_own:
+                raw_c_sql = [c for c in raw_c_sql if ((c.get('caller_id') or '') not in owner_ids and (c.get('target_id') or '') not in owner_ids) or c.get('caller_id') == u['id'] or c.get('target_id') == u['id']]
+            out['calls'] = [{
+                'id': c.get('id'), 'thread': c.get('thread'), 'name': c.get('name'), 'initiator': c.get('initiator'),
+                'caller_id': c.get('caller_id') or '', 'target_id': c.get('target_id') or '',
+                'peer_id': ('__owner__' if ((c.get('target_id') if c.get('caller_id') == u['id'] else (c.get('caller_id') or c.get('thread') or '')) in owner_ids and not is_own) else (c.get('target_id') if c.get('caller_id') == u['id'] else (c.get('caller_id') or c.get('thread') or ''))),
+                'status': ('answered' if (c.get('status') == 'ended' and float(c.get('answered_at') or 0) > 0) else ('missed' if c.get('status') == 'ended' else (c.get('status') or 'missed'))),
+                'at': datetime.fromtimestamp(float(c.get('created') or now_ts), TUNIS_TZ).strftime('%Y-%m-%d %H:%M'),
+                'duration': max(0, int(float(c.get('ended_at') or c.get('updated') or 0) - float(c.get('answered_at') or 0))) if float(c.get('answered_at') or 0) > 0 else 0,
+            } for c in raw_c_sql]
             if not is_own:
                 out['audit_logs'] = []
             else:
@@ -4438,6 +4511,8 @@ class H(BaseHTTPRequestHandler):
             })
 
         if m == 'POST' and path == 'admin/messaging/test':
+            if not u.get('is_owner'):
+                return self.send(403, {'error': 'Réservé exclusivement au Propriétaire (Chamss).'})
             b = self.body()
             kind = clean(b.get('kind'), 10).lower()
             target = clean(b.get('target'), 120)
@@ -5066,7 +5141,7 @@ class H(BaseHTTPRequestHandler):
                     r['status'] = 'acceptée'
                     put('registrations', r)
                     full = (r.get('prenom', '') + ' ' + r['nom']).strip()
-                    put('students', {'nom': full, 'niveau': r.get('niveau', ''), 'tel': r['tel'], 'fee': 0, 'matieres': r.get('matieres', '')})
+                    put('students', {'nom': full, 'niveau': r.get('niveau', ''), 'tel': r['tel'], 'fee': 0, 'matieres': r.get('matieres', ''), 'parent_email': r.get('email', ''), 'user_id': r.get('user')})
                     if r.get('user'):
                         notify("Inscription acceptée", f"L'inscription de {full} a été validée par le centre.", '#/account', user_id=r['user'])
                 if not any(x.get('status') == 'attente' for x in lst('registrations')):
@@ -5122,8 +5197,11 @@ class H(BaseHTTPRequestHandler):
                     mark_admin_notif_read('#/admin/lib')
                 return self.send(200, {'ok': 1})
             if a == 'invoice':
+                st_id = b.get('student_id')
+                st_doc = get('students', st_id) if st_id else None
                 make_invoice(clean(b.get('client'), 80), clean(b.get('label')), num(b.get('amount')), False,
-                             student_id=b.get('student_id'), deadline=clean(b.get('deadline'), 10) or None)
+                             student_id=st_id, deadline=clean(b.get('deadline'), 10) or None,
+                             user_id=st_doc.get('user_id') if st_doc else None)
                 return self.send(200, {'ok': 1})
             if a == 'toggle_promo':
                 p = get('promos', b.get('id'))
@@ -5168,7 +5246,7 @@ class H(BaseHTTPRequestHandler):
                 invs = lst('invoices')
                 for s in lst('students'):
                     if num(s.get('fee')) > 0 and not any(i['client'] == s['nom'] and i['label'] == 'Mensualité ' + mth for i in invs):
-                        make_invoice(s['nom'], 'Mensualité ' + mth, num(s['fee']), False, student_id=s['id'])
+                        make_invoice(s['nom'], 'Mensualité ' + mth, num(s['fee']), False, student_id=s['id'], user_id=s.get('user_id'))
                         n += 1
                 return self.send(200, {'created': n})
             if a == 'pay_salary':

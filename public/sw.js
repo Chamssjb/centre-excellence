@@ -1,4 +1,4 @@
-const CACHE = 'excellence-v66';
+const CACHE = 'excellence-v67';
 const SHELL = ['/', '/index.html', '/style.css', '/i18n.js', '/games.js', '/courses.js', '/app.js', '/manifest.json', '/img/logo.jpg', '/img/icon-192.png', '/img/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -14,7 +14,7 @@ self.addEventListener('activate', e => {
 
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.pathname.startsWith('/api/')) return;
+  if (e.request.method !== 'GET' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/uploads/')) return;
   e.respondWith(
     fetch(e.request).then(res => {
       if (res.ok && url.origin === location.origin) {
@@ -49,7 +49,10 @@ function showCallNotif(data) {
 }
 
 self.addEventListener('push', e => {
-  const data = e.data ? e.data.json() : { title: "Centre l'Excellence", body: 'Nouvelle notification' };
+  let data = { title: "Centre l'Excellence", body: 'Nouvelle notification' };
+  if (e.data) {
+    try { data = e.data.json(); } catch { try { data.body = e.data.text(); } catch {} }
+  }
   const isCall = data && (data.type === 'incoming_call' || data.call_id);
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {

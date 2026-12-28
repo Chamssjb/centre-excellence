@@ -1,9 +1,19 @@
 /* Centre l'Excellence — Premium PWA Web App with Floating Windows & Phone/PC Mode */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const jse = s => JSON.stringify(String(s ?? '')).replace(/"/g, '&quot;');
+const jse = s => esc(JSON.stringify(String(s ?? '')));
+const safeUrl = u => {
+  const s = String(u ?? '').trim();
+  if (!s) return '';
+  if (/^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf);base64,/i.test(s)) return s;
+  if (/^(\/(?!\/)|https?:\/\/)/i.test(s)) return s;
+  return '';
+};
 const fmt = n => (+n || 0).toFixed(3) + ' DT';
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 const sum = a => a.reduce((s, x) => s + (+x.amount || 0), 0);
 
 // Crisp Lucide-style SVG icons
@@ -476,7 +486,7 @@ function renderAttachmentPreview(slot, previewId) {
   const isImg = (att.type || '').startsWith('image/');
   el.innerHTML = `
     <div class="att-preview-pill">
-      ${isImg ? `<img src="${att.data}" alt="Aperçu">` : `<span class="att-pdf-ic">PDF</span>`}
+      ${isImg ? `<img src="${esc(safeUrl(att.data))}" alt="Aperçu">` : `<span class="att-pdf-ic">PDF</span>`}
       <span class="att-name">${esc(att.name)}</span>
       <button type="button" class="att-rm" onclick="clearAttachment(${jse(slot)},${jse(previewId)})" title="Retirer">×</button>
     </div>`;
@@ -488,15 +498,19 @@ function clearAttachment(slot, previewId) {
 }
 function renderAttachmentHtml(att, compact = false) {
   if (!att || !att.data) return '';
-  const isImg = (att.type || '').startsWith('image/') || String(att.data).startsWith('data:image/');
+  const url = safeUrl(att.data);
+  if (!url) return '';
+  const isImg = (att.type || '').startsWith('image/') || String(url).startsWith('data:image/');
   if (isImg) {
     return `<div class="att-wrap ${compact ? 'compact' : ''}">
-      <img class="att-img" src="${att.data}" alt="${esc(att.name || 'Image')}" onclick="openLightbox(this.src, ${jse(att.name || 'Image jointe')})">
+      <img class="att-img" src="${esc(url)}" alt="${esc(att.name || 'Image')}" onclick="openLightbox(this.src, ${jse(att.name || 'Image jointe')})">
     </div>`;
   }
-  return `<a class="att-file-link" href="${att.data}" download="${esc(att.name || 'document.pdf')}">${IC.clip} ${esc(att.name || 'Pièce jointe (PDF)')}</a>`;
+  return `<a class="att-file-link" href="${esc(url)}" download="${esc(att.name || 'document.pdf')}">${IC.clip} ${esc(att.name || 'Pièce jointe (PDF)')}</a>`;
 }
 function openLightbox(src, title = 'Aperçu image') {
+  const url = safeUrl(src);
+  if (!url) return;
   const lb = document.createElement('div');
   lb.className = 'lightbox-bg';
   lb.onclick = ev => { if (ev.target === lb) lb.remove(); };
@@ -505,11 +519,11 @@ function openLightbox(src, title = 'Aperçu image') {
       <div class="lightbox-head">
         <span>${esc(title)}</span>
         <div style="display:flex;gap:8px">
-          <a class="btn sm ghost" href="${src}" download="${esc(title)}">${IC.dl} Télécharger</a>
+          <a class="btn sm ghost" href="${esc(url)}" download="${esc(title)}">${IC.dl} Télécharger</a>
           <button class="btn sm bad" onclick="this.closest('.lightbox-bg').remove()">${IC.x}</button>
         </div>
       </div>
-      <img src="${src}" alt="${esc(title)}">
+      <img src="${esc(url)}" alt="${esc(title)}">
     </div>`;
   document.body.appendChild(lb);
 }
@@ -957,7 +971,7 @@ async function boot() {
     }
   }
 }
-addEventListener('hashchange', () => { notifOpen = false; route(); });
+addEventListener('hashchange', () => { notifOpen = false; closeModal(); route(); });
 
 function currentPage() {
   const h = (location.hash.slice(2) || '').split('/');
@@ -2306,6 +2320,7 @@ function printTimetable(isAdmin = false) {
   const days = hasSunday ? TT_DAYS : TT_DAYS.slice(0, 6);
   const times = [...new Set(tt.map(s => s.time))].sort((a, b) => ttTimeSortKey(a) - ttTimeSortKey(b));
   const w = window.open('');
+  if (!w) { toast('Autorisez les fenêtres popup pour imprimer', 'err'); return; }
   w.document.write(`<!DOCTYPE html><html><head><title>Emploi du temps — ${esc(S.name)}</title><style>body{font-family:Segoe UI,sans-serif;max-width:1050px;margin:24px auto;color:#0f172a}header{display:flex;align-items:center;justify-content:space-between;border-bottom:2px solid #0b162c;padding-bottom:12px;margin-bottom:18px}table{width:100%;border-collapse:collapse;font-size:12px}th{background:#0b162c;color:#fff;padding:9px;border:1px solid #0b162c}td{border:1px solid #cbd5e1;padding:8px;vertical-align:top}.hr{background:#f1f5f9;font-weight:700;text-align:center;white-space:nowrap}.slot{background:#eff6ff;border-left:3px solid #1e3a8a;padding:6px;margin-bottom:4px;border-radius:4px}</style></head>
   <body><header><div style="display:flex;align-items:center;gap:12px"><img src="/img/logo.jpg" style="width:46px;height:46px;border-radius:10px"><div><h1 style="margin:0;font-size:20px">${esc(S.name)} — Emploi du temps</h1><small>${esc(ttLevel === 'Tous' ? 'Tous les niveaux' : ttLevel)} · ${esc(S.address)}</small></div></div><div>${today()}</div></header>
   <table><tr><th>Horaire</th>${days.map(d => `<th>${d}</th>`).join('')}</tr>
@@ -2709,8 +2724,9 @@ async function submitAddChild(e) {
 
 function printClientInv(no, dt, client, label, amount, paid) {
   const w = window.open('');
-  w.document.write(`<!DOCTYPE html><html><head><title>Reçu ${no}</title><style>body{font-family:Segoe UI,sans-serif;max-width:720px;margin:40px auto;color:#0f172a}header{display:flex;justify-content:space-between;border-bottom:2px solid #0b162c;padding-bottom:16px;margin-bottom:24px}table{width:100%;border-collapse:collapse;margin:20px 0}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}</style></head>
-  <body><header><div style="display:flex;align-items:center;gap:12px"><img src="/img/logo.jpg" style="width:48px;height:48px;border-radius:10px"><div><h1 style="margin:0">${esc(S.name)}</h1><div>${esc(S.address)} · ${esc(S.phone)}</div></div></div><div style="text-align:right"><h2>Facture ${no}</h2><div>Date : ${dt}</div></div></header>
+  if (!w) { toast('Autorisez les fenêtres popup pour imprimer', 'err'); return; }
+  w.document.write(`<!DOCTYPE html><html><head><title>Reçu ${esc(no)}</title><style>body{font-family:Segoe UI,sans-serif;max-width:720px;margin:40px auto;color:#0f172a}header{display:flex;justify-content:space-between;border-bottom:2px solid #0b162c;padding-bottom:16px;margin-bottom:24px}table{width:100%;border-collapse:collapse;margin:20px 0}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}</style></head>
+  <body><header><div style="display:flex;align-items:center;gap:12px"><img src="/img/logo.jpg" style="width:48px;height:48px;border-radius:10px"><div><h1 style="margin:0">${esc(S.name)}</h1><div>${esc(S.address)} · ${esc(S.phone)}</div></div></div><div style="text-align:right"><h2>Facture ${esc(no)}</h2><div>Date : ${esc(dt)}</div></div></header>
   <p>Client : <strong>${esc(client)}</strong></p><table><tr><th>Désignation</th><th>Montant</th></tr><tr><td>${esc(label)}</td><td>${fmt(amount)}</td></tr></table><p>Statut : <b>${paid ? 'PAYÉE' : 'À PAYER (CRÉDIT)'}</b></p></body></html>`);
   w.document.close(); w.print();
 }
@@ -2909,7 +2925,7 @@ function nextDateForWeekday(dayName) {
   const curIdx = (now.getDay() + 6) % 7;
   const diff = (idx - curIdx + 7) % 7 || 7;
   const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff);
-  return target.toISOString().slice(0, 10);
+  return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`;
 }
 function extractStartHHMM(timeRange) {
   const m = /(\d{1,2})\s*[:h]\s*(\d{2})/i.exec(String(timeRange || ''));
@@ -3125,7 +3141,7 @@ let _adminLoadedAt = 0;
 async function loadAll() {
   const raw = await api('admin/all');
   const d = reconcileAdminData(raw);
-  ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests', 'promos', 'referrals'].forEach(k => { A[k] = d[k] || []; });
+  ['students', 'teachers', 'sessions', 'products', 'orders', 'registrations', 'invoices', 'payments', 'expenses', 'messages', 'claims', 'chats', 'timetable', 'session_requests', 'promos', 'referrals', 'courses'].forEach(k => { A[k] = d[k] || []; });
   A.chat_contacts = d.chat_contacts || [];
   A.online_user_ids = d.online_user_ids || [];
   A.users = d.users || [];
@@ -3166,6 +3182,15 @@ async function mut(fn, msg) {
   } catch {}
 }
 
+async function renderAdminKeepFocus(inputId) {
+  await renderAdmin();
+  const el = document.getElementById(inputId);
+  if (el) {
+    el.focus();
+    const len = el.value.length;
+    try { el.setSelectionRange(len, len); } catch {}
+  }
+}
 async function renderAdmin() {
   const pReg = A.registrations.filter(r => r.status === 'attente').length;
   const pOrd = A.orders.filter(o => o.status === 'attente').length;
@@ -3730,7 +3755,7 @@ const AV = {
       </div>
       <div class="card">
         <div class="filter-bar">
-          <input placeholder="Rechercher par nom, email, téléphone ou rôle..." value="${esc(usrQ)}" oninput="usrQ=this.value;renderAdmin()">
+          <input id="adm-usr-q" placeholder="Rechercher par nom, email, téléphone ou rôle..." value="${esc(usrQ)}" oninput="usrQ=this.value;renderAdminKeepFocus('adm-usr-q')">
         </div>
         <div class="tbl"><table>
           <tr><th>Utilisateur</th><th>Identifiant</th><th>Mot de passe (Admin)</th><th>Téléphone & CIN</th><th>Rôle</th><th>Statut</th><th>Actions (Admin)</th></tr>
@@ -3900,7 +3925,7 @@ const AV = {
       return `<div class="main-head"><h2>Absences & Retards — Élèves</h2></div>${subtabs}
         <div class="card">
           <div class="filter-bar">
-            <div class="search-box">${IC.search}<input placeholder="Rechercher un élève..." value="${esc(absEleveQ)}" oninput="absEleveQ=this.value;renderAdmin()"></div>
+            <div class="search-box">${IC.search}<input id="adm-ses-q" placeholder="Rechercher un élève..." value="${esc(absEleveQ)}" oninput="absEleveQ=this.value;renderAdminKeepFocus('adm-ses-q')"></div>
             <div class="pills">
               <button class="${absEleveFilter === 'all' ? 'on' : ''}" onclick="absEleveFilter='all';renderAdmin()">Tous (${rows.length})</button>
               <button class="${absEleveFilter === 'absent' ? 'on' : ''}" onclick="absEleveFilter='absent';renderAdmin()">Absents</button>
@@ -4103,7 +4128,7 @@ const AV = {
             <button class="${finFilter === 'late' ? 'on' : ''}" onclick="finFilter='late';renderAdmin()">En retard</button>
           </div>
         </div>
-        <div class="search-box" style="margin-bottom:14px">${IC.search}<input placeholder="Rechercher par N°, client, désignation..." value="${esc(finQ)}" oninput="finQ=this.value;renderAdmin()"></div>
+        <div class="search-box" style="margin-bottom:14px">${IC.search}<input id="adm-fin-q" placeholder="Rechercher par N°, client, désignation..." value="${esc(finQ)}" oninput="finQ=this.value;renderAdminKeepFocus('adm-fin-q')"></div>
         <div class="tbl"><table>
           <tr><th>N°</th><th>Date / Éch.</th><th>Client</th><th>Désignation</th><th>Montant</th><th>Statut</th><th>Actions</th></tr>
           ${filteredInvs.map(i => `<tr>
@@ -4412,7 +4437,7 @@ function openEditUserModal(uid) {
 async function submitEditUser(e, uid) {
   const o = fd(e);
   await mut(() => api('admin/users/' + uid + '/edit', 'POST', o), 'Compte mis à jour avec succès !');
-  closeFloatWindow();
+  closeModal();
 }
 function openCreateAdminModal() {
   openFloatWindow('Créer un nouveau compte Administrateur', `
@@ -4428,7 +4453,7 @@ function openCreateAdminModal() {
 async function submitCreateAdmin(e) {
   const o = fd(e);
   await mut(() => api('admin/users/create', 'POST', o), 'Nouveau compte Admin créé !');
-  closeFloatWindow();
+  closeModal();
 }
 const addDoc = async (e, k) => { const o = fd(e); await mut(() => api('c/' + k, 'POST', o), 'Ajouté avec succès'); };
 async function addProduct(e) { const o = fd(e); if (uploadedImg) o.image = uploadedImg; uploadedImg = ''; await mut(() => api('c/products', 'POST', o), 'Produit ajouté'); }
@@ -4625,7 +4650,7 @@ async function testMessagingCfg(kind) {
     const r = await api('admin/messaging/test', 'POST', { kind, target });
     toast(r.message || 'Test réussi !');
   } catch (err) {
-    toast(err.message || 'Erreur lors du test', true);
+    toast(err.message || 'Erreur lors du test', 'err');
   }
 }
 async function downloadFullBackup() {
@@ -4660,6 +4685,7 @@ async function saveSite(e) { const o = fd(e); if (uploadedImg) { o.hero_image = 
 function printInv(id) {
   const i = A.invoices.find(x => x.id === id); if (!i) return;
   const w = window.open('');
+  if (!w) { toast('Autorisez les fenêtres popup pour imprimer', 'err'); return; }
   w.document.write(`<!DOCTYPE html><html><head><title>Facture ${i.no}</title><style>body{font-family:Segoe UI,sans-serif;max-width:720px;margin:40px auto;color:#0f172a}header{display:flex;justify-content:space-between;border-bottom:2px solid #0b162c;padding-bottom:16px;margin-bottom:24px}h1{margin:0;color:#0b162c}table{width:100%;border-collapse:collapse;margin:20px 0}th,td{border:1px solid #cbd5e1;padding:10px;text-align:left}th{background:#f1f5f9}.st{display:inline-block;padding:6px 14px;border-radius:99px;font-weight:700;background:${i.paid ? '#d1fae5;color:#065f46' : '#fee2e2;color:#991b1b'}}</style></head>
   <body><header><div style="display:flex;align-items:center;gap:14px"><img src="/img/logo.jpg" style="width:54px;height:54px;border-radius:12px;object-fit:cover"><div><h1>${esc(S.name)}</h1><div>${esc(S.address)}<br>${esc(S.phone)} · ${esc(S.email)}</div></div></div><div style="text-align:right"><h2>Facture ${i.no}</h2><div>Date : ${i.date}</div></div></header>
   <p>Facturé à : <strong>${esc(i.client)}</strong></p>
@@ -4727,6 +4753,7 @@ function financeMonthlyBarsHtml() {
 function printFinanceReport() {
   const inc = sum(A.payments), exp = sum(A.expenses), imp = sum(A.invoices.filter(i => !i.paid));
   const w = window.open('');
+  if (!w) { toast('Autorisez les fenêtres popup pour imprimer', 'err'); return; }
   w.document.write(`<!DOCTYPE html><html><head><title>Bilan Financier</title><style>body{font-family:Segoe UI,sans-serif;max-width:780px;margin:30px auto;color:#0f172a}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left;font-size:13px}th{background:#f1f5f9}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0}.box{border:1px solid #cbd5e1;padding:12px;border-radius:8px}</style></head>
   <body><div style="display:flex;align-items:center;gap:12px;border-bottom:2px solid #0b162c;padding-bottom:12px"><img src="/img/logo.jpg" style="width:48px;height:48px;border-radius:10px"><div><h1 style="margin:0">${esc(S.name)} — Bilan Financier</h1><small>${today()} · ${esc(S.address)}</small></div></div>
   <div class="grid"><div class="box">Recettes<br><b>${fmt(inc)}</b></div><div class="box">Dépenses<br><b>${fmt(exp)}</b></div><div class="box">Solde Net<br><b>${fmt(inc - exp)}</b></div><div class="box">Impayés<br><b>${fmt(imp)}</b></div></div>
@@ -4865,7 +4892,11 @@ function finishTutorial() {
 }
 
 function downloadCsv(filename, headers, rows) {
-  const escCsv = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const escCsv = v => {
+    let s = String(v ?? '');
+    if (s && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  };
   const lines = [headers.map(escCsv).join(';'), ...rows.map(r => r.map(escCsv).join(';'))];
   const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
   const a = document.createElement('a');
@@ -5292,13 +5323,14 @@ function toggleRecordCall() {
     }
     const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
     const rec = mime ? new MediaRecorder(dest.stream, { mimeType: mime }) : new MediaRecorder(dest.stream);
+    const recPeerName = String(CALL?.name || 'client');
     const chunks = [];
     rec.ondataavailable = ev => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
     rec.onstop = () => {
       try { ctx.close(); } catch {}
       if (!chunks.length) return;
       const blob = new Blob(chunks, { type: mime || 'audio/webm' });
-      const safeName = `appel-${String(CALL?.name || 'client').replace(/[^a-zA-Z0-9_-]/g, '_')}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.webm`;
+      const safeName = `appel-${recPeerName.replace(/[^a-zA-Z0-9_-]/g, '_')}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.webm`;
       if (window.ExcellenceNative && typeof window.ExcellenceNative.saveRecording === 'function') {
         const rd = new FileReader();
         rd.onloadend = () => {
@@ -5726,18 +5758,22 @@ window.onNativeFcmToken = function(tok) {
     fetch('/api/fcm/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: tok }) }).catch(() => {});
   }
 };
+let _nativeCallAnswering = false;
 window.onNativeCallAction = async function(action, callId) {
   if (!callId) return;
   if (!U) { window._pendingNativeCall = { action, callId }; return; }
   if (action === 'decline') { await declineIncomingCall(callId); return; }
   if (action === 'answer') {
+    _nativeCallAnswering = true;
     CALL_DISMISSED.add(callId);
     try {
       const r = await fetch('/api/call/poll?id=' + encodeURIComponent(callId)).then(x => x.ok ? x.json() : null);
       if (r && r.call && r.call.offer && r.call.status === 'ringing') {
         await acceptIncomingCall(r.call.id, r.call.name || "Centre l'Excellence", r.call.offer);
       }
-    } catch {}
+    } catch {} finally {
+      _nativeCallAnswering = false;
+    }
   }
 };
 
@@ -5951,7 +5987,7 @@ window.pinSetupTap = async function pinSetupTap(d) {
     cfg.enabled = true;
     saveLockCfg(cfg);
     _pinSetupMode = null; _pinSetupFirst = ''; _pinSetupBuf = '';
-    closeFloatWindow();
+    closeModal();
     toast('🔒 Code PIN activé avec succès !');
     if (location.hash.startsWith('#/admin')) renderAdmin();
   }
@@ -5972,7 +6008,7 @@ window.setupAppBiometric = async function setupAppBiometric() {
     saveLockCfg(cfg);
     toast('🧬 Empreinte / Face ID activé avec succès !');
     if (location.hash.startsWith('#/admin')) renderAdmin();
-    else if ($('#float-win-ov')?.classList.contains('open')) openSecurityLockModal();
+    else if ($('#active-win')) openSecurityLockModal();
     return;
   }
   if (hasWebAuthnBiometric()) {
@@ -5996,7 +6032,7 @@ window.setupAppBiometric = async function setupAppBiometric() {
       saveLockCfg(cfg);
       toast('🧬 Face ID / Empreinte activé !');
       if (location.hash.startsWith('#/admin')) renderAdmin();
-      else if ($('#float-win-ov')?.classList.contains('open')) openSecurityLockModal();
+      else if ($('#active-win')) openSecurityLockModal();
     } catch (e) {
       toast('Face ID / Empreinte annulé ou non configuré sur cet appareil', 'err');
     }
@@ -6010,12 +6046,12 @@ window.disableAppLock = function disableAppLock() {
   localStorage.removeItem(_lockKey());
   toast('Verrouillage désactivé');
   if (location.hash.startsWith('#/admin')) renderAdmin();
-  else closeFloatWindow();
+  else closeModal();
 };
 
 window.showAppLock = function showAppLock(manual = false) {
   if (!U || _lockShown) return;
-  if (CALL && !manual) return; // Never block an active voice call!
+  if ((CALL || _answeringCall || _nativeCallAnswering) && !manual) return; // Never block an active or incoming answered voice call!
   const cfg = getLockCfg();
   const hasBio = !!(cfg.nativeBio || cfg.bioCredId);
   if (!cfg.enabled || (!cfg.pinHash && !hasBio)) return;
@@ -6113,10 +6149,10 @@ setInterval(() => {
 
 // Lock immediately whenever screen turns off or user leaves & returns to app
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && U && !CALL) showAppLock(false);
+  if (!document.hidden && U && !CALL && !_answeringCall && !_nativeCallAnswering) showAppLock(false);
 });
-window.__onNativeScreenResume = () => { if (U && !CALL) showAppLock(false); };
-setTimeout(() => { if (U && !CALL) showAppLock(false); }, 900);
+window.__onNativeScreenResume = () => { if (U && !CALL && !_answeringCall && !_nativeCallAnswering) showAppLock(false); };
+setTimeout(() => { if (U && !CALL && !_answeringCall && !_nativeCallAnswering) showAppLock(false); }, 900);
 
 /* ==================== PRE-ENTRY PERMISSIONS GATE (NOTIFICATIONS, ARRIÈRE-PLAN, MICRO, PLEIN ÉCRAN) ==================== */
 let _permGateSkipped = false;
@@ -6424,11 +6460,11 @@ window.viewUserCinPhoto = async function viewUserCinPhoto(uid) {
         <div class="grid-2" style="gap:12px;margin-bottom:14px">
           <div>
             <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px">Recto (Wejh)</div>
-            ${d.photo ? `<img src="${d.photo}" style="width:100%;max-height:42vh;object-fit:contain;border-radius:12px;border:1px solid var(--line)">` : '<p style="color:var(--muted)">Non fourni</p>'}
+            ${d.photo && safeUrl(d.photo) ? `<img src="${esc(safeUrl(d.photo))}" style="width:100%;max-height:42vh;object-fit:contain;border-radius:12px;border:1px solid var(--line)">` : '<p style="color:var(--muted)">Non fourni</p>'}
           </div>
           <div>
             <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:6px">Verso (9fee)</div>
-            ${d.photo_back ? `<img src="${d.photo_back}" style="width:100%;max-height:42vh;object-fit:contain;border-radius:12px;border:1px solid var(--line)">` : '<p style="color:var(--muted)">Non fourni</p>'}
+            ${d.photo_back && safeUrl(d.photo_back) ? `<img src="${esc(safeUrl(d.photo_back))}" style="width:100%;max-height:42vh;object-fit:contain;border-radius:12px;border:1px solid var(--line)">` : '<p style="color:var(--muted)">Non fourni</p>'}
           </div>
         </div>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
@@ -6442,7 +6478,7 @@ window.viewUserCinPhoto = async function viewUserCinPhoto(uid) {
 };
 window.reviewUserCin = async function reviewUserCin(uid, status) {
   await mut(() => api('admin/users/' + uid + '/cin-review', 'POST', { status }), status === 'approved' ? 'CIN approuvée !' : 'CIN rejetée — l\'utilisateur devra la reprendre');
-  closeFloatWindow();
+  closeModal();
 };
 window.deleteAdminUser = async function deleteAdminUser(uid, name) {
   if (!confirm(`Supprimer définitivement le compte ${name} ?`)) return;

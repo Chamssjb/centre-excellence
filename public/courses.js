@@ -199,7 +199,7 @@
             <button type="button" class="${_stuCat === 'all' ? 'on' : ''}" onclick="setStuCourseFilter('cat','all')">Tous</button>
             ${COURSE_CATS.map(cm => `<button type="button" class="${_stuCat === cm.id ? 'on' : ''}" onclick="setStuCourseFilter('cat','${cm.id}')">${cm.label}</button>`).join('')}
           </div>
-          <input value="${esc(_stuQ)}" placeholder="Rechercher un cours, matière…" oninput="setStuCourseFilter('q',this.value)" style="flex:1;min-width:190px;padding:8px 12px;border:1px solid var(--line);border-radius:10px">
+          <input id="stu-course-q" value="${esc(_stuQ)}" placeholder="Rechercher un cours, matière…" oninput="setStuCourseFilter('q',this.value)" style="flex:1;min-width:190px;padding:8px 12px;border:1px solid var(--line);border-radius:10px">
         </div>
       </div>
       ${list.length
@@ -211,12 +211,20 @@
     else if (kind === 'cat') _stuCat = val;
     else if (kind === 'q') _stuQ = val;
     const el = document.getElementById('stu-courses-grid');
-    if (el) el.innerHTML = renderStudentCoursesInner();
+    if (el) {
+      const wasQ = (kind === 'q');
+      el.innerHTML = renderStudentCoursesInner();
+      if (wasQ) {
+        const inp = document.getElementById('stu-course-q');
+        if (inp) { inp.focus(); const len = inp.value.length; try { inp.setSelectionRange(len, len); } catch {} }
+      }
+    }
   };
 
   /* ==================== SAFE MATH EXPRESSION EVALUATOR (FOR CURVES / COURBES) ==================== */
   function compileMathFn(exprRaw) {
     let s = String(exprRaw || '').trim()
+      .replace(/[−–—]/g, '-')
       .replace(/,/g, '.')
       .replace(/π/g, 'pi')
       .replace(/×/g, '*')
@@ -277,27 +285,27 @@
         return left;
       }
       function parseTerm() {
-        let left = parsePow();
+        let left = parseUnary();
         while (peek() && peek().t === 'op' && (peek().v === '*' || peek().v === '/')) {
           const op = eat().v;
-          const right = parsePow();
+          const right = parseUnary();
           left = op === '*' ? left * right : left / right;
         }
         return left;
       }
-      function parsePow() {
-        let base = parseUnary();
-        if (peek() && peek().t === 'op' && peek().v === '^') {
-          eat();
-          const exp = parsePow();
-          return Math.pow(base, exp);
-        }
-        return base;
-      }
       function parseUnary() {
         if (peek() && peek().t === 'op' && peek().v === '-') { eat(); return -parseUnary(); }
         if (peek() && peek().t === 'op' && peek().v === '+') { eat(); return parseUnary(); }
-        return parsePrimary();
+        return parsePow();
+      }
+      function parsePow() {
+        let base = parsePrimary();
+        if (peek() && peek().t === 'op' && peek().v === '^') {
+          eat();
+          const exp = parseUnary();
+          return Math.pow(base, exp);
+        }
+        return base;
       }
       function parsePrimary() {
         const tk = peek();
@@ -365,12 +373,14 @@
     '\\forall': '∀', '\\exists': '∃', '\\emptyset': '∅', '\\partial': '∂', '\\nabla': '∇',
     '\\int': '∫', '\\sum': '∑', '\\prod': '∏', '\\lim': 'lim',
     '\\sin': 'sin', '\\cos': 'cos', '\\tan': 'tan', '\\ln': 'ln', '\\log': 'log', '\\exp': 'exp',
+    '\\quad': '  ', '\\qquad': '    ', '\\,': ' ', '\\;': ' ', '\\left': '', '\\right': '',
     '\\mathbb{R}': 'ℝ', '\\mathbb{N}': 'ℕ', '\\mathbb{Z}': 'ℤ', '\\mathbb{Q}': 'ℚ', '\\mathbb{C}': 'ℂ',
   };
+  const TEX_SYMS_SORTED = Object.entries(TEX_SYMS).sort((a, b) => b[0].length - a[0].length);
 
   function replaceTexSyms(str) {
     let out = String(str || '');
-    for (const [k, v] of Object.entries(TEX_SYMS)) {
+    for (const [k, v] of TEX_SYMS_SORTED) {
       if (out.includes(k)) out = out.split(k).join(v);
     }
     return out;
@@ -581,29 +591,29 @@
   }
 
   /* ==================== RICH DOCUMENT PARSER (HEADINGS, COLORS, EQUATIONS, TABLES, CURVES, LISTS, CALLOUTS) ==================== */
-  function parseInlineRuns(text, defaultColor) {
-    // Splits inline text into styled spans: bold, italic, color, inline math ($...$)
+  function parseInlineRuns(text, defaultColor, defaultBold = false, defaultItalic = false) {
+    // Splits inline text into styled spans: bold, italic, color (recursive!), inline math ($...$)
     const runs = [];
     const rx = /(\[color:(#[0-9a-fA-F]{3,6})\]([\s\S]*?)\[\/color\]|\[(red|rouge|blue|bleu|green|vert|gold|or|orange|purple|violet|teal)\]([\s\S]*?)\[\/\4\]|\*\*([^*]+)\*\*|\*([^*]+)\*|\$([^$\n]+)\$)/gi;
     let last = 0, m;
     while ((m = rx.exec(text)) !== null) {
-      if (m.index > last) runs.push({ text: text.slice(last, m.index), color: defaultColor, bold: false, italic: false });
+      if (m.index > last) runs.push({ text: text.slice(last, m.index), color: defaultColor, bold: defaultBold, italic: defaultItalic });
       if (m[2]) {
-        runs.push({ text: m[3], color: m[2], bold: false, italic: false });
+        runs.push(...parseInlineRuns(m[3], m[2], defaultBold, defaultItalic));
       } else if (m[4]) {
         const col = INLINE_COLORS[m[4].toLowerCase()] || defaultColor;
-        runs.push({ text: m[5], color: col, bold: true, italic: false });
+        runs.push(...parseInlineRuns(m[5], col, true, defaultItalic));
       } else if (m[6]) {
-        runs.push({ text: m[6], color: defaultColor, bold: true, italic: false });
+        runs.push(...parseInlineRuns(m[6], defaultColor, true, defaultItalic));
       } else if (m[7]) {
-        runs.push({ text: m[7], color: defaultColor, bold: false, italic: true });
+        runs.push(...parseInlineRuns(m[7], defaultColor, defaultBold, true));
       } else if (m[8]) {
         runs.push({ text: replaceTexSyms(m[8]), color: '#1e3a8a', bold: false, italic: true, math: true, rawMath: m[8] });
       }
       last = rx.lastIndex;
     }
-    if (last < text.length) runs.push({ text: text.slice(last), color: defaultColor, bold: false, italic: false });
-    return runs.length ? runs : [{ text: '', color: defaultColor, bold: false, italic: false }];
+    if (last < text.length) runs.push({ text: text.slice(last), color: defaultColor, bold: defaultBold, italic: defaultItalic });
+    return runs.length ? runs : [{ text: '', color: defaultColor, bold: defaultBold, italic: defaultItalic }];
   }
 
   function parseCurveSpec(rawSpec) {
@@ -759,17 +769,33 @@
     return lines;
   }
 
-  function drawStyledLines(ctx, lines, x, startY, lineH, fontSize) {
+  function drawStyledLines(ctx, lines, x, startY, lineH, fontSize, maxW = 0) {
     let y = startY;
     for (const ln of lines) {
-      let cx = x;
-      for (const tk of ln) {
-        const style = tk.italic ? 'italic ' : '';
-        const weight = tk.bold ? '800 ' : '500 ';
-        ctx.font = `${style}${weight}${fontSize}px ${tk.math ? '"Cambria Math","Times New Roman",serif' : '"Plus Jakarta Sans","Cairo",sans-serif'}`;
-        ctx.fillStyle = tk.color || '#0f172a';
-        ctx.fillText(tk.text, cx, y);
-        cx += tk.w;
+      const joined = ln.map(tk => tk.text || '').join('');
+      const hasArabic = /[\u0600-\u06FF]/.test(joined);
+      if (hasArabic) {
+        const first = ln.find(tk => (tk.text || '').trim()) || ln[0] || {};
+        const style = first.italic ? 'italic ' : '';
+        const weight = first.bold ? '800 ' : '500 ';
+        const lineW = maxW || ln.reduce((s, tk) => s + (tk.w || 0), 0);
+        ctx.save();
+        ctx.direction = 'rtl';
+        ctx.textAlign = 'right';
+        ctx.font = `${style}${weight}${fontSize}px "Cairo","Plus Jakarta Sans",sans-serif`;
+        ctx.fillStyle = first.color || '#0f172a';
+        ctx.fillText(joined.trim(), x + lineW, y);
+        ctx.restore();
+      } else {
+        let cx = x;
+        for (const tk of ln) {
+          const style = tk.italic ? 'italic ' : '';
+          const weight = tk.bold ? '800 ' : '500 ';
+          ctx.font = `${style}${weight}${fontSize}px ${tk.math ? '"Cambria Math","Times New Roman",serif' : '"Plus Jakarta Sans","Cairo",sans-serif'}`;
+          ctx.fillStyle = tk.color || '#0f172a';
+          ctx.fillText(tk.text, cx, y);
+          cx += tk.w;
+        }
       }
       y += lineH;
     }
@@ -1144,9 +1170,15 @@
           ctx.strokeStyle = th.border;
           ctx.lineWidth = 1.3;
           ctx.stroke();
-          const eqX = padX + Math.max(18, (innerW - it.m.w) / 2);
-          const baseY = it.y + Math.round((it.h - it.m.h) / 2 + it.m.asc);
-          drawMathList(ctx, it.nodes, eqX, baseY, it.fs, th.primary);
+          let eqFs = it.fs;
+          let eqM = it.m;
+          if (eqM.w > innerW - 36 && eqM.w > 0) {
+            eqFs = Math.max(10.5, eqFs * ((innerW - 36) / eqM.w));
+            eqM = measureMathList(ctx, it.nodes, eqFs);
+          }
+          const eqX = padX + Math.max(18, (innerW - eqM.w) / 2);
+          const baseY = it.y + Math.round((it.h - eqM.h) / 2 + eqM.asc);
+          drawMathList(ctx, it.nodes, eqX, baseY, eqFs, th.primary);
         } else if (it.kind === 'table') {
           let ry = it.y;
           it.rowLayouts.forEach((rl, ri) => {
@@ -1260,13 +1292,14 @@
     }
   }
 
-  /* ==================== ANTI-SCREENSHOT & ANTI-PHONE-PHOTO SPOTLIGHT SHIELD ==================== */
-  let _shieldRAF = null;
-  let _shieldState = null;
+  /* ==================== ANTI-SCREENSHOT & ANTI-PHONE-PHOTO SPOTLIGHT SHIELD (MULTI-CANVAS) ==================== */
+  const _shields = {};
 
   function stopSpotlightShield() {
-    if (_shieldRAF) { cancelAnimationFrame(_shieldRAF); _shieldRAF = null; }
-    _shieldState = null;
+    Object.keys(_shields).forEach(k => {
+      try { if (_shields[k]?.raf) cancelAnimationFrame(_shields[k].raf); } catch {}
+      delete _shields[k];
+    });
   }
 
   function wipeAllReaderCanvases() {
@@ -1286,6 +1319,7 @@
     const docCv = document.getElementById(canvasId);
     const shCv = document.getElementById(shieldId);
     if (!docCv || !shCv || !_reader) return;
+    if (_shields[shieldId]?.raf) { try { cancelAnimationFrame(_shields[shieldId].raf); } catch {} delete _shields[shieldId]; }
     const isStaff = !!(curUser() && ['admin', 'prof'].includes(curUser().role));
     const shieldEnabled = !isStaff || _reader.spotlightOn !== false;
 
@@ -1302,23 +1336,25 @@
     const bandH = Math.max(142, Math.min(205, Math.round(H * bandRatio)));
     const st = {
       canvasId, shieldId, W, H, dpr, bandH,
-      y: Math.min(H - bandH / 2, Math.max(bandH / 2, 190)),
-      targetY: Math.min(H - bandH / 2, Math.max(bandH / 2, 190)),
+      y: Math.min(H - bandH / 2, Math.max(bandH / 2, Math.round(H * 0.35))),
+      targetY: Math.min(H - bandH / 2, Math.max(bandH / 2, Math.round(H * 0.35))),
       pointerActive: true,
       tick: 0,
+      raf: null,
     };
-    _shieldState = st;
+    _shields[shieldId] = st;
 
     const ctx = shCv.getContext('2d');
     const slider = document.getElementById('drm-spot-slider');
     if (slider) {
-      slider.min = String(Math.round(bandH / 2));
-      slider.max = String(Math.max(Math.round(bandH / 2) + 10, Math.round(H - bandH / 2)));
-      slider.value = String(Math.round(st.y));
+      slider.min = '0';
+      slider.max = '100';
+      const pct = Math.round(((st.y - bandH / 2) / Math.max(1, H - bandH)) * 100);
+      slider.value = String(Math.max(0, Math.min(100, pct)));
     }
 
     function drawShieldFrame() {
-      if (!_shieldState || _shieldState !== st || !_reader) return;
+      if (_shields[shieldId] !== st || !_reader) return;
       st.tick++;
       st.y += (st.targetY - st.y) * 0.24;
       ctx.setTransform(st.dpr, 0, 0, st.dpr, 0, 0);
@@ -1330,7 +1366,6 @@
       const botStart = Math.min(st.H, st.y + half);
 
       if (!st.pointerActive) {
-        // Pointer left the document on desktop -> full protective veil!
         ctx.fillStyle = 'rgba(4, 9, 22, 0.96)';
         ctx.fillRect(0, 0, st.W, st.H);
         ctx.fillStyle = '#93c5fd';
@@ -1342,7 +1377,6 @@
         ctx.fillText(wmLive, st.W / 2, st.H / 2 + 18);
         ctx.textAlign = 'left';
       } else {
-        // Opaque dark protective veil ABOVE reading band
         if (topEnd > 0) {
           const gTop = ctx.createLinearGradient(0, Math.max(0, topEnd - 24), 0, topEnd);
           gTop.addColorStop(0, 'rgba(4, 9, 22, 0.965)');
@@ -1352,7 +1386,6 @@
           ctx.fillStyle = gTop;
           ctx.fillRect(0, Math.max(0, topEnd - 24), st.W, 24);
         }
-        // Opaque dark protective veil BELOW reading band
         if (botStart < st.H) {
           const gBot = ctx.createLinearGradient(0, botStart, 0, Math.min(st.H, botStart + 24));
           gBot.addColorStop(0, 'rgba(4, 9, 22, 0.08)');
@@ -1363,22 +1396,18 @@
           ctx.fillRect(0, Math.min(st.H, botStart + 24), st.W, Math.max(0, st.H - botStart - 24));
         }
 
-        // Subtle glowing reading-band rails
         ctx.strokeStyle = 'rgba(59, 130, 246, 0.55)';
         ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.moveTo(0, topEnd); ctx.lineTo(st.W, topEnd); ctx.stroke();
         ctx.beginPath(); ctx.moveTo(0, botStart); ctx.lineTo(st.W, botStart); ctx.stroke();
 
-        // Live-ticking forensic ID burnt inside the reading slit + masked zones (prevents clean phone camera photos!)
         const driftX = ((st.tick * 0.45) % 260) - 130;
         ctx.save();
         ctx.font = '800 11px monospace';
-        // Inside the reading band: crisp semi-transparent forensic stamp
         ctx.fillStyle = 'rgba(220, 38, 38, 0.20)';
         ctx.fillText(`🔒 ${wmLive}`, 20 + Math.abs(driftX) * 0.4, st.y - 12);
         ctx.fillStyle = 'rgba(15, 23, 42, 0.20)';
         ctx.fillText(`🛡️ ${wmLive}`, Math.max(20, st.W - 460 - Math.abs(driftX) * 0.4), st.y + 34);
-        // On the dark masked areas: bright deterrent forensic trace
         ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
         for (let wy = 42; wy < st.H; wy += 90) {
           if (wy > topEnd - 10 && wy < botStart + 10) continue;
@@ -1386,7 +1415,7 @@
         }
         ctx.restore();
       }
-      _shieldRAF = requestAnimationFrame(drawShieldFrame);
+      st.raf = requestAnimationFrame(drawShieldFrame);
     }
 
     const updateFromClientY = clientY => {
@@ -1395,13 +1424,15 @@
       const relY = ((clientY - rect.top) / rect.height) * st.H;
       st.pointerActive = true;
       st.targetY = Math.max(st.bandH / 2, Math.min(st.H - st.bandH / 2, relY));
-      if (slider) slider.value = String(Math.round(st.targetY));
+      if (slider) {
+        const pct = Math.round(((st.targetY - st.bandH / 2) / Math.max(1, st.H - st.bandH)) * 100);
+        slider.value = String(Math.max(0, Math.min(100, pct)));
+      }
     };
 
     shCv.onmousemove = ev => updateFromClientY(ev.clientY);
     shCv.onmouseenter = ev => updateFromClientY(ev.clientY);
     shCv.onmouseleave = () => {
-      // On desktop mouse devices, close veil when pointer leaves canvas so nobody can step back & snap a photo!
       if (window.matchMedia && window.matchMedia('(pointer: fine)').matches) {
         st.pointerActive = false;
       }
@@ -1415,17 +1446,19 @@
       }
     };
     shCv.ontouchcancel = () => {
-      // Fired by iOS & Android OS right when hardware screenshot or system gesture interrupts touch!
       showDrmBlackout("Capture ou geste système détecté sur mobile — Lecture masquée par sécurité.", true);
     };
 
-    _shieldRAF = requestAnimationFrame(drawShieldFrame);
+    st.raf = requestAnimationFrame(drawShieldFrame);
   }
 
   window.moveSpotlightSlider = function moveSpotlightSlider(val) {
-    if (!_shieldState) return;
-    _shieldState.pointerActive = true;
-    _shieldState.targetY = Number(val) || _shieldState.targetY;
+    const pct = Math.max(0, Math.min(100, Number(val) || 0)) / 100;
+    Object.values(_shields).forEach(st => {
+      st.pointerActive = true;
+      const span = Math.max(0, st.H - st.bandH);
+      st.targetY = st.bandH / 2 + pct * span;
+    });
   };
 
   window.toggleStaffSpotlight = function toggleStaffSpotlight() {
@@ -1495,25 +1528,23 @@
       if (bad) {
         ev.preventDefault();
         ev.stopPropagation();
-        try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText("Contenu protégé — Centre l'Excellence"); } catch {}
+        try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText("Contenu protégé — Centre l'Excellence").catch(() => {}); } catch {}
         showDrmBlackout("Capture d'écran, impression et copie strictement interdites (incident enregistré).", true);
         return false;
       }
-      if (ev.key === 'ArrowDown' && _shieldState) {
+      if (ev.key === 'ArrowDown' && Object.keys(_shields).length) {
         ev.preventDefault();
-        _shieldState.pointerActive = true;
-        _shieldState.targetY = Math.min(_shieldState.H - _shieldState.bandH / 2, _shieldState.targetY + 55);
-      } else if (ev.key === 'ArrowUp' && _shieldState) {
+        Object.values(_shields).forEach(st => { st.pointerActive = true; st.targetY = Math.min(st.H - st.bandH / 2, st.targetY + 55); });
+      } else if (ev.key === 'ArrowUp' && Object.keys(_shields).length) {
         ev.preventDefault();
-        _shieldState.pointerActive = true;
-        _shieldState.targetY = Math.max(_shieldState.bandH / 2, _shieldState.targetY - 55);
+        Object.values(_shields).forEach(st => { st.pointerActive = true; st.targetY = Math.max(st.bandH / 2, st.targetY - 55); });
       } else if (ev.key === 'ArrowRight' && _reader?.tab === 'slides') { readerStepSlide(1); }
       else if (ev.key === 'ArrowLeft' && _reader?.tab === 'slides') { readerStepSlide(-1); }
       else if (ev.key === 'Escape') { closeProtectedCourse(); }
     };
     const onKeyUp = ev => {
       if (ev.key === 'PrintScreen' || ev.keyCode === 44) {
-        try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(''); } catch {}
+        try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText('').catch(() => {}); } catch {}
         showDrmBlackout("Tentative de capture d'écran détectée et bloquée (incident enregistré).", true);
       }
     };
@@ -1676,7 +1707,7 @@
           </div>
         </div>
         <div class="drm-stage">
-          <div id="drm-float-wm" class="drm-float-wm" aria-hidden="true">${Array(6).fill(`<span>🛡️ ${esc(liveWm)}</span>`).join('')}</div>
+          <div id="drm-float-wm" class="drm-float-wm" data-no-i18n="1" aria-hidden="true">${Array(6).fill(`<span>🛡️ ${esc(liveWm)}</span>`).join('')}</div>
           <div id="drm-content" class="drm-content"></div>
         </div>
         <div id="drm-blackout" class="drm-blackout">
@@ -1823,7 +1854,7 @@
           authorName: c.author_name || '',
           theme: 'gold',
           watermark: liveWm,
-          onPainted: () => { if (!revealed.length) mountSpotlightShield('drm-ex-canvas', 'drm-ex-shield', 0.25); else { const s = document.getElementById('drm-ex-shield'); if (s) s.style.display = 'none'; } },
+          onPainted: () => mountSpotlightShield('drm-ex-canvas', 'drm-ex-shield', 0.25),
         });
       }
       if (revealed.length) {
@@ -1921,7 +1952,7 @@
           resolve(window.pdfjsLib);
         } else reject(new Error('PDF.js indisponible'));
       };
-      s.onerror = () => reject(new Error('Impossible de charger le convertisseur PDF'));
+      s.onerror = () => { _pdfJsPromise = null; reject(new Error('Impossible de charger le convertisseur PDF')); };
       document.head.appendChild(s);
     });
     return _pdfJsPromise;
@@ -2160,7 +2191,7 @@
               <input id="ed-video-url" name="video_url" value="${esc(cur?.video_url?.startsWith('data:') ? '' : (cur?.video_url || ''))}" placeholder="https://www.youtube.com/watch?v=... ou https://...">
             </div>
             <div class="field full">
-              <label class="att-dropzone" style="padding:10px">🎬 <span>Importer un extrait vidéo (MP4 / WebM max 3.5 Mo)</span><input type="file" accept="video/mp4,video/webm" style="display:none" onchange="editorPickVideo(event)"></label>
+              <label class="att-dropzone" style="padding:10px">🎬 <span>Importer un extrait vidéo (MP4 / WebM max 2.5 Mo)</span><input type="file" accept="video/mp4,video/webm" style="display:none" onchange="editorPickVideo(event)"></label>
               <div id="ed-video-status">${cur?.video_url?.startsWith('data:video/') ? '<span class="chip ok">✓ Extrait vidéo intégré</span>' : ''}</div>
             </div>
           </div>
@@ -2351,8 +2382,8 @@
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('video/')) { toast('Format MP4 ou WebM uniquement', 'err'); return; }
-    if (file.size > 3.5 * 1024 * 1024) {
-      toast('Extrait trop lourd (max 3.5 Mo). Pour une longue vidéo, collez un lien YouTube non répertorié !', 'err');
+    if (file.size > 2.5 * 1024 * 1024) {
+      toast('Extrait trop lourd (max 2.5 Mo). Pour une longue vidéo, collez un lien YouTube non répertorié !', 'err');
       return;
     }
     const rd = new FileReader();
@@ -2457,6 +2488,8 @@
       await refreshCoursesList(true);
       const mgr = document.getElementById('course-mgr-list');
       if (mgr) mgr.innerHTML = renderCourseManagerList(curUser()?.role === 'admin');
+    } catch (err) {
+      toast(err?.message || "Impossible d'enregistrer le cours", 'err');
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = '🛡️ Enregistrer & Publier (Protégé)'; }
     }
@@ -2464,10 +2497,14 @@
 
   window.deleteCourseItem = async function deleteCourseItem(cid, title) {
     if (!confirm(`Supprimer définitivement le cours « ${title} » ?`)) return;
-    await api(`courses/${encodeURIComponent(cid)}`, 'DELETE');
-    toast('Cours supprimé');
-    await refreshCoursesList(true);
-    const mgr = document.getElementById('course-mgr-list');
-    if (mgr) mgr.innerHTML = renderCourseManagerList(curUser()?.role === 'admin');
+    try {
+      await api(`courses/${encodeURIComponent(cid)}`, 'DELETE');
+      toast('Cours supprimé');
+      await refreshCoursesList(true);
+      const mgr = document.getElementById('course-mgr-list');
+      if (mgr) mgr.innerHTML = renderCourseManagerList(curUser()?.role === 'admin');
+    } catch (err) {
+      toast(err?.message || 'Erreur lors de la suppression', 'err');
+    }
   };
 })();

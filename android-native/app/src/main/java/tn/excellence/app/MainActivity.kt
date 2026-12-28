@@ -2,6 +2,7 @@ package tn.excellence.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.DownloadManager
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.ContentValues
@@ -24,8 +25,9 @@ import android.provider.Settings
 import android.util.Base64
 import android.view.WindowManager
 import android.webkit.*
-import java.io.File
-import java.io.FileOutputStream
+import android.widget.Toast
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -33,6 +35,9 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.google.firebase.messaging.FirebaseMessaging
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
@@ -44,8 +49,118 @@ class MainActivity : AppCompatActivity() {
     private var desiredSpeakerOn: Boolean = false
     private var audioFocusRequest: AudioFocusRequest? = null
     private var commDeviceListener: Any? = null
+    private var commGuardRetries: Int = 0
     private var speakerReapplyRunnable: Runnable? = null
+    private var speakerReapplyLateRunnable: Runnable? = null
+    private var commGuardReapplyRunnable: Runnable? = null
     private var screenCaptureCallback: Any? = null
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    private val fileChooserLauncher: ActivityResultLauncher<Intent> =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val cb = filePathCallback
+            filePathCallback = null
+            if (cb == null) return@registerForActivityResult
+            var uris: Array<Uri>? = null
+            try {
+                if (result.resultCode == RESULT_OK) {
+                    val data = result.data
+                    val clip = data?.clipData
+                    if (clip != null && clip.itemCount > 0) {
+                        val list = mutableListOf<Uri>()
+                        for (i in 0 until clip.itemCount) {
+                            clip.getItemAt(i)?.uri?.let { list.add(it) }
+                        }
+                        if (list.isNotEmpty()) {
+                            uris = list.toTypedArray()
+                        }
+                    }
+                    if (uris == null) {
+                        uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
+                    }
+                }
+            } catch (_: Throwable) {
+                uris = null
+            }
+            cb.onReceiveValue(uris)
+        }
+
+    private fun isAppHost(host: String?): Boolean {
+        val h = host ?: return false
+        return h.equals("centre-excellence.vercel.app", ignoreCase = true) ||
+            h.endsWith(".centre-excellence.vercel.app", ignoreCase = true)
+    }
+
+    private fun hasLegacyStoragePermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return true
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun writeDownloadBytes(bytes: ByteArray, filename: String, mime: String): Boolean {
+        return try {
+            val safeName = filename.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank {
+                "download_${System.currentTimeMillis()}"
+            }
+            val safeMime = mime.ifBlank { "application/octet-stream" }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val cv = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(MediaStore.Downloads.MIME_TYPE, safeMime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/CentreExcellence")
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return false
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
+                true
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "CentreExcellence")
+                dir.mkdirs()
+                FileOutputStream(File(dir, safeName)).use { it.write(bytes) }
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun decodeDataUrl(dataUrl: String, fallbackMime: String): Pair<ByteArray, String>? {
+        return try {
+            var resolvedMime = fallbackMime
+            if (dataUrl.startsWith("data:", ignoreCase = true) && dataUrl.contains(",")) {
+                val header = dataUrl.substringAfter("data:").substringBefore(",")
+                val payload = dataUrl.substringAfter(",")
+                if (resolvedMime.isBlank()) {
+                    val extracted = header.substringBefore(";").trim()
+                    if (extracted.isNotEmpty()) resolvedMime = extracted
+                }
+                val bytes = if (header.contains(";base64", ignoreCase = true)) {
+                    Base64.decode(payload, Base64.DEFAULT)
+                } else {
+                    Uri.decode(payload).toByteArray(Charsets.UTF_8)
+                }
+                Pair(bytes, resolvedMime.ifBlank { "application/octet-stream" })
+            } else {
+                val cleanB64 = dataUrl.substringAfter(",", dataUrl)
+                val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
+                Pair(bytes, resolvedMime.ifBlank { "application/octet-stream" })
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun getStoredOrCachedFcmToken(): String {
+        if (cachedFcmToken.isNotEmpty()) return cachedFcmToken
+        val stored = try {
+            getSharedPreferences("ce_prefs", Context.MODE_PRIVATE).getString("fcm_token", "") ?: ""
+        } catch (_: Throwable) {
+            ""
+        }
+        if (stored.isNotEmpty()) {
+            cachedFcmToken = stored
+        }
+        return stored
+    }
 
     private fun acquireCallAudioFocus(am: AudioManager) {
         try {
@@ -115,10 +230,14 @@ class MainActivity : AppCompatActivity() {
                 if (!inVoiceCall) return@OnCommunicationDeviceChangedListener
                 val wantSpeaker = desiredSpeakerOn
                 val isSpeakerNow = dev?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                if (wantSpeaker != isSpeakerNow) {
-                    mainHandler.postDelayed({
+                if (wantSpeaker != isSpeakerNow && commGuardRetries < 6) {
+                    commGuardRetries++
+                    commGuardReapplyRunnable?.let { mainHandler.removeCallbacks(it) }
+                    val r = Runnable {
                         if (inVoiceCall) applyCallAudioRoute(desiredSpeakerOn)
-                    }, 120)
+                    }
+                    commGuardReapplyRunnable = r
+                    mainHandler.postDelayed(r, 120)
                 }
             }
             am.addOnCommunicationDeviceChangedListener(ContextCompat.getMainExecutor(this), listener)
@@ -129,8 +248,13 @@ class MainActivity : AppCompatActivity() {
     private fun releaseCallAudio() {
         inVoiceCall = false
         desiredSpeakerOn = false
+        commGuardRetries = 0
         speakerReapplyRunnable?.let { mainHandler.removeCallbacks(it) }
         speakerReapplyRunnable = null
+        speakerReapplyLateRunnable?.let { mainHandler.removeCallbacks(it) }
+        speakerReapplyLateRunnable = null
+        commGuardReapplyRunnable?.let { mainHandler.removeCallbacks(it) }
+        commGuardReapplyRunnable = null
         try {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -158,6 +282,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // Always-on hardware FLAG_SECURE: blocks Android screenshots, screen recording & Recents thumbnails
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        NotificationChannels.ensureAll(this)
 
         webView = WebView(this)
         setContentView(webView)
@@ -178,19 +303,146 @@ class MainActivity : AppCompatActivity() {
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
-                runOnUiThread { request.grant(request.resources) }
+                runOnUiThread {
+                    if (isAppHost(request.origin?.host)) {
+                        request.grant(request.resources)
+                    } else {
+                        request.deny()
+                    }
+                }
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: FileChooserParams?
+            ): Boolean {
+                filePathCallback?.onReceiveValue(null)
+                filePathCallback = callback
+                if (callback == null || params == null) {
+                    filePathCallback = null
+                    return false
+                }
+                return try {
+                    val intent = params.createIntent()
+                    if (params.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    val chooser = Intent.createChooser(intent, "Choisir un fichier")
+                    fileChooserLauncher.launch(chooser)
+                    true
+                } catch (_: Throwable) {
+                    filePathCallback?.onReceiveValue(null)
+                    filePathCallback = null
+                    false
+                }
             }
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val url = request?.url ?: return false
+                val scheme = url.scheme?.lowercase() ?: return false
+                if (scheme == "about") return false
+                if ((scheme == "http" || scheme == "https") && isAppHost(url.host)) {
+                    return false
+                }
+                if (scheme == "intent") {
+                    try {
+                        val intent = Intent.parseUri(url.toString(), Intent.URI_INTENT_SCHEME)
+                        try {
+                            startActivity(intent)
+                        } catch (_: Throwable) {
+                            val fallbackUrl = intent.getStringExtra("browser_fallback_url")
+                            if (!fallbackUrl.isNullOrBlank()) {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)))
+                            }
+                        }
+                    } catch (_: Throwable) {}
+                    return true
+                }
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, url))
+                } catch (_: Throwable) {}
+                return true
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 CookieManager.getInstance().flush()
-                if (cachedFcmToken.isNotEmpty()) {
-                    view?.evaluateJavascript("window.onNativeFcmToken && window.onNativeFcmToken('${cachedFcmToken}')", null)
+                val token = getStoredOrCachedFcmToken()
+                if (token.isNotEmpty()) {
+                    view?.evaluateJavascript(
+                        "window.onNativeFcmToken && window.onNativeFcmToken(${JSONObject.quote(token)})",
+                        null
+                    )
                 }
                 pendingCallAction?.let { (act, cid) ->
                     pendingCallAction = null
                     dispatchCallAction(act, cid)
+                }
+            }
+        }
+
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            if (!hasLegacyStoragePermission()) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 104)
+                Toast.makeText(this, "Autorisez le stockage puis réessayez le téléchargement", Toast.LENGTH_LONG).show()
+                return@setDownloadListener
+            }
+            val fname = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            when {
+                url.startsWith("data:", ignoreCase = true) -> {
+                    val decoded = decodeDataUrl(url, mimeType ?: "")
+                    val ok = decoded != null && writeDownloadBytes(decoded.first, fname, decoded.second)
+                    Toast.makeText(
+                        this,
+                        if (ok) "Fichier enregistré dans Téléchargements : $fname" else "Échec de l'enregistrement du fichier",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                url.startsWith("blob:", ignoreCase = true) -> {
+                    val jsUrl = JSONObject.quote(url)
+                    val jsName = JSONObject.quote(fname)
+                    val jsMime = JSONObject.quote(mimeType ?: "")
+                    val script = """
+                        (function(){
+                          fetch($jsUrl)
+                            .then(function(r){ return r.blob(); })
+                            .then(function(b){
+                              var reader = new FileReader();
+                              reader.onloadend = function(){
+                                if (window.ExcellenceNative && typeof reader.result === 'string') {
+                                  window.ExcellenceNative.saveBase64File(reader.result, $jsName, b.type || $jsMime || 'application/octet-stream');
+                                }
+                              };
+                              reader.readAsDataURL(b);
+                            })
+                            .catch(function(){});
+                        })();
+                    """.trimIndent()
+                    webView.evaluateJavascript(script, null)
+                }
+                url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true) -> {
+                    try {
+                        val safeFname = fname.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank {
+                            "download_${System.currentTimeMillis()}"
+                        }
+                        val req = DownloadManager.Request(Uri.parse(url)).apply {
+                            if (!mimeType.isNullOrBlank()) setMimeType(mimeType)
+                            val cookies = CookieManager.getInstance().getCookie(url)
+                            if (!cookies.isNullOrBlank()) addRequestHeader("Cookie", cookies)
+                            if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
+                            setTitle(safeFname)
+                            setDescription("Téléchargement Centre l'Excellence")
+                            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeFname)
+                        }
+                        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                        dm.enqueue(req)
+                        Toast.makeText(this, "Téléchargement démarré : $safeFname", Toast.LENGTH_SHORT).show()
+                    } catch (_: Throwable) {
+                        Toast.makeText(this, "Impossible de lancer le téléchargement", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -225,10 +477,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dispatchCallAction(action: String, callId: String) {
-        val safeAct = action.replace("'", "")
-        val safeId = callId.replace("'", "")
+        val safeAct = JSONObject.quote(action)
+        val safeId = JSONObject.quote(callId)
         webView.post {
-            webView.evaluateJavascript("window.onNativeCallAction && window.onNativeCallAction('$safeAct','$safeId')", null)
+            webView.evaluateJavascript("window.onNativeCallAction && window.onNativeCallAction($safeAct,$safeId)", null)
         }
     }
 
@@ -263,8 +515,17 @@ class MainActivity : AppCompatActivity() {
             FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
                 if (!token.isNullOrBlank()) {
                     cachedFcmToken = token
+                    try {
+                        getSharedPreferences("ce_prefs", Context.MODE_PRIVATE)
+                            .edit()
+                            .putString("fcm_token", token)
+                            .apply()
+                    } catch (_: Throwable) {}
                     webView.post {
-                        webView.evaluateJavascript("window.onNativeFcmToken && window.onNativeFcmToken('$token')", null)
+                        webView.evaluateJavascript(
+                            "window.onNativeFcmToken && window.onNativeFcmToken(${JSONObject.quote(token)})",
+                            null
+                        )
                     }
                 }
             }
@@ -275,12 +536,22 @@ class MainActivity : AppCompatActivity() {
 
     inner class NativeBridge {
         @JavascriptInterface
-        fun getFcmToken(): String = cachedFcmToken
+        fun getFcmToken(): String = getStoredOrCachedFcmToken()
 
         @JavascriptInterface
         fun clearFcmToken() {
             cachedFcmToken = ""
-            try { FirebaseMessaging.getInstance().deleteToken() } catch (_: Throwable) {}
+            try {
+                getSharedPreferences("ce_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .remove("fcm_token")
+                    .apply()
+            } catch (_: Throwable) {}
+            try {
+                FirebaseMessaging.getInstance().deleteToken().addOnCompleteListener {
+                    fetchFcmToken()
+                }
+            } catch (_: Throwable) {}
         }
 
         @JavascriptInterface
@@ -288,17 +559,23 @@ class MainActivity : AppCompatActivity() {
             inVoiceCall = true
             desiredSpeakerOn = speakerOn
             runOnUiThread {
+                commGuardRetries = 0
                 val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                 ensureCommDeviceGuard(am)
                 applyCallAudioRoute(speakerOn)
                 // Re-enforce after Chromium WebView's WebRTC AudioManagerAndroid finishes initializing output stream
                 speakerReapplyRunnable?.let { mainHandler.removeCallbacks(it) }
-                val r = Runnable {
+                speakerReapplyLateRunnable?.let { mainHandler.removeCallbacks(it) }
+                val r1 = Runnable {
                     if (inVoiceCall) applyCallAudioRoute(desiredSpeakerOn)
                 }
-                speakerReapplyRunnable = r
-                mainHandler.postDelayed(r, 300)
-                mainHandler.postDelayed({ if (inVoiceCall) applyCallAudioRoute(desiredSpeakerOn) }, 900)
+                val r2 = Runnable {
+                    if (inVoiceCall) applyCallAudioRoute(desiredSpeakerOn)
+                }
+                speakerReapplyRunnable = r1
+                speakerReapplyLateRunnable = r2
+                mainHandler.postDelayed(r1, 300)
+                mainHandler.postDelayed(r2, 900)
             }
             return true
         }
@@ -327,25 +604,24 @@ class MainActivity : AppCompatActivity() {
             return try {
                 val cleanB64 = base64Audio.substringAfter(",", base64Audio)
                 val bytes = Base64.decode(cleanB64, Base64.DEFAULT)
-                val safeName = filename.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val cv = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                        put(MediaStore.Downloads.MIME_TYPE, "audio/webm")
-                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/CentreExcellence")
-                    }
-                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return false
-                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                    true
-                } else {
-                    val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "CentreExcellence")
-                    dir.mkdirs()
-                    FileOutputStream(File(dir, safeName)).use { it.write(bytes) }
-                    true
-                }
+                writeDownloadBytes(bytes, filename, "audio/webm")
             } catch (_: Throwable) {
                 false
             }
+        }
+
+        @JavascriptInterface
+        fun saveBase64File(dataUrl: String, filename: String, mime: String): Boolean {
+            val decoded = decodeDataUrl(dataUrl, mime)
+            val ok = decoded != null && writeDownloadBytes(decoded.first, filename, decoded.second)
+            runOnUiThread {
+                Toast.makeText(
+                    this@MainActivity,
+                    if (ok) "Fichier enregistré dans Téléchargements : $filename" else "Échec de l'enregistrement du fichier",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return ok
         }
 
         @JavascriptInterface
@@ -480,8 +756,8 @@ class MainActivity : AppCompatActivity() {
                             webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(true, '');", null)
                         }
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                            val safe = errString.toString().replace("'", "").replace("\n", " ")
-                            webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(false, '$safe');", null)
+                            val safe = JSONObject.quote(errString.toString())
+                            webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(false, $safe);", null)
                         }
                         override fun onAuthenticationFailed() {}
                     })
@@ -496,8 +772,8 @@ class MainActivity : AppCompatActivity() {
                     }
                     prompt.authenticate(builder.build())
                 } catch (e: Throwable) {
-                    val safe = (e.message ?: "Erreur biométrie").replace("'", "").replace("\n", " ")
-                    webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(false, '$safe');", null)
+                    val safe = JSONObject.quote(e.message ?: "Erreur biométrie")
+                    webView.evaluateJavascript("window.__onNativeBiometricResult && window.__onNativeBiometricResult(false, $safe);", null)
                 }
             }
         }
@@ -552,6 +828,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
         releaseCallAudio()
         super.onDestroy()
     }

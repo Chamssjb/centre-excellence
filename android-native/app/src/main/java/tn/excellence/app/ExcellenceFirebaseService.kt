@@ -1,18 +1,33 @@
 package tn.excellence.app
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.RingtoneManager
-import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 
 class ExcellenceFirebaseService : FirebaseMessagingService() {
+
+    override fun onCreate() {
+        super.onCreate()
+        NotificationChannels.ensureAll(this)
+    }
+
+    override fun onNewToken(token: String) {
+        super.onNewToken(token)
+        if (token.isNotBlank()) {
+            try {
+                getSharedPreferences("ce_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("fcm_token", token)
+                    .apply()
+            } catch (_: Throwable) {}
+        }
+    }
 
     override fun onMessageReceived(msg: RemoteMessage) {
         val data = msg.data
@@ -52,15 +67,9 @@ class ExcellenceFirebaseService : FirebaseMessagingService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val channelId = "ce_incoming_calls_v1"
+        NotificationChannels.ensureAll(this)
+        val channelId = NotificationChannels.CALL_CHANNEL_ID
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(channelId, "Appels vocaux entrants", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Sonnerie plein écran pour les appels Centre l'Excellence"
-                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
-            }
-            nm.createNotificationChannel(ch)
-        }
 
         val notif = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.sym_call_incoming)
@@ -70,6 +79,8 @@ class ExcellenceFirebaseService : FirebaseMessagingService() {
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setOngoing(true)
             .setAutoCancel(true)
+            .setTimeoutAfter(45_000L)
+            .setContentIntent(fullPending)
             .setFullScreenIntent(fullPending, true)
             .build()
 
@@ -84,16 +95,9 @@ class ExcellenceFirebaseService : FirebaseMessagingService() {
             this, (System.currentTimeMillis() % 100000).toInt(), openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val channelId = "ce_messages_v1"
+        NotificationChannels.ensureAll(this)
+        val channelId = NotificationChannels.GENERAL_CHANNEL_ID
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(channelId, "Messages & Alertes", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Messages chat, absences, inscriptions et alertes Centre l'Excellence"
-                enableVibration(true)
-                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
-            }
-            nm.createNotificationChannel(ch)
-        }
         val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val notif = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_email)

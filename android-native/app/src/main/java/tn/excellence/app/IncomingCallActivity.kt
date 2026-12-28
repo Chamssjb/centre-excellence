@@ -17,18 +17,20 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import java.net.HttpURLConnection
-import java.net.URL
-import kotlin.concurrent.thread
 
 class IncomingCallActivity : AppCompatActivity() {
 
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
     private val autoStopHandler = Handler(Looper.getMainLooper())
+    private var currentCallId: String = ""
+    private var currentCallerName: String = "Centre l'Excellence"
+    private var avatarView: TextView? = null
+    private var nameView: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 
         // Wake screen and display full-screen over lock screen (WhatsApp style)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -47,15 +49,30 @@ class IncomingCallActivity : AppCompatActivity() {
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        val callId = intent.getStringExtra("call_id") ?: ""
-        val callerName = intent.getStringExtra("caller_name") ?: "Centre l'Excellence"
-
-        buildCallUi(callId, callerName)
+        buildCallUi()
+        bindCallData(intent)
         startRinging()
         autoStopHandler.postDelayed({ finishCallScreen() }, 45_000)
     }
 
-    private fun buildCallUi(callId: String, callerName: String) {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        bindCallData(intent)
+        autoStopHandler.removeCallbacksAndMessages(null)
+        autoStopHandler.postDelayed({ finishCallScreen() }, 45_000)
+    }
+
+    private fun bindCallData(intent: Intent?) {
+        currentCallId = intent?.getStringExtra("call_id") ?: ""
+        currentCallerName = intent?.getStringExtra("caller_name")?.takeIf { it.isNotBlank() } ?: "Centre l'Excellence"
+        val initials = currentCallerName.trim().split(Regex("\\s+")).take(2)
+            .mapNotNull { it.firstOrNull()?.uppercaseChar() }.joinToString("").ifEmpty { "CE" }
+        avatarView?.text = initials
+        nameView?.text = currentCallerName
+    }
+
+    private fun buildCallUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -72,10 +89,8 @@ class IncomingCallActivity : AppCompatActivity() {
         }
         root.addView(badge)
 
-        val initials = callerName.trim().split(Regex("\\s+")).take(2)
-            .mapNotNull { it.firstOrNull()?.uppercaseChar() }.joinToString("").ifEmpty { "CE" }
         val avatar = TextView(this).apply {
-            text = initials
+            text = "CE"
             setTextColor(Color.WHITE)
             textSize = 40f
             typeface = Typeface.DEFAULT_BOLD
@@ -89,15 +104,17 @@ class IncomingCallActivity : AppCompatActivity() {
                 bottomMargin = 54
             }
         }
+        avatarView = avatar
         root.addView(avatar)
 
         val nameTv = TextView(this).apply {
-            text = callerName
+            text = currentCallerName
             setTextColor(Color.WHITE)
             textSize = 28f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
         }
+        nameView = nameTv
         root.addView(nameTv)
 
         val subTv = TextView(this).apply {
@@ -141,7 +158,7 @@ class IncomingCallActivity : AppCompatActivity() {
                 val main = Intent(this@IncomingCallActivity, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                     putExtra("call_action", "answer")
-                    putExtra("call_id", callId)
+                    putExtra("call_id", currentCallId)
                 }
                 startActivity(main)
                 finishCallScreen()
@@ -160,11 +177,11 @@ class IncomingCallActivity : AppCompatActivity() {
             setPadding(52, 36, 52, 36)
             setOnClickListener {
                 stopRinging()
-                if (callId.isNotEmpty()) {
+                if (currentCallId.isNotEmpty()) {
                     val main = Intent(this@IncomingCallActivity, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                         putExtra("call_action", "decline")
-                        putExtra("call_id", callId)
+                        putExtra("call_id", currentCallId)
                     }
                     startActivity(main)
                 }

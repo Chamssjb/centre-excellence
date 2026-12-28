@@ -161,7 +161,6 @@
     '🔊 Haut-parleur activé': ['🔊 تم تفعيل مكبّر الصوت', '🔊 Speakerphone enabled'],
     '🔈 Mode écouteur normal': ['🔈 وضع السماعة العادية', '🔈 Earpiece mode'],
     'Rappeler': ['إعادة الاتصال', 'Call Back'],
-    'Appeler': ['اتصال', 'Call'],
     "Sonnerie d'appel vocal": ['نغمة المكالمات الصوتية', 'Voice Call Ringtone'],
     '▶ Tester la sonnerie': ['▶ تجربة النغمة', '▶ Test Ringtone'],
     '▶ Tester': ['▶ تجربة', '▶ Test'],
@@ -343,7 +342,6 @@
     "Appeler l'Administration": ['الاتصال بالإدارة', 'Call Administration'],
     '📞 Ligne Directe — Direction & Administration': ['📞 خط مباشر — المالك والإدارة', '📞 Direct Line — Owner & Administration'],
     'Appels directs autorisés pour les professeurs uniquement': ['مكالمات مباشرة متاحة للأساتذة فقط', 'Direct calls allowed for teachers only'],
-    'Appeler': ['اتصال', 'Call'],
     '🛡️ ANTI-CAPTURE & ANTI-PHOTO ACTIF': ['🛡️ حماية ضد التصوير ولقطات الشاشة مفعّلة', '🛡️ ANTI-CAPTURE & ANTI-PHOTO ACTIVE'],
     '🔦 Bande Anti-Photo Active': ['🔦 شريط القراءة ضد التصوير مفعّل', '🔦 Anti-Photo Reading Band Active'],
     '🔦 Glisser pour lire :': ['🔦 اسحب للقراءة :', '🔦 Slide to read:'],
@@ -396,11 +394,12 @@
     if (!el || !el.tagName) return true;
     const tag = el.tagName;
     if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CODE' || tag === 'PRE' || tag === 'TEXTAREA' || tag === 'NOSCRIPT') return true;
-    if (el.closest && el.closest('[data-no-i18n], .chat-msg-text, .lang-switch')) return true;
+    if (el.closest && el.closest('[data-no-i18n], .bubble, .chat-msg-text, .lang-switch')) return true;
     return false;
   }
 
   let _applying = false;
+  let _mo = null;
   function walkAndTranslate(root) {
     if (!root || _applying) return;
     _applying = true;
@@ -437,6 +436,7 @@
         if (node.nodeValue !== next) node.nodeValue = next;
       }
     } finally {
+      if (_mo) { try { _mo.takeRecords(); } catch {} }
       _applying = false;
     }
   }
@@ -483,7 +483,7 @@
   function bootI18n() {
     applyDocLangAttrs();
     walkAndTranslate(document.body);
-    const mo = new MutationObserver(muts => {
+    _mo = new MutationObserver(muts => {
       if (_applying) return;
       let need = false;
       for (const m of muts) {
@@ -496,7 +496,7 @@
       }
       if (need && curLang !== 'fr') scheduleApply();
     });
-    mo.observe(document.body, { childList: true, subtree: true, characterData: true });
+    _mo.observe(document.body, { childList: true, subtree: true, characterData: true });
   }
 
   if (document.readyState === 'loading') {
