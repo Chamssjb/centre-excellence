@@ -16,6 +16,10 @@
   let _reader = null;
   let _editorState = null;
 
+  function curUser() {
+    try { return (typeof U !== 'undefined' && U) ? U : (window.U || null); } catch { return window.U || null; }
+  }
+
   window.getCoursesCache = () => COURSES_DATA;
 
   window.refreshCoursesList = async function refreshCoursesList(reRenderHome = false) {
@@ -35,7 +39,8 @@
 
   function courseCardHtml(c, mode = 'home') {
     const cm = catMeta(c.category);
-    const canOpen = !!(COURSES_DATA.can_open || (window.U && (U.role === 'admin' || U.role === 'prof')));
+    const me = curUser();
+    const canOpen = !!(COURSES_DATA.can_open || (me && (me.role === 'admin' || me.role === 'prof')));
     const badges = [
       c.slides_count ? `<span class="chip gray">📄 ${c.slides_count} page${c.slides_count > 1 ? 's' : ''}</span>` : '',
       c.has_exercises ? `<span class="chip gold">✍️ Exercices</span>` : '',
@@ -72,7 +77,8 @@
   function renderHomeCoursesInner() {
     const items = (COURSES_DATA.items || []).filter(c => c.show_on_home !== false);
     const filtered = _homeCat === 'all' ? items : items.filter(c => c.category === _homeCat);
-    const canManage = !!(window.U && (U.role === 'admin' || U.role === 'prof'));
+    const me = curUser();
+    const canManage = !!(me && (me.role === 'admin' || me.role === 'prof'));
     return `
       <div class="sec-head">
         <div>
@@ -82,7 +88,7 @@
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           ${canManage ? `<button type="button" class="btn brand" onclick="openCourseEditorModal()">+ Publier un cours</button>` : ''}
-          ${window.U && U.role === 'client' ? `<a class="btn brand" href="#/student/cours">📚 Tous mes cours</a>` : (!window.U ? `<button type="button" class="btn soft" onclick="openLoginFloat()">🔐 Connexion Élève</button>` : '')}
+          ${me && me.role === 'client' ? `<a class="btn brand" href="#/student/cours">📚 Tous mes cours</a>` : (!me ? `<button type="button" class="btn soft" onclick="openLoginFloat()">🔐 Connexion Élève</button>` : '')}
         </div>
       </div>
       ${items.length ? `
@@ -98,7 +104,7 @@
           <div style="font-size:32px;margin-bottom:8px">🛡️📚</div>
           <h3 style="margin:0 0 6px;color:var(--navy)">Cours, Exercices, Corrections & Vidéos Interactives Protégés</h3>
           <p style="color:var(--muted);font-size:14px;max-width:560px;margin:0 auto 14px">Nos professeurs publient ici des cours interactifs sécurisés (sans PDF téléchargeable, protégés contre les captures d'écran). Connectez-vous avec votre compte élève pour accéder au contenu détaillé dès sa publication.</p>
-          ${canManage ? `<button type="button" class="btn brand" onclick="openCourseEditorModal()">+ Publier le premier cours protégé</button>` : (!window.U ? `<button type="button" class="btn brand" onclick="openLoginFloat()">🔐 Accès Élève</button>` : '')}
+          ${canManage ? `<button type="button" class="btn brand" onclick="openCourseEditorModal()">+ Publier le premier cours protégé</button>` : (!me ? `<button type="button" class="btn brand" onclick="openLoginFloat()">🔐 Accès Élève</button>` : '')}
         </div>`}`;
   }
 
@@ -128,7 +134,7 @@
           <div style="font-size:26px;margin-bottom:6px">🔒🛡️</div>
           <h4 style="margin:0 0 6px;color:var(--navy)">Contenu détaillé réservé aux élèves inscrits</h4>
           <p style="margin:0 0 14px;font-size:13px;color:var(--muted)">Ce cours comprend ${c.slides_count || 0} page(s) protégée(s)${c.has_exercises ? ', des exercices' : ''}${c.has_correction ? ', une correction détaillée étape par étape' : ''}${c.has_video ? ' et une vidéo interactive' : ''}. Connectez-vous avec votre compte élève pour y accéder.</p>
-          ${!window.U
+          ${!curUser()
             ? `<button type="button" class="btn brand lg" onclick="closeModal();openLoginFloat()">🔐 Se connecter avec mon compte élève</button>`
             : `<a class="btn brand" href="#/contact" onclick="closeModal()">📍 Contacter l'administration pour activer votre accès</a>`}
         </div>
@@ -460,7 +466,8 @@
   }
 
   window.openProtectedCourse = async function openProtectedCourse(cid) {
-    if (!window.U) { openLoginFloat(); return; }
+    const me = curUser();
+    if (!me) { openLoginFloat(); return; }
     try {
       const data = await api(`courses/${encodeURIComponent(cid)}`);
       const c = data.course;
@@ -471,7 +478,7 @@
       const defaultTab = slides.length ? 'slides' : ((c.exercises_text || steps.length) ? 'ex' : 'video');
       _reader = {
         course: c,
-        watermark: data.watermark || `${U.name} · ${U.email}`,
+        watermark: data.watermark || `${me.name} · ${me.email}`,
         canEdit: !!data.can_edit,
         tab: defaultTab,
         slideIdx: 0,
@@ -749,7 +756,8 @@
   }
 
   window.openCourseEditorModal = async function openCourseEditorModal(existingId = null) {
-    if (!window.U || !['admin', 'prof'].includes(U.role)) {
+    const me = curUser();
+    if (!me || !['admin', 'prof'].includes(me.role)) {
       toast("Accès réservé aux professeurs et à l'administration", 'err');
       return;
     }
@@ -1004,7 +1012,7 @@
       closeModal();
       await refreshCoursesList(true);
       const mgr = document.getElementById('course-mgr-list');
-      if (mgr) mgr.innerHTML = renderCourseManagerList(U?.role === 'admin');
+      if (mgr) mgr.innerHTML = renderCourseManagerList(curUser()?.role === 'admin');
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = '🛡️ Enregistrer & Publier (Protégé)'; }
     }
@@ -1016,6 +1024,6 @@
     toast('Cours supprimé');
     await refreshCoursesList(true);
     const mgr = document.getElementById('course-mgr-list');
-    if (mgr) mgr.innerHTML = renderCourseManagerList(U?.role === 'admin');
+    if (mgr) mgr.innerHTML = renderCourseManagerList(curUser()?.role === 'admin');
   };
 })();
