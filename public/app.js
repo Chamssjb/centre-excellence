@@ -1266,10 +1266,13 @@ async function logout() {
   try { await unsubscribeWebPush(); } catch {}
   await api('logout', 'POST');
   U = null; A = {}; PORTAL = null; NOTIFS = { items: [], unread: 0 };
+  if (typeof renderMandatoryKycGate === 'function') renderMandatoryKycGate();
+  if (typeof renderPaymentSuspendGate === 'function') renderPaymentSuspendGate();
   toast('Déconnecté');
   location.hash = '#/';
   route();
 }
+window.doLogout = logout;
 
 /* ==================== FLOATING QUICK WINDOWS ==================== */
 function openQuickInscription(matiere = '') {
@@ -6399,18 +6402,21 @@ window.renderMandatoryKycGate = function renderMandatoryKycGate() {
   }
   _pendingCinPhoto = ''; _pendingCinBack = ''; _cinFrontSig = ''; _cinBackSig = '';
   const needSms = !U.phone_verified && (S?.require_phone_verify !== false);
+  const phoneLocked = !!(U.phone_verified && U.phone);
   ov.innerHTML = `
-    <div class="perm-box" style="max-width:460px;text-align:left">
+    <div class="perm-box" style="max-width:460px;text-align:left;margin:auto">
       <div style="text-align:center">
         <img src="/img/logo.jpg" class="lock-logo" alt="Logo">
         <div class="lock-badge">VÉRIFICATION OBLIGATOIRE · CIN RECTO + VERSO</div>
         <h3>Confirmez votre identité réelle</h3>
-        <p class="perm-sub">${U.cin_status === 'rejected' ? '<b style="color:#fca5a5">⚠️ Votre précédente photo a été rejetée.</b> Reprenez des photos nettes de votre vraie CIN (Recto & Verso).' : 'Vérifiez votre numéro par SMS et photographiez votre <b>vraie Carte d\'Identité (Wejh & 9fee)</b>. Tout document faux/objet est rejeté automatiquement.'}</p>
+        <p class="perm-sub">${U.cin_status === 'rejected' ? '<b style="color:#fca5a5">⚠️ Votre précédente photo a été rejetée.</b> Reprenez des photos nettes de votre vraie CIN (Recto & Verso).' : (needSms ? 'Vérifiez votre numéro par SMS et photographiez votre <b>vraie Carte d\'Identité (Wejh & 9fee)</b>. Tout document faux/objet est rejeté automatiquement.' : 'Complétez votre numéro de téléphone réel et photographiez votre <b>vraie Carte d\'Identité (Recto & Verso)</b>.')}</p>
       </div>
       <form class="form-grid" style="grid-template-columns:1fr" onsubmit="submitMandatoryKyc(event)">
         ${needSms
           ? verifyFieldHtml('phone', 'kyc', 'phone', 'Téléphone réel * (vérification SMS obligatoire)', U.phone || '', '+216 21 312 947')
-          : `<div class="field"><label>Téléphone vérifié</label><input name="phone" value="${esc(U.phone || '')}" readonly style="opacity:.8"></div>`}
+          : phoneLocked
+            ? `<div class="field"><label>Téléphone vérifié</label><input name="phone" value="${esc(U.phone || '')}" readonly style="opacity:.8"></div>`
+            : `<div class="field"><label>Téléphone réel *</label><input type="tel" name="phone" required value="${esc(U.phone || '')}" placeholder="+216 21 312 947"></div>`}
         <div class="field"><label>Numéro Carte d'Identité (CIN — 8 chiffres) *</label><input name="cin" required maxlength="8" inputmode="numeric" value="${esc(U.cin || '')}" placeholder="Ex: 09123456"></div>
         <div class="field">
           <label>1. Photo CIN Recto (Wejh) *</label>
@@ -6434,14 +6440,19 @@ window.renderMandatoryKycGate = function renderMandatoryKycGate() {
 window.submitMandatoryKyc = async function submitMandatoryKyc(e) {
   e.preventDefault();
   const o = Object.fromEntries(new FormData(e.target));
+  const rawPhone = String(o.phone || U?.phone || '').trim();
+  if (!isValidPhoneClient(rawPhone)) {
+    toast('Numéro de téléphone réel obligatoire (ex: +216 21 312 947 ou 8 chiffres valides)', 'err');
+    return;
+  }
   const needSms = !U?.phone_verified && (S?.require_phone_verify !== false);
-  if (needSms && !isVerifiedFor('phone', o.phone)) {
+  if (needSms && !isVerifiedFor('phone', rawPhone)) {
     toast('Veuillez vérifier votre numéro par SMS (bouton Vérifier)', 'err');
     return;
   }
   const cleanCin = String(o.cin || '').replace(/\D+/g, '');
-  if (!/^\d{8}$/.test(cleanCin)) {
-    toast("Numéro CIN invalide (8 chiffres réels requis)", 'err');
+  if (!isValidCinClient(cleanCin)) {
+    toast("Numéro CIN invalide (8 chiffres réels requis, ex: 09123456)", 'err');
     return;
   }
   if (!_pendingCinPhoto && !(U?.has_cin_photo && U?.cin_status !== 'rejected')) {
@@ -6456,16 +6467,17 @@ window.submitMandatoryKyc = async function submitMandatoryKyc(e) {
   if (btn) { btn.disabled = true; btn.textContent = 'Vérification…'; }
   try {
     const res = await api('account/verify-identity', 'POST', {
-      phone: o.phone,
+      phone: rawPhone,
       phone_verify_token: VERIFY_STATE.phone.token,
       cin: cleanCin,
       cin_photo: _pendingCinPhoto,
       cin_photo_back: _pendingCinBack,
     });
     U = res.user;
-    _pendingCinPhoto = ''; _pendingCinBack = '';
+    _pendingCinPhoto = ''; _pendingCinBack = ''; _cinFrontSig = ''; _cinBackSig = '';
     resetVerifyState();
     renderMandatoryKycGate();
+    renderNav();
     toast('✅ Identité (CIN Recto + Verso) vérifiée avec succès !');
     route();
   } finally {

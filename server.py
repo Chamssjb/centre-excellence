@@ -4071,7 +4071,7 @@ class H(BaseHTTPRequestHandler):
                         if db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
                             rm('teachers', t['id'])
                             return self.send(400, {'error': 'Email déjà utilisé'})
-                        uid = add_user(email, t['nom'], 'prof', t['id'], pw)
+                        uid = add_user(email, t['nom'], 'prof', t['id'], pw, phone=t.get('tel', ''), phone_verified=1 if t.get('tel') else 0)
                         t['email'] = email
                         put('teachers', t)
                         notify("Compte Professeur activé",
