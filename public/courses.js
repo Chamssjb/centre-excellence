@@ -46,16 +46,30 @@
 
   window.refreshCoursesList = async function refreshCoursesList(reRenderHome = false) {
     try {
-      const r = await fetch('/api/courses', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
-      if (r.ok) {
-        COURSES_DATA = await r.json();
-        if (reRenderHome && typeof currentPage === 'function') {
-          const pg = currentPage().pg;
-          const box = document.getElementById('home-courses-slot');
-          if (pg === 'home' && box) box.innerHTML = renderHomeCoursesInner();
+      if (window.OfflineSync && !OfflineSync.isOnline) {
+        const cached = await OfflineSync.cacheGet('courses');
+        if (cached) COURSES_DATA = cached;
+      } else {
+        const r = await fetch('/api/courses', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } });
+        if (r.ok) {
+          COURSES_DATA = await r.json();
+          if (window.OfflineSync) OfflineSync.cacheSet('courses', COURSES_DATA);
+        } else if (window.OfflineSync) {
+          const cached = await OfflineSync.cacheGet('courses');
+          if (cached) COURSES_DATA = cached;
         }
       }
-    } catch {}
+    } catch {
+      if (window.OfflineSync) {
+        const cached = await OfflineSync.cacheGet('courses');
+        if (cached) COURSES_DATA = cached;
+      }
+    }
+    if (reRenderHome && typeof currentPage === 'function') {
+      const pg = currentPage().pg;
+      const box = document.getElementById('home-courses-slot');
+      if (pg === 'home' && box) box.innerHTML = renderHomeCoursesInner();
+    }
     return COURSES_DATA;
   };
 
@@ -1649,6 +1663,10 @@
   window.openProtectedCourse = async function openProtectedCourse(cid) {
     const me = curUser();
     if (!me) { openLoginFloat(); return; }
+    if (me.role === 'client' && me.payment_suspended) {
+      toast("Compte suspendu — réglez votre paiement pour accéder aux cours.", 'err');
+      return;
+    }
     try {
       const data = await api(`courses/${encodeURIComponent(cid)}`);
       const c = data.course;

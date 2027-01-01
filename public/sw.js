@@ -1,5 +1,5 @@
-const CACHE = 'excellence-v68';
-const SHELL = ['/', '/index.html', '/style.css', '/i18n.js', '/games.js', '/courses.js', '/app.js', '/manifest.json', '/img/logo.jpg', '/img/icon-192.png', '/img/icon-512.png'];
+const CACHE = 'excellence-v69';
+const SHELL = ['/', '/index.html', '/style.css', '/i18n.js', '/offline.js', '/games.js', '/courses.js', '/app.js', '/manifest.json', '/img/logo.jpg', '/img/hero.jpg', '/img/book-maths.jpg', '/img/book-physique.jpg', '/img/book-bac.jpg', '/img/icon.svg', '/img/icon-192.png', '/img/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL).catch(() => {})).then(() => self.skipWaiting()));
@@ -15,15 +15,47 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/uploads/')) return;
+  const isSameOrigin = url.origin === location.origin;
+  const isFont = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
+  const isImg = isSameOrigin && url.pathname.startsWith('/img/');
+  if (isImg || isFont) {
+    e.respondWith(
+      caches.match(e.request).then(cached => {
+        const net = fetch(e.request).then(res => {
+          if (res.ok || res.type === 'opaque') {
+            const copy = res.clone();
+            caches.open(CACHE).then(c => c.put(e.request, copy));
+          }
+          return res;
+        }).catch(() => cached);
+        return cached || net;
+      })
+    );
+    return;
+  }
+  if (!isSameOrigin) return;
   e.respondWith(
-    fetch(e.request).then(res => {
-      if (res.ok && url.origin === location.origin) {
-        const copy = res.clone();
-        caches.open(CACHE).then(c => c.put(e.request, copy));
-      }
-      return res;
-    }).catch(() => caches.match(e.request).then(r => r || caches.match('/index.html')))
+    Promise.race([
+      fetch(e.request).then(res => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then(c => c.put(e.request, copy));
+        }
+        return res;
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('net_timeout')), 3500)),
+    ]).catch(() => caches.match(e.request).then(r => r || caches.match('/index.html')))
   );
+});
+
+self.addEventListener('sync', e => {
+  if (e.tag === 'ce-outbox-sync') {
+    e.waitUntil(
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+        for (const c of list) c.postMessage({ type: 'RUN_OFFLINE_SYNC' });
+      })
+    );
+  }
 });
 
 // Background Push & Incoming Call Wake Notification handling

@@ -1256,3 +1256,14 @@ html[dir="rtl"] .user-av.nav-av{margin-right:0;margin-left:2px}
 .lr-box{background:rgba(15,23,42,.025);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:10px 0 14px}
 body.dark .lr-box{background:rgba(255,255,255,.03)}
 .lr-extra-row{display:grid;grid-template-columns:1fr 110px auto;gap:8px;align-items:center;margin-top:8px}
+
+/* ==================== OFFLINE-FIRST & AUTO-SYNC STATUS BAR ==================== */
+.offline-bar{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding:7px 14px;font-size:12.5px;font-weight:700;text-align:center;position:sticky;top:0;z-index:1200;transition:background .2s ease}
+.offline-bar button{border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.18);color:#fff;padding:3px 10px;border-radius:99px;font:700 11.5px inherit;cursor:pointer}
+.offline-bar button:hover{background:rgba(255,255,255,.3)}
+.offline-bar.offline{background:#b45309;color:#fff}
+.offline-bar.syncing{background:#1d4ed8;color:#fff}
+.offline-bar.pending{background:#0f172a;color:#fde68a}
+.offline-bar.synced{background:#059669;color:#fff}
+.bubble.pending-sync{opacity:.88;border:1px dashed rgba(245,158,11,.7)}
+.bubble.pending-sync small{color:#fde68a}

@@ -803,12 +803,31 @@ window.addEventListener('unhandledrejection', ev => {
 });
 
 async function api(path, method = 'GET', body) {
+  const m = String(method || 'GET').toUpperCase();
+  const OS = window.OfflineSync;
+  const canQueue = OS && OS.isQueueableWrite(path, m);
+
+  // Instant offline read from IndexedDB cache when known offline
+  if (m === 'GET' && OS && !OS.isOnline) {
+    const cached = await OS.cacheGet(path);
+    if (cached !== null) {
+      OS.notifyOfflineReadOnce();
+      return cached;
+    }
+  }
+  // Instant offline write enqueue when known offline
+  if (canQueue && !OS.isOnline) {
+    const q = await OS.enqueue(path, m, body, path);
+    toast('📴 Hors ligne — Enregistré localement, synchro auto dès le retour de la connexion');
+    return q;
+  }
+
   const ctrl = new AbortController();
-  const tid = setTimeout(() => ctrl.abort(), 22000);
+  const tid = setTimeout(() => ctrl.abort(), m === 'GET' ? 12000 : 22000);
   let r;
   try {
     r = await fetch('/api/' + path, {
-      method,
+      method: m,
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
@@ -816,18 +835,55 @@ async function api(path, method = 'GET', body) {
     });
   } catch (e) {
     clearTimeout(tid);
-    const msg = e && e.name === 'AbortError' ? 'Connexion lente, veuillez réessayer' : 'Erreur réseau — vérifiez votre connexion';
+    if (OS) OS.setOnlineState(false);
+    if (m === 'GET' && OS) {
+      const cached = await OS.cacheGet(path);
+      if (cached !== null) {
+        OS.notifyOfflineReadOnce();
+        return cached;
+      }
+    }
+    if (canQueue) {
+      const q = await OS.enqueue(path, m, body, path);
+      toast('📴 Hors ligne — Enregistré localement, synchro auto dès le retour de la connexion');
+      return q;
+    }
+    const msg = (m !== 'GET' && OS && !canQueue)
+      ? 'Connexion internet requise pour cette action'
+      : (e && e.name === 'AbortError' ? 'Connexion lente, veuillez réessayer' : 'Erreur réseau — vérifiez votre connexion');
     toast(msg, 'err');
     throw new Error(msg);
   }
   clearTimeout(tid);
+  if (OS) OS.setOnlineState(true);
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
     toast(d.error || 'Une erreur est survenue', 'err');
     throw new Error(d.error || 'Error');
   }
+  if (m === 'GET' && OS) {
+    OS.cacheSet(path, d);
+  }
   return d;
 }
+
+window.refreshActiveViewAfterSync = function refreshActiveViewAfterSync() {
+  try {
+    const { pg } = currentPage();
+    if (pg === 'admin' && U && U.role === 'admin') {
+      loadAll().then(() => renderAdmin()).catch(() => {});
+    } else if (pg === 'prof' && U && (U.role === 'prof' || U.role === 'admin')) {
+      profPage().catch(() => {});
+    } else if (pg === 'account' && U) {
+      accountPage().catch(() => {});
+    } else if (pg === 'student' && U) {
+      studentHubPage().catch(() => {});
+    }
+    if (typeof refreshCoursesList === 'function') refreshCoursesList(pg === 'home').catch(() => {});
+    if (U) refreshNotifs().catch(() => {});
+    if (document.getElementById('chat-msgs')) refreshChatWidget().catch(() => {});
+  } catch {}
+};
 
 function toast(msg, type = 'ok') {
   const el = document.createElement('div');
@@ -919,9 +975,14 @@ async function fetchPublicWithRetry(retries = 2) {
 
 async function boot() {
   renderInstallGate();
-  // Instant 0ms render from local cache while fresh data loads in parallel
+  const OS = window.OfflineSync;
+  // Instant 0ms render from local cache (including cached user session!) while fresh data loads
   let renderedFast = false;
   try {
+    if (!U && OS) {
+      const cu = OS.loadUser();
+      if (cu) U = cu;
+    }
     const cached = JSON.parse(localStorage.getItem('ce_pub_cache_v1') || 'null');
     if (cached && cached.site && cached.products) {
       S = cached.site; P = cached.products; PROGS = cached.programs || []; TIPS = cached.tips || [];
@@ -932,12 +993,25 @@ async function boot() {
       renderedFast = true;
     }
   } catch {}
+  if (OS) OS.renderBar();
+  const nativeOffline = window.ExcellenceNative && typeof window.ExcellenceNative.isOnline === 'function' && !window.ExcellenceNative.isOnline();
+  if ((!navigator.onLine || nativeOffline) && renderedFast) {
+    if (OS) OS.setOnlineState(false);
+    setInterval(refreshNotifs, 15000);
+    if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 35000);
+    return;
+  }
   try {
     const d = await fetchPublicWithRetry(2);
     S = d.site || {}; P = d.products || []; PROGS = d.programs || []; TIPS = d.tips || [];
     TESTIS = d.testimonials || []; FAQS = d.faq || []; STATS = d.stats || {}; U = d.user;
     VAPID_PUB = d.vapid_public_key || '';
     if (d.live) LIVE = { ...LIVE, ...d.live };
+    if (OS) {
+      OS.setOnlineState(true);
+      OS.saveUser(U);
+      OS.cacheSet('public', d);
+    }
     try { localStorage.setItem('ce_pub_cache_v1', JSON.stringify({ site: S, products: P, programs: PROGS, tips: TIPS, testimonials: TESTIS, faq: FAQS, stats: STATS, live: LIVE })); } catch {}
     // Clamp cart quantities to current stock
     Object.keys(cart).forEach(id => {
@@ -950,6 +1024,7 @@ async function boot() {
     if (d.blocked_notice) toast("Votre compte a été bloqué par l'administration.", 'err');
     route();
     (async () => {
+      try { if (OS) await OS.flushOutbox(true); } catch {}
       try { if (U) await syncResolvedToServer(); } catch {}
       try { await refreshNotifs(); } catch {}
       try { if (U) await registerWebPush(); } catch {}
@@ -963,11 +1038,13 @@ async function boot() {
         }
       } catch {}
     })();
+    if (OS) setTimeout(() => OS.prewarmUserCache(), 1500);
     setInterval(refreshNotifs, 15000);
     if (!presenceTimer) presenceTimer = setInterval(() => pingPresence(false), 35000);
   } catch (e) {
+    if (OS) OS.setOnlineState(false);
     if (!renderedFast) {
-      $('#view').innerHTML = '<div class="wrap" style="padding:80px 20px;text-align:center"><h2>Connexion au serveur impossible</h2><p style="color:var(--muted);margin:10px 0 18px">Le serveur redémarre, veuillez réessayer dans quelques secondes.</p><button class="btn brand" onclick="location.reload()">Réessayer</button></div>';
+      $('#view').innerHTML = '<div class="wrap" style="padding:80px 20px;text-align:center"><h2>Connexion au serveur impossible</h2><p style="color:var(--muted);margin:10px 0 18px">Vérifiez votre connexion internet ou réessayez dans quelques secondes.</p><button class="btn brand" onclick="location.reload()">Réessayer</button></div>';
     }
   }
 }
@@ -1146,11 +1223,11 @@ async function refreshChatWidget() {
     }
     const welcome = `<div class="bubble them"><b>Centre l'Excellence</b><br>Bonjour ! Posez-nous vos questions ou envoyez-nous une image (reçu, photo, document). Nous vous répondons en direct.<small>Accueil</small></div>`;
     box.innerHTML = welcome + msgs.map(m => `
-      <div class="bubble ${m.call_event ? 'call-ev ' + m.call_event : (m.sender_role === 'client' ? 'me' : 'them')}">
+      <div class="bubble ${m.call_event ? 'call-ev ' + m.call_event : (m.sender_role === 'client' ? 'me' : 'them')} ${m._pending ? 'pending-sync' : ''}">
         ${!m.call_event && m.sender_role === 'admin' ? '<b>Centre l\'Excellence</b><br>' : ''}
         ${m.text ? `<div>${esc(m.text)}</div>` : ''}
         ${renderAttachmentHtml(m.attachment)}
-        <small>${esc(m.at || '')} ${!m.call_event && m.sender_role === 'client' && U ? receiptHtml(m.read_admin) : ''}</small>
+        <small>${m._pending ? '⏳ En attente de connexion' : `${esc(m.at || '')} ${!m.call_event && m.sender_role === 'client' && U ? receiptHtml(m.read_admin) : ''}`}</small>
       </div>`).join('');
     box.scrollTop = box.scrollHeight;
   } catch {}
@@ -1170,8 +1247,28 @@ async function sendChatMsg(e) {
     const fIn = e.target.querySelector('input[type="file"]');
     if (fIn) fIn.value = '';
     clearAttachment('chat', 'chat-att-prev');
-    await api('chat', 'POST', { text: o.text || '', guest: guestId, name: o.name, attachment: att || undefined });
-    await refreshChatWidget();
+    const res = await api('chat', 'POST', { text: o.text || '', guest: guestId, name: o.name, attachment: att || undefined });
+    if (res && res._offline_queued) {
+      const box = $('#chat-msgs');
+      if (box) {
+        const div = document.createElement('div');
+        div.className = 'bubble me pending-sync';
+        div.innerHTML = `${o.text ? `<div>${esc(o.text)}</div>` : ''}${renderAttachmentHtml(att)}<small>⏳ En attente de connexion</small>`;
+        box.appendChild(div);
+        box.scrollTop = box.scrollHeight;
+      }
+      if (window.OfflineSync) {
+        const qp = U ? 'chat' : 'chat?guest=' + encodeURIComponent(guestId);
+        const curC = (await OfflineSync.cacheGet(qp)) || { messages: [] };
+        curC.messages = [...(curC.messages || []), {
+          id: res._qid, sender_role: 'client', sender_name: U?.name || o.name || 'Moi',
+          text: o.text || '', attachment: att || undefined, at: nowTunisDate().toISOString().slice(0, 19).replace('T', ' '), ts: Date.now() / 1000, _pending: true,
+        }];
+        await OfflineSync.cacheSet(qp, curC);
+      }
+    } else {
+      await refreshChatWidget();
+    }
   } finally {
     _clientChatBusy = false;
     if (btn) btn.disabled = false;
@@ -1280,12 +1377,14 @@ function renderFooter(pg) {
 }
 
 async function logout() {
+  const prevUid = U?.id || '';
   cleanupCall();
   stopRingtone();
   if (typeof stopCallVibration === 'function') stopCallVibration();
   if (typeof clearSwCallNotif === 'function') clearSwCallNotif();
   try { await unsubscribeWebPush(); } catch {}
-  await api('logout', 'POST');
+  try { await api('logout', 'POST'); } catch {}
+  if (window.OfflineSync) { try { await OfflineSync.clearPrivateData(prevUid); } catch {} }
   U = null; A = {}; PORTAL = null; NOTIFS = { items: [], unread: 0 };
   if (typeof renderMandatoryKycGate === 'function') renderMandatoryKycGate();
   if (typeof renderPaymentSuspendGate === 'function') renderPaymentSuspendGate();
@@ -1863,6 +1962,10 @@ async function quickLogin(email, password) {
 }
 async function finishLogin(user, isNewAccount = false) {
   U = user; PORTAL = null; closeModal();
+  if (window.OfflineSync) {
+    OfflineSync.saveUser(U);
+    setTimeout(() => OfflineSync.prewarmUserCache(true), 1200);
+  }
   toast('Bienvenue ' + U.name);
   const target = (pendingInscription && U.role === 'client')
     ? '#/inscription'
@@ -3203,7 +3306,9 @@ async function adminPage(forceReload = false) {
 async function mut(fn, msg) {
   try {
     await fn();
-    await loadAll();
+    if (!(window.OfflineSync && !OfflineSync.isOnline)) {
+      await loadAll();
+    }
     await renderAdmin();
     renderNav();
     if (msg) toast(msg);
@@ -3496,7 +3601,7 @@ const AV = {
             </div>`;
           })() : ''}
           ${active ? `
-            <div class="chat-msgs" id="adm-chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.call_event ? 'call-ev ' + m.call_event : (m.sender_role === 'admin' ? 'me' : 'them')}">${m.text ? `<div>${esc(m.text)}</div>` : ''}${renderAttachmentHtml(m.attachment)}<small>${esc(m.sender_name)} · ${esc(m.at || '')} ${!m.call_event && m.sender_role === 'admin' ? receiptHtml(m.read_client) : ''}</small></div>`).join('')}</div>
+            <div class="chat-msgs" id="adm-chat-msgs">${active.msgs.map(m => `<div class="bubble ${m.call_event ? 'call-ev ' + m.call_event : (m.sender_role === 'admin' ? 'me' : 'them')} ${m._pending ? 'pending-sync' : ''}">${m.text ? `<div>${esc(m.text)}</div>` : ''}${renderAttachmentHtml(m.attachment)}<small>${m._pending ? '⏳ En attente de connexion' : `${esc(m.sender_name)} · ${esc(m.at || '')} ${!m.call_event && m.sender_role === 'admin' ? receiptHtml(m.read_client) : ''}`}</small></div>`).join('')}</div>
             <div id="adm-chat-att-prev"></div>
             <form class="chat-form" onsubmit="sendAdminChat(event,${jse(active.id)})">
               <label class="icon-btn att-trigger" title="Joindre une image ou PDF">
@@ -4853,8 +4958,17 @@ async function sendAdminChat(e, threadId) {
     clearAttachment('adminChat', 'adm-chat-att-prev');
     await mut(async () => {
       const res = await api('chat', 'POST', { thread: threadId, text: o.text || '', attachment: att || undefined });
+      if (res && res._offline_queued) {
+        const fake = {
+          id: res._qid, thread: threadId, sender_name: U?.name || "Centre l'Excellence",
+          sender_role: 'admin', text: o.text || '', attachment: att || undefined,
+          at: nowTunisDate().toISOString().slice(0, 19).replace('T', ' '), ts: Date.now() / 1000, read_admin: true, read_client: false, _pending: true,
+        };
+        if (Array.isArray(A.chats)) A.chats.push(fake);
+        return;
+      }
       if (res && res.message) rememberSentChat(res.message);
-    }, 'Réponse envoyée');
+    }, window.OfflineSync && !OfflineSync.isOnline ? 'Message mis en attente (hors ligne)' : 'Réponse envoyée');
   } finally {
     _adminChatBusy = false;
     if (btn) btn.disabled = false;

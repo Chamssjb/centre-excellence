@@ -13,6 +13,10 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -55,6 +59,52 @@ class MainActivity : AppCompatActivity() {
     private var commGuardReapplyRunnable: Runnable? = null
     private var screenCaptureCallback: Any? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var retriedOfflineCache: Boolean = false
+
+    private fun isNetworkAvailable(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val net = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(net) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            } else {
+                @Suppress("DEPRECATION")
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    private fun registerNetworkMonitor() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    runOnUiThread {
+                        retriedOfflineCache = false
+                        try { webView.settings.cacheMode = WebSettings.LOAD_DEFAULT } catch (_: Throwable) {}
+                        try { webView.evaluateJavascript("window.__onNativeNetworkChange && window.__onNativeNetworkChange(true);", null) } catch (_: Throwable) {}
+                    }
+                }
+                override fun onLost(network: Network) {
+                    runOnUiThread {
+                        if (!isNetworkAvailable()) {
+                            try { webView.settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK } catch (_: Throwable) {}
+                            try { webView.evaluateJavascript("window.__onNativeNetworkChange && window.__onNativeNetworkChange(false);", null) } catch (_: Throwable) {}
+                        }
+                    }
+                }
+            }
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        } catch (_: Throwable) {}
+    }
 
     private val fileChooserLauncher: ActivityResultLauncher<Intent> =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -298,6 +348,8 @@ class MainActivity : AppCompatActivity() {
         ws.databaseEnabled = true
         ws.allowFileAccess = true
         ws.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        ws.cacheMode = if (isNetworkAvailable()) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_CACHE_ELSE_NETWORK
+        registerNetworkMonitor()
 
         webView.addJavascriptInterface(NativeBridge(), "ExcellenceNative")
 
@@ -366,8 +418,23 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true && !retriedOfflineCache) {
+                    retriedOfflineCache = true
+                    try {
+                        view?.settings?.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+                        view?.loadUrl(request.url.toString())
+                    } catch (_: Throwable) {}
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                if (isNetworkAvailable()) {
+                    retriedOfflineCache = false
+                    try { view?.settings?.cacheMode = WebSettings.LOAD_DEFAULT } catch (_: Throwable) {}
+                }
                 CookieManager.getInstance().flush()
                 val token = getStoredOrCachedFcmToken()
                 if (token.isNotEmpty()) {
@@ -535,6 +602,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class NativeBridge {
+        @JavascriptInterface
+        fun isOnline(): Boolean = isNetworkAvailable()
+
         @JavascriptInterface
         fun getFcmToken(): String = getStoredOrCachedFcmToken()
 
@@ -828,6 +898,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        try {
+            networkCallback?.let {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(it)
+            }
+        } catch (_: Throwable) {}
+        networkCallback = null
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         releaseCallAudio()
