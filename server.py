@@ -108,7 +108,7 @@ class SupabaseDB:
     _UPSERT_META = {
         'docs': ('kind,id', ['kind', 'id', 'json']),
         'settings': ('k', ['k', 'v']),
-        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked', 'phone', 'is_owner', 'phone_verified', 'cin', 'cin_photo', 'contact_email', 'pw_enc', 'cin_photo_back', 'cin_status']),
+        'users': ('id', ['id', 'email', 'name', 'role', 'teacher_id', 'salt', 'hash', 'blocked', 'phone', 'is_owner', 'phone_verified', 'cin', 'cin_photo', 'contact_email', 'pw_enc', 'cin_photo_back', 'cin_status', 'avatar']),
         'notifications': ('id', ['id', 'user_id', 'role', 'title', 'body', 'link', 'read', 'created_at']),
         'presence': ('sid', ['sid', 'user_id', 'name', 'email', 'role', 'page', 'device', 'last_seen']),
         'reset_codes': ('email', ['email', 'code', 'exp']),
@@ -752,7 +752,29 @@ def get_user_class_groups(u):
     return out
 
 
-def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0, phone_verified=0, cin='', cin_photo='', contact_email='', cin_photo_back='', cin_status=''):
+def sanitize_avatar(raw):
+    if raw is None or raw == '':
+        return ''
+    s = str(raw).strip()
+    if not s:
+        return ''
+    if len(s) > 260_000:
+        return None
+    m_re = re.match(r'^data:image/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$', s, re.I)
+    if not m_re:
+        return None
+    fmt = 'jpeg' if m_re.group(1).lower() in ('jpeg', 'jpg') else m_re.group(1).lower()
+    b64 = re.sub(r'\s+', '', m_re.group(2))
+    try:
+        dec = base64.b64decode(b64, validate=True)
+    except Exception:
+        return None
+    if not dec or len(dec) > 185_000:
+        return None
+    return f'data:image/{fmt};base64,{b64}'
+
+
+def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0, phone_verified=0, cin='', cin_photo='', contact_email='', cin_photo_back='', cin_status='', avatar=''):
     salt = secrets.token_hex(16)
     uid = uuid.uuid4().hex[:10]
     enc_p = enc_text(_norm_tn_phone(phone)) if phone else ''
@@ -762,12 +784,13 @@ def add_user(email, name, role, teacher_id, pw, blocked=0, phone='', is_owner=0,
     enc_pw = enc_text(pw) if pw else ''
     ce = clean(contact_email, 120).lower()
     cst = clean(cin_status, 20)
+    av = sanitize_avatar(avatar) or ''
     blk_i = 1 if blocked else 0
     own_i = 1 if is_owner else 0
     pv_i = 1 if (role == 'admin' or phone_verified) else 0
     db.execute(
-        f'INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email, pw_enc, cin_photo_back, cin_status) VALUES(?,?,?,?,?,?,?,{blk_i},?,{own_i},{pv_i},?,?,?,?,?,?)',
-        (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), enc_p, enc_c, enc_cp, ce, enc_pw, enc_cb, cst)
+        f'INSERT INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email, pw_enc, cin_photo_back, cin_status, avatar) VALUES(?,?,?,?,?,?,?,{blk_i},?,{own_i},{pv_i},?,?,?,?,?,?,?)',
+        (uid, email.lower().strip(), name, role, teacher_id, salt, hash_pw(pw, salt), enc_p, enc_c, enc_cp, ce, enc_pw, enc_cb, cst, av)
     )
     db.commit()
     return uid
@@ -926,13 +949,13 @@ def restore_snapshot(snap):
         db.execute('DELETE FROM users')
         for u in snap['users']:
             db.execute(
-                'INSERT OR REPLACE INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email, pw_enc, cin_photo_back, cin_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                'INSERT OR REPLACE INTO users(id, email, name, role, teacher_id, salt, hash, blocked, phone, is_owner, phone_verified, cin, cin_photo, contact_email, pw_enc, cin_photo_back, cin_status, avatar) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (
                     u['id'], u['email'], u['name'], u['role'], u.get('teacher_id'), u['salt'], u['hash'],
                     int(u.get('blocked', 0)), u.get('phone', ''), int(u.get('is_owner', 0)),
                     int(u.get('phone_verified', 0)), u.get('cin', ''), u.get('cin_photo', ''),
                     u.get('contact_email', ''), u.get('pw_enc', ''), u.get('cin_photo_back', ''),
-                    u.get('cin_status', '')
+                    u.get('cin_status', ''), u.get('avatar', '')
                 )
             )
     if isinstance(snap.get('notifications'), list):
@@ -1625,10 +1648,22 @@ def build_auto_sheets():
         'rows': fin_rows,
     }
     # 5. Profs
+    _studs_map_sh = {x.get('id'): x for x in studs}
+    _prof_rows = []
+    for t in teas:
+        _ts = [x for x in sess if x.get('teacher') == t.get('id') and x.get('tp') and x.get('t_status') != 'absent']
+        _hrs = round(sum(num(x.get('hours')) for x in _ts), 2)
+        _due = 0.0
+        for x in _ts:
+            _rt, _ = teacher_rate_for_level(t, x.get('level', ''), x.get('subject', ''), x.get('att'), _studs_map_sh)
+            _due += num(x.get('hours')) * _rt
+        _lr_map = sanitize_level_rates(t.get('level_rates'))
+        _lr_str = ' | '.join(f'{k}: {v:g} DT' for k, v in _lr_map.items())
+        _prof_rows.append([t.get('nom', ''), t.get('matiere', ''), t.get('tel', ''), num(t.get('rate')), _lr_str, _hrs, round(_due, 3), t.get('email', '')])
     s_profs = {
         'id': 'profs', 'title': 'Professeurs & Salaires', 'icon': '👨‍🏫',
-        'cols': ['Nom', 'Matière', 'Téléphone', 'Tarif/h (DT)', 'Heures', 'Total Dû (DT)', 'Email'],
-        'rows': [[t.get('nom', ''), t.get('matiere', ''), t.get('tel', ''), num(t.get('rate')), sum(num(x.get('hours')) for x in sess if x.get('teacher') == t.get('id')), round(sum(num(x.get('hours')) for x in sess if x.get('teacher') == t.get('id')) * num(t.get('rate')), 2), t.get('email', '')] for t in teas],
+        'cols': ['Nom', 'Matière', 'Téléphone', 'Tarif standard (DT)', 'Tarifs / Niveau', 'Heures', 'Total Dû (DT)', 'Email'],
+        'rows': _prof_rows,
     }
     # 6. Absences
     abs_rows = []
@@ -2316,13 +2351,13 @@ def init():
     if not USE_SUPABASE:
         db.executescript('''
     CREATE TABLE IF NOT EXISTS docs(kind TEXT, id TEXT, json TEXT, PRIMARY KEY(kind,id));
-    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0, phone TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, phone_verified INTEGER DEFAULT 0, cin TEXT DEFAULT '', cin_photo TEXT DEFAULT '', contact_email TEXT DEFAULT '', pw_enc TEXT DEFAULT '', cin_photo_back TEXT DEFAULT '', cin_status TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, email TEXT UNIQUE, name TEXT, role TEXT, teacher_id TEXT, salt TEXT, hash TEXT, blocked INTEGER DEFAULT 0, phone TEXT DEFAULT '', is_owner INTEGER DEFAULT 0, phone_verified INTEGER DEFAULT 0, cin TEXT DEFAULT '', cin_photo TEXT DEFAULT '', contact_email TEXT DEFAULT '', pw_enc TEXT DEFAULT '', cin_photo_back TEXT DEFAULT '', cin_status TEXT DEFAULT '', avatar TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS notifications(id TEXT PRIMARY KEY, user_id TEXT, role TEXT, title TEXT, body TEXT, link TEXT, read INTEGER DEFAULT 0, created_at TEXT);
     CREATE TABLE IF NOT EXISTS reset_codes(email TEXT PRIMARY KEY, code TEXT, exp REAL);
     CREATE TABLE IF NOT EXISTS verify_codes(target TEXT PRIMARY KEY, kind TEXT, code TEXT, exp REAL);
-    CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, thread TEXT, name TEXT, initiator TEXT, status TEXT, offer TEXT, answer TEXT, created REAL, updated REAL, answered_at REAL DEFAULT 0, ended_at REAL DEFAULT 0, caller_id TEXT DEFAULT '', target_id TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, thread TEXT, name TEXT, initiator TEXT, status TEXT, offer TEXT, answer TEXT, created REAL, updated REAL, answered_at REAL DEFAULT 0, ended_at REAL DEFAULT 0, caller_id TEXT DEFAULT '', target_id TEXT DEFAULT '', caller_ice TEXT DEFAULT '[]', callee_ice TEXT DEFAULT '[]');
     CREATE TABLE IF NOT EXISTS push_subs(user_id TEXT, role TEXT, endpoint TEXT PRIMARY KEY, sub_json TEXT, updated REAL);
     CREATE TABLE IF NOT EXISTS fcm_tokens(user_id TEXT, role TEXT DEFAULT 'client', token TEXT PRIMARY KEY, updated REAL);
     CREATE TABLE IF NOT EXISTS presence(sid TEXT PRIMARY KEY, user_id TEXT, name TEXT, email TEXT, role TEXT, page TEXT, device TEXT, last_seen REAL);
@@ -2334,6 +2369,10 @@ def init():
                 db.execute("ALTER TABLE calls ADD COLUMN caller_id TEXT DEFAULT ''")
             if 'target_id' not in ccols:
                 db.execute("ALTER TABLE calls ADD COLUMN target_id TEXT DEFAULT ''")
+            if 'caller_ice' not in ccols:
+                db.execute("ALTER TABLE calls ADD COLUMN caller_ice TEXT DEFAULT '[]'")
+            if 'callee_ice' not in ccols:
+                db.execute("ALTER TABLE calls ADD COLUMN callee_ice TEXT DEFAULT '[]'")
         except Exception:
             pass
         try:
@@ -2364,6 +2403,8 @@ def init():
                 db.execute("ALTER TABLE users ADD COLUMN cin_photo_back TEXT DEFAULT ''")
             if 'cin_status' not in cols:
                 db.execute("ALTER TABLE users ADD COLUMN cin_status TEXT DEFAULT ''")
+            if 'avatar' not in cols:
+                db.execute("ALTER TABLE users ADD COLUMN avatar TEXT DEFAULT ''")
         except Exception:
             pass
     if USE_SUPABASE and db.execute("SELECT 1 FROM settings WHERE k='site'").fetchone():
@@ -2497,6 +2538,7 @@ def save_session_and_alert(b, actor_role='admin', existing_session=None, att_mod
     doc_data = {
         'date': s_date, 'start_time': start_time, 'end_time': end_time, 'room': room,
         'teacher': tid, 'subject': subj, 'hours': hours,
+        'level': clean(b.get('level') or b.get('niveau') or (existing_session.get('level') if existing_session else ''), 60),
         'tp': tp, 't_status': t_status, 't_late': t_late, 'att': att,
         'attendance_done': attendance_done, 'by': actor_role, 'alerts': alerts,
         'att_mode': att_mode or ('auto_appel' if actor_role == 'prof' else 'admin'),
@@ -2528,16 +2570,97 @@ def save_session_and_alert(b, actor_role='admin', existing_session=None, att_mod
     return doc, alerts
 
 
+def _norm_level_key(s):
+    import unicodedata
+    txt = unicodedata.normalize('NFKD', str(s or '').strip().lower())
+    txt = ''.join(ch for ch in txt if not unicodedata.combining(ch))
+    return re.sub(r'\s+', ' ', txt)
+
+
+def sanitize_level_rates(raw):
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for k, v in raw.items():
+        kk = clean(k, 60)
+        val = num(v, 0.0)
+        if kk and val > 0:
+            out[kk] = round(val, 3)
+    return out
+
+
+def infer_level_cycle(level_str):
+    nk = _norm_level_key(level_str)
+    if not nk:
+        return ''
+    if 'primaire' in nk or re.search(r'\b[1-6]\s*(?:ere|eme)?\s*p\b', nk):
+        return 'Primaire'
+    if 'college' in nk or re.search(r'\b[789]\s*(?:ere|eme)?\s*(?:annee|base|b)?\b', nk):
+        return 'Collège'
+    if 'bac' in nk or '4eme sec' in nk or 'terminale' in nk:
+        return 'Baccalauréat'
+    if '1ere sec' in nk or '1ere annee sec' in nk or re.search(r'\b1\s*sec\b', nk):
+        return '1ère Secondaire'
+    if '2eme sec' in nk or '2eme annee sec' in nk or re.search(r'\b2\s*sec\b', nk):
+        return '2ème Secondaire'
+    if '3eme sec' in nk or '3eme annee sec' in nk or re.search(r'\b3\s*sec\b', nk):
+        return '3ème Secondaire'
+    if 'langue' in nk:
+        return 'Langues'
+    if 'lycee' in nk or 'secondaire' in nk:
+        return 'Lycée'
+    return ''
+
+
+def teacher_rate_for_level(teacher, level='', subject='', att=None, studs_map=None):
+    eff_lvl = clean(level, 60)
+    if not eff_lvl and att and studs_map:
+        counts = {}
+        for sid in att.keys():
+            st_obj = studs_map.get(sid)
+            nv = clean(st_obj.get('niveau') if isinstance(st_obj, dict) else '', 60)
+            if nv:
+                counts[nv] = counts.get(nv, 0) + 1
+        if counts:
+            eff_lvl = max(counts.items(), key=lambda kv: kv[1])[0]
+    if not eff_lvl and subject:
+        eff_lvl = infer_level_cycle(subject)
+
+    lr = sanitize_level_rates(teacher.get('level_rates') if isinstance(teacher, dict) else None)
+    norm_lr = {_norm_level_key(k): v for k, v in lr.items()}
+    rate = None
+    if eff_lvl:
+        nk = _norm_level_key(eff_lvl)
+        if nk in norm_lr:
+            rate = norm_lr[nk]
+        else:
+            cyc = infer_level_cycle(eff_lvl)
+            if cyc and _norm_level_key(cyc) in norm_lr:
+                rate = norm_lr[_norm_level_key(cyc)]
+            elif cyc in ('1ère Secondaire', '2ème Secondaire', '3ème Secondaire'):
+                for fb_k in ('lycee', 'secondaire'):
+                    if fb_k in norm_lr:
+                        rate = norm_lr[fb_k]
+                        break
+    if rate is None or rate <= 0:
+        rate = num(teacher.get('rate') if isinstance(teacher, dict) else 0.0)
+    return round(float(rate), 3), (eff_lvl or 'Standard')
+
+
 def summary(tid, mth):
     t = get('teachers', tid)
     if not t:
         return None
-    studs = {s['id']: s['nom'] for s in lst('students')}
+    studs_full = {s['id']: s for s in lst('students')}
+    studs = {sid: s['nom'] for sid, s in studs_full.items()}
     ss = [s for s in lst('sessions') if s['teacher'] == tid and s['date'].startswith(mth)]
-    hours = sum(num(s['hours']) for s in ss if s.get('tp') and s.get('t_status') != 'absent')
+    hours = 0.0
+    due = 0.0
+    by_level_map = {}
     t_retards = sum(1 for s in ss if s.get('t_status') == 'retard')
     t_absences = sum(1 for s in ss if s.get('t_status') == 'absent')
     seen, pres, ret, absn = set(), 0, 0, 0
+    out = []
     for s in ss:
         for i, v in s.get('att', {}).items():
             seen.add(i)
@@ -2548,24 +2671,46 @@ def summary(tid, mth):
                 ret += 1
             else:
                 absn += 1
-    due = hours * num(t['rate'])
+        eff_rate, eff_lvl = teacher_rate_for_level(t, s.get('level', ''), s.get('subject', ''), s.get('att'), studs_full)
+        is_counted = bool(s.get('tp') and s.get('t_status') != 'absent')
+        counted_h = num(s['hours']) if is_counted else 0.0
+        s_amt = round(counted_h * eff_rate, 3)
+        hours += counted_h
+        due += s_amt
+        bl_key = (eff_lvl, eff_rate)
+        bl_row = by_level_map.get(bl_key)
+        if not bl_row:
+            bl_row = {'level': eff_lvl, 'sessions': 0, 'hours': 0.0, 'rate': eff_rate, 'amount': 0.0}
+            by_level_map[bl_key] = bl_row
+        bl_row['sessions'] += 1
+        bl_row['hours'] = round(bl_row['hours'] + counted_h, 3)
+        bl_row['amount'] = round(bl_row['amount'] + s_amt, 3)
+        out.append({
+            'id': s['id'], 'date': s['date'], 'start_time': s.get('start_time', '17:00'),
+            'end_time': s.get('end_time') or calc_end_time(s.get('start_time', '17:00'), s.get('hours', 1.5)),
+            'room': s.get('room', 'Salle 1'),
+            'subject': s.get('subject', ''), 'hours': s['hours'],
+            'level': eff_lvl, 'rate': eff_rate, 'amount': s_amt,
+            'tp': s.get('tp'), 't_status': s.get('t_status') or ('present' if s.get('tp') else 'absent'),
+            't_late': s.get('t_late', 0), 'alerts': s.get('alerts', []),
+            'attendance_done': s.get('attendance_done', bool(s.get('att'))),
+            'auto_absent': s.get('auto_absent', False),
+            'present': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'present'],
+            'retard': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'retard'],
+            'absent': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'absent']
+        })
+    due = round(due, 3)
+    hours = round(hours, 3)
     paid = sum(num(e['amount']) for e in lst('expenses') if e.get('teacher') == tid and e.get('month') == mth)
-    out = [{
-        'id': s['id'], 'date': s['date'], 'start_time': s.get('start_time', '17:00'),
-        'end_time': s.get('end_time') or calc_end_time(s.get('start_time', '17:00'), s.get('hours', 1.5)),
-        'room': s.get('room', 'Salle 1'),
-        'subject': s.get('subject', ''), 'hours': s['hours'],
-        'tp': s.get('tp'), 't_status': s.get('t_status') or ('present' if s.get('tp') else 'absent'),
-        't_late': s.get('t_late', 0), 'alerts': s.get('alerts', []),
-        'attendance_done': s.get('attendance_done', bool(s.get('att'))),
-        'auto_absent': s.get('auto_absent', False),
-        'present': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'present'],
-        'retard': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'retard'],
-        'absent': [studs.get(i, '?') for i, v in s.get('att', {}).items() if norm_att(v) == 'absent']
-    } for s in ss]
+    by_level = sorted(by_level_map.values(), key=lambda r: (-r['amount'], r['level']))
+    tu_av = db.execute('SELECT avatar FROM users WHERE teacher_id=?', (tid,)).fetchone()
     return {
-        'teacher': {'id': t['id'], 'nom': t['nom'], 'matiere': t.get('matiere'), 'rate': t['rate'], 'tel': t.get('tel', '')},
-        'month': mth, 'sessions': out, 'hours': hours, 'students': len(seen),
+        'teacher': {
+            'id': t['id'], 'nom': t['nom'], 'matiere': t.get('matiere'),
+            'rate': num(t.get('rate')), 'level_rates': sanitize_level_rates(t.get('level_rates')),
+            'tel': t.get('tel', ''), 'avatar': (tu_av['avatar'] if tu_av and tu_av['avatar'] else '')
+        },
+        'month': mth, 'sessions': out, 'hours': hours, 'by_level': by_level, 'students': len(seen),
         'present': pres, 'retard': ret, 'absent': absn, 't_retards': t_retards, 't_absences': t_absences,
         'due': due, 'paid': paid
     }
@@ -2666,7 +2811,11 @@ class H(BaseHTTPRequestHandler):
             'payment_alert_3d': bool(pay_info.get('alert_3d')),
             'payment_credit': float(pay_info.get('credit') or 0),
             'payment_deadline': pay_info.get('next_deadline'),
+            'avatar': u.get('avatar') or '',
         }
+
+    def cookie_payload(self, u_pub, salt):
+        return {**{k: v for k, v in u_pub.items() if k != 'avatar'}, 'pv': str(salt)[:8], 'exp': time.time() + 7 * 86400}
 
     def do_GET(self):
         p = urlparse(self.path)
@@ -2825,7 +2974,7 @@ class H(BaseHTTPRequestHandler):
             self.fails.pop(rl_key, None)
             u_pub = self.pub(dict(r))
             log_audit(u_pub, 'login_ok', f"Connexion réussie ({u_pub['role']})", ip)
-            tok = sign_token({**u_pub, 'pv': str(r['salt'])[:8], 'exp': time.time() + 7 * 86400})
+            tok = sign_token(self.cookie_payload(u_pub, r['salt']))
             sec = '; Secure' if IS_VERCEL else ''
             return self.send(200, {'user': u_pub},
                              {'Set-Cookie': f'sid={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{sec}'})
@@ -3463,6 +3612,8 @@ class H(BaseHTTPRequestHandler):
                     'id': row['id'], 'thread': row['thread'], 'name': _call_display_name(row),
                     'initiator': row['initiator'], 'status': row['status'],
                     'offer': row['offer'], 'answer': row['answer'],
+                    'caller_ice': _row_col(row, 'caller_ice', '[]'),
+                    'callee_ice': _row_col(row, 'callee_ice', '[]'),
                     'caller_id': _row_col(row, 'caller_id', ''), 'target_id': _row_col(row, 'target_id', ''),
                     'is_initiator': _is_caller(row),
                 }
@@ -3514,7 +3665,7 @@ class H(BaseHTTPRequestHandler):
                 if not force and (t_now - _LAST_CALL_PRUNE) < 8.0:
                     return
                 _LAST_CALL_PRUNE = t_now
-                db.execute("UPDATE calls SET status='answered', ended_at=updated WHERE status='active' AND updated<?", (t_now - 22,))
+                db.execute("UPDATE calls SET status='answered', ended_at=updated WHERE status='active' AND updated<?", (t_now - 38,))
                 db.execute("UPDATE calls SET status='missed', ended_at=? WHERE status='ringing' AND updated<?", (t_now, t_now - 50))
                 db.execute("UPDATE calls SET status='busy', ended_at=? WHERE status='waiting' AND updated<?", (t_now, t_now - 25))
 
@@ -3802,6 +3953,58 @@ class H(BaseHTTPRequestHandler):
                 db.execute("UPDATE calls SET answer=?, status='active', answered_at=?, updated=? WHERE id=?", (clean(b.get('answer'), 30000), now_t, now_t, row['id']))
                 db.commit()
                 return self.send(200, {'ok': 1})
+
+            if m == 'GET' and path == 'call/ice':
+                servers = [
+                    {'urls': 'stun:stun.l.google.com:19302'},
+                    {'urls': 'stun:stun1.l.google.com:19302'},
+                    {'urls': 'stun:stun.cloudflare.com:3478'},
+                    {'urls': 'turn:global.relay.metered.ca:80', 'username': 'e8dd65b92f6dde43c1220266', 'credential': 'uWdWNmkhvyqTWLDy'},
+                    {'urls': 'turn:global.relay.metered.ca:80?transport=tcp', 'username': 'e8dd65b92f6dde43c1220266', 'credential': 'uWdWNmkhvyqTWLDy'},
+                    {'urls': 'turn:global.relay.metered.ca:443', 'username': 'e8dd65b92f6dde43c1220266', 'credential': 'uWdWNmkhvyqTWLDy'},
+                    {'urls': 'turn:global.relay.metered.ca:443?transport=tcp', 'username': 'e8dd65b92f6dde43c1220266', 'credential': 'uWdWNmkhvyqTWLDy'},
+                    {'urls': 'turns:global.relay.metered.ca:443?transport=tcp', 'username': 'e8dd65b92f6dde43c1220266', 'credential': 'uWdWNmkhvyqTWLDy'},
+                    {'urls': 'turn:standard.relay.metered.ca:443?transport=tcp', 'username': 'e8dd65b92f6dde43c1220266', 'credential': 'uWdWNmkhvyqTWLDy'},
+                ]
+                env_urls = os.environ.get('TURN_URLS', '').strip()
+                env_user = os.environ.get('TURN_USER', '').strip()
+                env_pass = os.environ.get('TURN_PASS', '').strip()
+                if env_urls:
+                    custom = [{'urls': x.strip(), **({'username': env_user, 'credential': env_pass} if env_user and env_pass else {})} for x in env_urls.split(',') if x.strip()]
+                    if custom:
+                        servers = servers[:3] + custom + servers[3:]
+                return self.send(200, {'iceServers': servers})
+
+            if m == 'POST' and path == 'call/ice':
+                b = self.body()
+                cid = clean(b.get('id'), 20)
+                row = db.execute('SELECT * FROM calls WHERE id=?', (cid,)).fetchone()
+                if not row or not _call_allowed(row) or row['status'] not in ('ringing', 'waiting', 'active'):
+                    return self.send(404, {'error': 'Appel introuvable ou terminé'})
+                col = 'caller_ice' if _is_caller(row) else 'callee_ice'
+                try:
+                    existing = json.loads(_row_col(row, col, '[]') or '[]')
+                    if not isinstance(existing, list):
+                        existing = []
+                except Exception:
+                    existing = []
+                seen = {c.get('candidate') for c in existing if isinstance(c, dict) and c.get('candidate')}
+                raw_cands = b.get('candidates')
+                if not isinstance(raw_cands, list):
+                    raw_cands = [b.get('candidate')] if b.get('candidate') else []
+                for cand in raw_cands[:30]:
+                    if isinstance(cand, dict) and cand.get('candidate'):
+                        cs = str(cand.get('candidate'))[:600]
+                        if cs not in seen and len(existing) < 45:
+                            seen.add(cs)
+                            existing.append({
+                                'candidate': cs,
+                                'sdpMid': cand.get('sdpMid'),
+                                'sdpMLineIndex': cand.get('sdpMLineIndex'),
+                            })
+                db.execute(f'UPDATE calls SET {col}=?, updated=? WHERE id=?', (json.dumps(existing, separators=(',', ':')), now_t, cid))
+                db.commit()
+                return self.send(200, {'ok': 1, 'count': len(existing)})
 
             if m == 'POST' and path == 'call/end':
                 b = self.body()
@@ -4168,9 +4371,22 @@ class H(BaseHTTPRequestHandler):
             _cache_clear('u:')
             fresh_u = dict(db.execute('SELECT * FROM users WHERE id=?', (u['id'],)).fetchone())
             u_pub = self.pub(fresh_u)
-            tok = sign_token({**u_pub, 'pv': s[:8], 'exp': time.time() + 7 * 86400})
+            tok = sign_token(self.cookie_payload(u_pub, s))
             sec = '; Secure' if IS_VERCEL else ''
             return self.send(200, {'ok': 1}, {'Set-Cookie': f'sid={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{sec}'})
+
+        if m == 'POST' and path == 'account/avatar':
+            b = self.body()
+            if b.get('__too_large__'):
+                return self.send(413, {'error': 'Image trop lourde (max 180 Ko)'})
+            av = sanitize_avatar(b.get('avatar', ''))
+            if av is None:
+                return self.send(400, {'error': 'Image de profil invalide ou trop lourde (JPG/PNG/WEBP, max 180 Ko)'})
+            db.execute('UPDATE users SET avatar=? WHERE id=?', (av, u['id']))
+            db.commit()
+            _cache_clear('u:')
+            fresh_u = dict(db.execute('SELECT * FROM users WHERE id=?', (u['id'],)).fetchone())
+            return self.send(200, {'ok': 1, 'avatar': av, 'user': self.pub(fresh_u)})
 
         if m == 'GET' and path == 'summary':
             sync_auto_teacher_absences()
@@ -4291,6 +4507,7 @@ class H(BaseHTTPRequestHandler):
             room = clean(b.get('room'), 60) or (site()['rooms'][0] if site().get('rooms') else 'Salle 1')
             req = put('session_requests', {
                 'date': s_date, 'start_time': start_time, 'hours': hours, 'room': room,
+                'level': clean(b.get('level') or b.get('niveau'), 60),
                 'teacher': u['teacher_id'], 'teacher_name': u['name'], 'subject': subj,
                 'notes': clean(b.get('notes'), 300), 'status': 'attente', 'created_at': now_iso()
             })
@@ -4439,10 +4656,10 @@ class H(BaseHTTPRequestHandler):
             out['online_user_ids'] = list(online_uids)
             is_own = bool(u.get('is_owner'))
             if is_own:
-                out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner FROM users WHERE id != ? ORDER BY role, name", (u['id'],)).fetchall()]
+                out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'avatar': r['avatar'] or '', 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner, avatar FROM users WHERE id != ? ORDER BY role, name", (u['id'],)).fetchall()]
             else:
-                out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
-            out['users'] = [{**{k: v for k, v in dict(r).items() if k not in ('pw_enc', 'cin_photo', 'cin_photo_back')}, 'phone': dec_text(r['phone']), 'cin': dec_text(r['cin']), 'password_plain': (dec_text(r['pw_enc']) if (is_own or r['role'] != 'admin') else ''), 'phone_verified': bool(r['phone_verified']) or r['role'] == 'admin', 'has_cin_photo': bool(r['cin_photo']), 'has_cin_back': bool(r['cin_photo_back']), 'cin_status': r['cin_status'] or '', 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner, phone_verified, cin, cin_photo, pw_enc, cin_photo_back, cin_status FROM users ORDER BY is_owner DESC, role, name").fetchall()]
+                out['chat_contacts'] = [{**dict(r), 'phone': dec_text(r['phone']), 'avatar': r['avatar'] or '', 'online': r['id'] in online_uids} for r in db.execute("SELECT id, name, email, role, blocked, phone, is_owner, avatar FROM users WHERE role != 'admin' ORDER BY name").fetchall()]
+            out['users'] = [{**{k: v for k, v in dict(r).items() if k not in ('pw_enc', 'cin_photo', 'cin_photo_back')}, 'phone': dec_text(r['phone']), 'cin': dec_text(r['cin']), 'password_plain': (dec_text(r['pw_enc']) if (is_own or r['role'] != 'admin') else ''), 'phone_verified': bool(r['phone_verified']) or r['role'] == 'admin', 'has_cin_photo': bool(r['cin_photo']), 'has_cin_back': bool(r['cin_photo_back']), 'cin_status': r['cin_status'] or '', 'avatar': r['avatar'] or '', 'is_owner': bool(r['is_owner']), 'online': r['id'] in online_uids} for r in db.execute("SELECT id, email, name, role, teacher_id, blocked, phone, is_owner, phone_verified, cin, cin_photo, pw_enc, cin_photo_back, cin_status, avatar FROM users ORDER BY is_owner DESC, role, name").fetchall()]
             now_ts = time.time()
             owner_ids = {r['id'] for r in out['users'] if r.get('is_owner')}
             raw_c_sql = [dict(c) for c in db.execute('SELECT * FROM calls ORDER BY created DESC LIMIT 80').fetchall()]
@@ -4780,6 +4997,7 @@ class H(BaseHTTPRequestHandler):
                 put('sessions', {
                     'date': s_date, 'start_time': st_time, 'end_time': calc_end_time(st_time, hours),
                     'room': room, 'teacher': matched['id'], 'subject': subj, 'hours': hours,
+                    'level': clean(r.get('level') or r.get('niveau'), 60),
                     'tp': True, 't_status': 'pending', 't_late': 0, 'att': {},
                     'attendance_done': False, 'by': 'admin'
                 })
@@ -4813,7 +5031,9 @@ class H(BaseHTTPRequestHandler):
                     email, pw = clean(b.pop('email', '')).lower(), str(b.pop('password', ''))
                     t = put('teachers', {
                         'nom': clean(b.get('nom'), 80), 'matiere': clean(b.get('matiere'), 80),
-                        'tel': clean(b.get('tel'), 30), 'rate': num(b.get('rate')), 'bio': clean(b.get('bio'), 300)
+                        'tel': clean(b.get('tel'), 30), 'rate': num(b.get('rate')),
+                        'level_rates': sanitize_level_rates(b.get('level_rates')),
+                        'bio': clean(b.get('bio'), 300)
                     })
                     if email and len(pw) >= 6:
                         if db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
@@ -4983,6 +5203,14 @@ class H(BaseHTTPRequestHandler):
                 if kind == 'products':
                     cur['price'] = num(cur.get('price'))
                     cur['stock'] = int(num(cur.get('stock')))
+                elif kind == 'teachers':
+                    cur['nom'] = clean(cur.get('nom'), 80)
+                    cur['matiere'] = clean(cur.get('matiere'), 80)
+                    cur['tel'] = clean(cur.get('tel'), 30)
+                    cur['bio'] = clean(cur.get('bio'), 300)
+                    cur['rate'] = num(cur.get('rate'))
+                    if 'level_rates' in b:
+                        cur['level_rates'] = sanitize_level_rates(b.get('level_rates'))
                 elif kind == 'students':
                     cur['fee'] = num(cur.get('fee'))
                 elif kind == 'timetable':
@@ -5075,6 +5303,7 @@ class H(BaseHTTPRequestHandler):
                         'date': req['date'], 'start_time': st_time, 'end_time': en_time,
                         'room': rm_name,
                         'teacher': req['teacher'], 'subject': req['subject'], 'hours': hrs,
+                        'level': clean(req.get('level'), 60),
                         'tp': True, 't_status': 'pending', 't_late': 0, 'att': {},
                         'attendance_done': False, 'by': 'admin'
                     })

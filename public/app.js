@@ -1016,7 +1016,7 @@ function renderNav(pg = currentPage().pg) {
         </button>
         ${notifOpen ? notifDropdown() : ''}
       </div>
-      <a class="btn sm ${pg === 'admin' || pg === 'prof' || pg === 'account' ? 'brand' : 'soft'}" href="${dest}">${IC.user} ${esc(label)}</a>
+      <a class="btn sm ${pg === 'admin' || pg === 'prof' || pg === 'account' ? 'brand' : 'soft'}" href="${dest}" style="gap:6px">${avatarHtml(U.avatar, U.name, 22, 'nav-av')} <span>${esc(label)}</span></a>
       <button class="icon-btn" onclick="logout()" title="Déconnexion">${IC.logout}</button>`;
   }
   $('#nav').innerHTML = `
@@ -2611,8 +2611,13 @@ async function accountPage() {
           </div>
           <span class="chip ${b.credit <= 0 ? 'ok' : 'gold'}">${b.credit <= 0 ? 'À JOUR' : 'CRÉDIT'}</span>
         </div>
-        <div style="font-size:21px;font-weight:800;margin-bottom:4px">${esc(U.name)}</div>
-        <div style="font-size:13px;color:#cbd5e1;margin-bottom:16px">${esc(U.email)} · ID #${esc(U.id.toUpperCase())}</div>
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px">
+          ${avatarHtml(U.avatar, U.name, 52)}
+          <div>
+            <div style="font-size:21px;font-weight:800;margin-bottom:2px">${esc(U.name)}</div>
+            <div style="font-size:13px;color:#cbd5e1">${esc(U.email)} · ID #${esc(U.id.toUpperCase())}</div>
+          </div>
+        </div>
         <div style="display:flex;justify-content:space-between;align-items:center;padding-top:12px;border-top:1px solid rgba(255,255,255,.15);font-size:12.5px">
           <span>Points Jeux : <b style="color:var(--gold-bright)">${window.GameState ? window.GameState.data.points : 0} pts</b></span>
           <span>Échéance : <b>${b.next_deadline || 'OK'}</b></span>
@@ -2698,7 +2703,7 @@ async function accountPage() {
       </table></div></div>
     </div>
     <div class="grid-2" style="margin-top:22px">
-      ${pwCard()}
+      ${profilePhotoCardHtml()}
       <div class="card">
         <h3 style="margin-bottom:8px">Sonnerie d'appel vocal</h3>
         <p style="color:var(--muted);font-size:13px;margin:0 0 12px">Choisissez votre sonnerie préférée pour les appels du centre.</p>
@@ -2711,6 +2716,7 @@ async function accountPage() {
         </div>
       </div>
     </div>
+    <div style="margin-top:22px">${pwCard()}</div>
   </section></div>`;
 }
 function openAddChildModal() {
@@ -2889,6 +2895,7 @@ function attendanceFormHtml(students, isProf, defaultSubj = '') {
       <div class="field"><label>Salle *</label><select name="room" required>${rooms.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select></div>
       <div class="field"><label>Professeur *</label><select name="teacher" required>${A.teachers.map(t => `<option value="${t.id}">${esc(t.nom)}</option>`).join('')}</select></div>
       <div class="field"><label>Matière / Groupe</label><input name="subject" id="ses-subj" value="${esc(defaultSubj)}" placeholder="Ex: Maths Bac Gr.1"></div>
+      <div class="field"><label>Niveau / Branche (tarif prof)</label><select name="level">${levelSelectOptionsHtml()}</select></div>
       <div class="field"><label>Statut Professeur</label>
         <select name="t_status" onchange="this.form.t_late.style.display=this.value==='retard'?'block':'none'">
           <option value="pending">En attente (appel prof 15 min)</option>
@@ -3053,7 +3060,8 @@ function renderProfPageBody() {
           <div class="field"><label>Heure début *</label><input type="time" name="start_time" value="17:00" required></div>
           <div class="field"><label>Durée (h) *</label><input type="number" step="0.25" min="0.5" name="hours" value="1.5" required></div>
           <div class="field"><label>Salle souhaitée</label><select name="room">${rooms.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select></div>
-          <div class="field full"><label>Matière / Groupe *</label><input name="subject" required value="${esc(s.teacher.matiere || '')}"></div>
+          <div class="field"><label>Niveau / Branche</label><select name="level">${levelSelectOptionsHtml()}</select></div>
+          <div class="field"><label>Matière / Groupe *</label><input name="subject" required value="${esc(s.teacher.matiere || '')}"></div>
           <div class="field full"><label>Remarques</label><textarea name="notes" placeholder="Motif ou niveau du groupe..."></textarea></div>
           <div class="field full"><button class="btn brand lg" ${myReqs.some(r => r.status === 'attente') ? 'disabled style="width:100%;opacity:.55;cursor:not-allowed"' : 'style="width:100%"'}>${myReqs.some(r => r.status === 'attente') ? 'Demande déjà en attente' : "Envoyer la demande à l'Admin"}</button></div>
         </form>
@@ -3073,6 +3081,7 @@ function renderProfPageBody() {
     </div>
 
     ${window.renderCourseManagerPanel ? renderCourseManagerPanel(false) : ''}
+    <div style="margin-top:22px">${profilePhotoCardHtml()}</div>
   </section></div>`;
 }
 function openProfCallModal(sesId) {
@@ -3101,12 +3110,19 @@ async function submitProfRequest(e) {
   await profPage();
 }
 function teacherView(s, adm) {
+  const tAv = s.teacher.avatar || (!adm && U ? U.avatar : '') || lookupUserAvatar('', s.teacher.nom);
+  const byLvl = Array.isArray(s.by_level) ? s.by_level : [];
   return `
     <div class="main-head">
-      <div><div class="eyebrow">Espace Professeur</div><h2>${esc(s.teacher.nom)}</h2>
-      <p style="color:var(--muted);margin:4px 0 0">${esc(s.teacher.matiere || 'Enseignant')} · Tarif : <b>${fmt(s.teacher.rate)}/h</b></p></div>
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+        ${avatarHtml(tAv, s.teacher.nom, 54)}
+        <div><div class="eyebrow">Espace Professeur</div><h2>${esc(s.teacher.nom)}</h2>
+        <p style="color:var(--muted);margin:4px 0 6px">${esc(s.teacher.matiere || 'Enseignant')} · Tarif standard : <b>${fmt(s.teacher.rate)}/h</b></p>
+        ${teacherRateChipsHtml(s.teacher)}</div>
+      </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <input type="month" value="${s.month}" onchange="month=this.value;${adm ? 'renderAdmin()' : 'profPage()'}">
+        ${adm ? `<button class="btn ghost sm" onclick="openEditTeacherModal(${jse(s.teacher.id)})">💰 Tarifs / Niveau</button>` : ''}
         ${adm ? `<button class="btn ok" onclick="paySal(${jse(s.teacher.id)})">Payer le reste (${fmt(Math.max(0, s.due - s.paid))})</button>` : ''}
       </div>
     </div>
@@ -3120,13 +3136,25 @@ function teacherView(s, adm) {
       <div class="kpi gold"><span>Retards / Abs. Prof</span><b>${s.t_retards || 0} / ${s.t_absences || 0}</b></div>
       <div class="kpi"><span>Salaire dû / Payé</span><b>${fmt(s.due)}</b><small style="color:var(--ok)">Payé : ${fmt(s.paid)}</small></div>
     </div>
+    ${byLvl.length ? `<div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:12px">Récapitulatif Salaire par Niveau</h3><div class="tbl"><table>
+      <tr><th>Niveau</th><th>Séances</th><th>Heures comptées</th><th>Tarif/h</th><th>Sous-total</th></tr>
+      ${byLvl.map(r => `<tr>
+        <td><b>${esc(r.level || 'Standard')}</b></td>
+        <td>${r.sessions}</td>
+        <td>${r.hours} h</td>
+        <td><b>${fmt(r.rate)}/h</b></td>
+        <td style="color:var(--ok);font-weight:800">${fmt(r.amount)}</td>
+      </tr>`).join('')}
+    </table></div></div>` : ''}
     <div class="card"><h3 style="margin-bottom:14px">Détail des séances (${s.month})</h3><div class="tbl"><table>
-      <tr><th>Date</th><th>Matière</th><th>H</th><th>Prof</th><th>Présents</th><th>Retards</th><th>Absents</th></tr>
-      ${s.sessions.map(x => `<tr><td>${x.date}</td><td><b>${esc(x.subject || 'Cours')}</b></td><td>${x.hours} h</td>
+      <tr><th>Date</th><th>Matière</th><th>Niveau</th><th>H</th><th>Tarif/h</th><th>Montant</th><th>Prof</th><th>Présents</th><th>Retards</th><th>Absents</th></tr>
+      ${s.sessions.map(x => `<tr><td>${x.date}</td><td><b>${esc(x.subject || 'Cours')}</b></td><td>${x.level ? `<span class="chip">${esc(x.level)}</span>` : '—'}</td><td>${x.hours} h</td>
+      <td>${fmt(x.rate != null ? x.rate : s.teacher.rate)}</td>
+      <td style="font-weight:700;color:var(--brand)">${fmt(x.amount != null ? x.amount : ((x.tp && x.t_status !== 'absent') ? x.hours * s.teacher.rate : 0))}</td>
       <td>${tStatusTag(x)}</td>
       <td>${(x.present || []).map(esc).join(', ') || '—'}</td>
       <td style="color:var(--gold);font-weight:600">${(x.retard || []).map(esc).join(', ') || '—'}</td>
-      <td style="color:var(--bad);font-weight:600">${(x.absent || []).map(esc).join(', ') || '—'}</td></tr>`).join('') || '<tr><td colspan="7" style="color:var(--muted)">Aucune séance ce mois-ci.</td></tr>'}
+      <td style="color:var(--bad);font-weight:600">${(x.absent || []).map(esc).join(', ') || '—'}</td></tr>`).join('') || '<tr><td colspan="10" style="color:var(--muted)">Aucune séance ce mois-ci.</td></tr>'}
     </table></div></div>`;
 }
 
@@ -3444,8 +3472,9 @@ const AV = {
           <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:10px">CONVERSATIONS (${list.length})</div>
           ${list.map(t => {
             const isOn = (A.online_user_ids || []).includes(t.id);
+            const tAv = lookupUserAvatar(t.id, t.name);
             return `<div class="thread-item ${t.id === adminChatThread ? 'on' : ''}" onclick="selectAdminChat(${jse(t.id)})">
-            <div style="min-width:0"><b><span class="dot-live ${isOn ? 'on' : 'off'}" title="${isOn ? 'En ligne' : 'Hors ligne'}"></span>${esc(t.name)}</b><br><small style="color:var(--muted)">${esc((t.msgs[t.msgs.length - 1]?.text || '').slice(0, 38))}</small></div>
+            <div style="display:flex;align-items:center;gap:9px;min-width:0">${avatarHtml(tAv, t.name, 32)}<div style="min-width:0"><b><span class="dot-live ${isOn ? 'on' : 'off'}" title="${isOn ? 'En ligne' : 'Hors ligne'}"></span>${esc(t.name)}</b><br><small style="color:var(--muted)">${esc((t.msgs[t.msgs.length - 1]?.text || '').slice(0, 38))}</small></div></div>
             ${t.unread ? `<span class="thread-badge">${t.unread}</span>` : ''}
           </div>`;
           }).join('') || '<p style="color:var(--muted)">Aucune conversation.</p>'}
@@ -3457,6 +3486,7 @@ const AV = {
             return `
             <div style="padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
               <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                ${avatarHtml(lookupUserAvatar(active.id, active.name), active.name, 32)}
                 <b>${esc(active.name)}</b>
                 <span class="online-pill ${actOn ? 'on' : 'off'}">${actOn ? '● En ligne' : '● Hors ligne'}</span>
                 <small style="color:var(--muted)">(${active.msgs.length} messages)</small>
@@ -3544,6 +3574,7 @@ const AV = {
         <div><div class="eyebrow">Espace Exclusif Propriétaire</div><h2>👑 Direction Propriétaire — Chamss</h2></div>
         <button class="btn brand sm" onclick="openCreateAdminModal()">+ Ajouter un Admin</button>
       </div>
+      <div style="margin-bottom:20px">${profilePhotoCardHtml()}</div>
       <div class="card" style="margin-bottom:20px;border:1.5px solid rgba(245,158,11,.35)">
         <h3 style="margin-bottom:6px">🛡️ Administrateurs (séparés sous le Propriétaire)</h3>
         <p style="color:var(--muted);font-size:13px;margin:0 0 14px">Les administrateurs secondaires ne peuvent pas voir ton mot de passe, ni modifier les clés API, ni exporter la sauvegarde complète, ni accéder à ce journal.</p>
@@ -3552,7 +3583,7 @@ const AV = {
           ${admins.map(u => {
             const pwVal = u.password_plain || '';
             return `<tr>
-              <td><b>${u.is_owner ? '👑 ' : '🛡️ '}${esc(u.name)}</b> ${u.is_owner ? '<span class="chip gold">Propriétaire</span>' : '<span class="chip brand">Admin secondaire</span>'}</td>
+              <td><div style="display:flex;align-items:center;gap:8px">${avatarHtml(u.avatar, u.name, 30)}<span><b>${u.is_owner ? '👑 ' : '🛡️ '}${esc(u.name)}</b> ${u.is_owner ? '<span class="chip gold">Propriétaire</span>' : '<span class="chip brand">Admin secondaire</span>'}</span></div></td>
               <td style="color:var(--muted)">${esc(u.email)}</td>
               <td>${pwVal ? `<code id="pw-own-${esc(u.id)}" data-pw="${esc(pwVal)}" data-shown="0" style="background:rgba(37,99,235,.1);padding:2px 6px;border-radius:6px">••••••••</code> <button type="button" class="btn sm ghost" style="padding:2px 6px;font-size:11px" onclick="const e=document.getElementById('pw-own-${esc(u.id)}');e.textContent=e.dataset.shown==='1'?'••••••••':e.dataset.pw;e.dataset.shown=e.dataset.shown==='1'?'0':'1'">👁️</button>` : '<span style="color:var(--muted)">—</span>'}</td>
               <td>${u.blocked ? '<span class="chip bad">Suspendu</span>' : '<span class="chip ok">Actif</span>'}</td>
@@ -3765,7 +3796,7 @@ const AV = {
             const canBlock = !u.is_owner && u.id !== U?.id && (u.role !== 'admin' || U?.is_owner);
             const pwVal = u.password_plain || '';
             return `<tr>
-            <td><b><span class="dot-live ${u.online ? 'on' : 'off'}" title="${u.online ? 'En ligne' : 'Hors ligne'}"></span>${esc(u.name)}</b></td>
+            <td><div style="display:flex;align-items:center;gap:8px">${avatarHtml(u.avatar, u.name, 30)}<b><span class="dot-live ${u.online ? 'on' : 'off'}" title="${u.online ? 'En ligne' : 'Hors ligne'}"></span>${esc(u.name)}</b></div></td>
             <td style="color:var(--muted);font-size:12.5px">${esc(u.email)}</td>
             <td style="font-size:12.5px">
               ${pwVal ? `<code id="pw-u-${esc(u.id)}" data-pw="${esc(pwVal)}" data-shown="0" style="background:rgba(37,99,235,.1);padding:2px 6px;border-radius:6px">••••••••</code> <button type="button" class="btn sm ghost" style="padding:2px 6px;font-size:11px" onclick="toggleRevealPw(${jse(u.id)})">👁️</button> <button type="button" class="btn sm ghost" style="padding:2px 6px;font-size:11px" onclick="copyText(${jse(pwVal)},'Mot de passe copié !')">📋</button>` : '<span style="color:var(--muted)">—</span>'}
@@ -3850,21 +3881,29 @@ const AV = {
   tea() {
     return `<div class="main-head"><h2>Professeurs</h2></div>
       <div class="card" style="margin-bottom:20px"><h3 style="margin-bottom:14px">Ajouter un professeur</h3>
-        <form class="form-grid" onsubmit="addDoc(event,'teachers')">
+        <form class="form-grid" onsubmit="addTeacher(event)">
           <div class="field"><label>Nom complet *</label><input name="nom" required></div>
           <div class="field"><label>Matière</label><input name="matiere"></div>
           <div class="field"><label>Téléphone</label><input name="tel"></div>
-          <div class="field"><label>Tarif/h (DT) *</label><input type="number" step="0.001" name="rate" required></div>
+          <div class="field"><label>Tarif standard/h (DT) *</label><input type="number" step="0.001" name="rate" required></div>
           <div class="field"><label>Email connexion (optionnel)</label><input type="email" name="email"></div>
           <div class="field"><label>Mot de passe (6+)</label><input type="password" name="password" minlength="6"></div>
+          <div class="field full">
+            <div class="lr-box">
+              <strong style="font-size:13px">💰 Tarifs par niveau (DT/h) — optionnel (vide = tarif standard)</strong>
+              <div class="lr-grid">
+                ${TEACHER_RATE_LEVELS.map(lv => `<div class="field"><label>${esc(lv)}</label><input type="number" step="0.001" min="0" name="lr_${esc(lv)}" placeholder="Standard"></div>`).join('')}
+              </div>
+            </div>
+          </div>
           <div class="field" style="justify-content:end"><button class="btn brand">Ajouter</button></div>
         </form>
       </div>
       <div class="card"><div class="tbl"><table>
-        <tr><th>Nom</th><th>Matière</th><th>Tél</th><th>Tarif/h</th><th>Compte</th><th>Actions</th></tr>
-        ${A.teachers.map(t => `<tr><td><b>${esc(t.nom)}</b></td><td>${esc(t.matiere || '—')}</td><td>${esc(t.tel || '—')}</td><td>${fmt(t.rate)}</td>
+        <tr><th>Nom</th><th>Matière</th><th>Tél</th><th>Tarifs/h (par niveau)</th><th>Compte</th><th>Actions</th></tr>
+        ${A.teachers.map(t => `<tr><td><div style="display:flex;align-items:center;gap:8px">${avatarHtml(lookupUserAvatar('', t.nom), t.nom, 30)}<b>${esc(t.nom)}</b></div></td><td>${esc(t.matiere || '—')}</td><td>${esc(t.tel || '—')}</td><td>${teacherRateChipsHtml(t)}</td>
         <td>${t.email ? `<span class="chip ok">${esc(t.email)}</span>` : '<span class="chip gray">—</span>'}</td>
-        <td><button class="btn sm brand" onclick="tsel=${jse(t.id)};location.hash='#/admin/tsp'">Espace Prof</button> <button class="btn sm bad" onclick="delDoc('teachers',${jse(t.id)})">Suppr</button></td></tr>`).join('')}
+        <td style="white-space:nowrap"><button class="btn sm ghost" onclick="openEditTeacherModal(${jse(t.id)})">💰 Tarifs</button> <button class="btn sm brand" onclick="tsel=${jse(t.id)};location.hash='#/admin/tsp'">Espace Prof</button> <button class="btn sm bad" onclick="delDoc('teachers',${jse(t.id)})">Suppr</button></td></tr>`).join('')}
       </table></div></div>`;
   },
   ses() {
@@ -4010,7 +4049,7 @@ const AV = {
               <td><b>${x.date}</b><br><small style="color:var(--muted)">${info.startTime} – ${info.endTime} (${x.hours}h)</small></td>
               <td><span class="chip">${esc(x.room || 'Salle 1')}</span></td>
               <td><a href="#" onclick="tsel=${jse(x.teacher)};location.hash='#/admin/tsp';return false">${esc(nameOf(A.teachers, x.teacher))}</a></td>
-              <td><b>${esc(x.subject || '—')}</b></td>
+              <td><b>${esc(x.subject || '—')}</b>${x.level ? `<br><small style="color:var(--muted)">${esc(x.level)}</small>` : ''}</td>
               <td>${stateChip}</td>
               <td>${callChip} ${tStatusTag(x)}</td>
               <td style="white-space:nowrap">${(x.alerts && x.alerts.length) ? `<button class="btn sm soft" onclick="showSesAlerts(${jse(x.id)})">Alertes (${x.alerts.length})</button> ` : ''}<button class="btn sm bad" onclick="delDoc('sessions',${jse(x.id)})">${IC.x}</button></td>
@@ -4162,6 +4201,7 @@ const AV = {
     const smsOn = S?.require_phone_verify !== false;
     const mailOn = !!S?.require_email_verify;
     return `<div class="main-head"><h2>Paramètres</h2></div>
+      <div style="margin-bottom:20px">${profilePhotoCardHtml()}</div>
       <div class="card" style="margin-bottom:20px">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
           <div>
@@ -4508,7 +4548,7 @@ async function addSes(e) {
   await mut(async () => {
     res = await api('prof/session', 'POST', {
       date: f.get('date'), start_time: f.get('start_time'), room: f.get('room'),
-      teacher: f.get('teacher'), subject: f.get('subject'), hours: +f.get('hours'),
+      teacher: f.get('teacher'), subject: f.get('subject'), level: f.get('level') || '', hours: +f.get('hours'),
       t_status: f.get('t_status'), t_late: +(f.get('t_late') || 0),
       attendance_done: doAtt, att
     });
@@ -5003,17 +5043,243 @@ function runAdminSearch(q) {
 
 boot();
 
-// ==================== VOICE CALL (WebRTC with STUN + TURN relay for 4G/iPhone/Android) ====================
+// ==================== PROFILE AVATARS & PER-LEVEL TEACHER RATES ====================
+function isSafeAvatar(src) {
+  return typeof src === 'string' && /^data:image\/(jpeg|jpg|png|webp);base64,/.test(src);
+}
+function lookupUserAvatar(uid, name = '') {
+  if (U && uid && (U.id === uid || (uid === '__owner__' && U.is_owner)) && isSafeAvatar(U.avatar)) return U.avatar;
+  const lists = [A.users || [], A.chat_contacts || []];
+  for (const arr of lists) {
+    if (uid === '__owner__') {
+      const own = arr.find(x => x.is_owner && isSafeAvatar(x.avatar));
+      if (own) return own.avatar;
+    }
+    if (uid) {
+      const hit = arr.find(x => x.id === uid && isSafeAvatar(x.avatar));
+      if (hit) return hit.avatar;
+    }
+    if (name) {
+      const low = String(name).trim().toLowerCase();
+      const hit = arr.find(x => String(x.name || '').trim().toLowerCase() === low && isSafeAvatar(x.avatar));
+      if (hit) return hit.avatar;
+    }
+  }
+  return '';
+}
+function avatarHtml(avatar, name = '', size = 34, extraCls = '') {
+  const px = Math.max(18, Number(size) || 34);
+  const fs = Math.max(10, Math.round(px * 0.38));
+  const inner = isSafeAvatar(avatar)
+    ? `<img src="${esc(avatar)}" alt="${esc(name || '')}">`
+    : esc(initialsOf(name || 'CE'));
+  return `<span class="user-av ${extraCls}" style="width:${px}px;height:${px}px;font-size:${fs}px">${inner}</span>`;
+}
+function callAvatarInner(peerId, name) {
+  const av = lookupUserAvatar(peerId, name);
+  return isSafeAvatar(av) ? `<img src="${esc(av)}" alt="">` : esc(initialsOf(name));
+}
+function compressAvatarFile(file) {
+  return new Promise((resolve, reject) => {
+    const rd = new FileReader();
+    rd.onerror = () => reject(new Error('Lecture image impossible'));
+    rd.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Format image invalide'));
+      img.onload = () => {
+        const size = 192;
+        const c = document.createElement('canvas');
+        c.width = size; c.height = size;
+        const ctx = c.getContext('2d');
+        const side = Math.min(img.width, img.height);
+        const sx = Math.max(0, (img.width - side) / 2);
+        const sy = Math.max(0, (img.height - side) / 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, size, size);
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+        resolve(c.toDataURL('image/jpeg', 0.80));
+      };
+      img.src = String(rd.result || '');
+    };
+    rd.readAsDataURL(file);
+  });
+}
+function profilePhotoCardHtml() {
+  if (!U) return '';
+  return `<div class="card">
+    <h3 style="margin-bottom:8px">Photo de profil</h3>
+    <div class="profile-photo-row">
+      ${avatarHtml(U.avatar, U.name, 74)}
+      <div style="flex:1;min-width:170px">
+        <div style="font-size:13px;color:var(--muted);margin-bottom:10px">Visible sur votre compte, la navigation, le chat et les appels vocaux.</div>
+        <div class="profile-photo-actions">
+          <label class="btn sm brand" style="cursor:pointer">
+            📷 ${U.avatar ? 'Changer la photo' : 'Ajouter une photo'}
+            <input type="file" accept="image/*" style="display:none" onchange="uploadMyAvatar(event)">
+          </label>
+          ${U.avatar ? `<button type="button" class="btn sm bad" onclick="removeMyAvatar()">Supprimer</button>` : ''}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+async function uploadMyAvatar(ev) {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  try {
+    toast('Compression de la photo…');
+    const dataUrl = await compressAvatarFile(file);
+    const res = await api('account/avatar', 'POST', { avatar: dataUrl });
+    U.avatar = res.avatar || dataUrl;
+    if (Array.isArray(A.users)) {
+      const hit = A.users.find(x => x.id === U.id);
+      if (hit) hit.avatar = U.avatar;
+    }
+    renderNav();
+    const pg = currentPage().pg;
+    if (pg === 'admin') renderAdmin();
+    else if (pg === 'prof') renderProfPageBody();
+    else if (pg === 'account') accountPage();
+    toast('Photo de profil enregistrée !');
+  } catch (e) {
+    toast(e?.message || "Impossible d'enregistrer la photo", 'err');
+  } finally {
+    if (ev.target) ev.target.value = '';
+  }
+}
+async function removeMyAvatar() {
+  try {
+    await api('account/avatar', 'POST', { avatar: '' });
+    U.avatar = '';
+    if (Array.isArray(A.users)) {
+      const hit = A.users.find(x => x.id === U.id);
+      if (hit) hit.avatar = '';
+    }
+    renderNav();
+    const pg = currentPage().pg;
+    if (pg === 'admin') renderAdmin();
+    else if (pg === 'prof') renderProfPageBody();
+    else if (pg === 'account') accountPage();
+    toast('Photo de profil supprimée');
+  } catch (e) {
+    toast(e?.message || 'Erreur lors de la suppression', 'err');
+  }
+}
+
+const TEACHER_RATE_LEVELS = ['Primaire', 'Collège', '1ère Secondaire', '2ème Secondaire', '3ème Secondaire', 'Baccalauréat', 'Langues'];
+function teacherRateChipsHtml(t) {
+  const lr = (t && t.level_rates && typeof t.level_rates === 'object') ? t.level_rates : {};
+  const entries = Object.entries(lr).filter(([, v]) => +v > 0);
+  const std = `<span class="rate-chip std">Std: ${fmt(t?.rate || 0)}/h</span>`;
+  return `<div class="rate-chips">${std}${entries.map(([k, v]) => `<span class="rate-chip">${esc(k)}: ${fmt(v)}/h</span>`).join('')}</div>`;
+}
+function collectLevelRatesFromForm(form) {
+  const out = {};
+  TEACHER_RATE_LEVELS.forEach(lv => {
+    const el = form.querySelector(`[name="lr_${lv}"]`);
+    const val = el ? parseFloat(el.value) : NaN;
+    if (!Number.isNaN(val) && val > 0) out[lv] = val;
+  });
+  form.querySelectorAll('.lr-extra-row').forEach(row => {
+    const kEl = row.querySelector('select, input[data-k]');
+    const vEl = row.querySelector('input[data-v]');
+    const k = kEl ? String(kEl.value || '').trim() : '';
+    const v = vEl ? parseFloat(vEl.value) : NaN;
+    if (k && !Number.isNaN(v) && v > 0) out[k] = v;
+  });
+  return out;
+}
+async function addTeacher(e) {
+  e.preventDefault();
+  const f = e.target;
+  const fdObj = Object.fromEntries(new FormData(f).entries());
+  const payload = {
+    nom: fdObj.nom, matiere: fdObj.matiere, tel: fdObj.tel, rate: +fdObj.rate || 0,
+    email: fdObj.email || '', password: fdObj.password || '',
+    level_rates: collectLevelRatesFromForm(f),
+  };
+  await mut(() => api('c/teachers', 'POST', payload), 'Professeur ajouté avec tarifs par niveau');
+}
+function addTeacherRateRow(level = '', val = '') {
+  const box = document.getElementById('tea-lr-extras');
+  if (!box) return;
+  const row = document.createElement('div');
+  row.className = 'lr-extra-row';
+  row.innerHTML = `<select data-k="1">${levelSelectOptionsHtml(level)}</select>
+    <input type="number" step="0.001" min="0" data-v="1" value="${esc(val)}" placeholder="DT/h">
+    <button type="button" class="btn sm bad" onclick="this.parentElement.remove()">${IC.x}</button>`;
+  box.appendChild(row);
+}
+function openEditTeacherModal(tid) {
+  const t = (A.teachers || []).find(x => x.id === tid);
+  if (!t) return;
+  const lr = (t.level_rates && typeof t.level_rates === 'object') ? t.level_rates : {};
+  const extraEntries = Object.entries(lr).filter(([k, v]) => !TEACHER_RATE_LEVELS.includes(k) && +v > 0);
+  openFloatWindow(`Tarifs & Profil — ${t.nom}`, `
+    <form class="form-grid" onsubmit="submitEditTeacher(event,${jse(tid)})">
+      <div class="field"><label>Nom complet *</label><input name="nom" value="${esc(t.nom || '')}" required></div>
+      <div class="field"><label>Matière</label><input name="matiere" value="${esc(t.matiere || '')}"></div>
+      <div class="field"><label>Téléphone</label><input name="tel" value="${esc(t.tel || '')}"></div>
+      <div class="field"><label>Tarif standard/h (DT) *</label><input type="number" step="0.001" min="0" name="rate" value="${esc(t.rate ?? 0)}" required></div>
+      <div class="field full">
+        <div class="lr-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong style="font-size:13px">💰 Tarifs par niveau (DT/h)</strong>
+            <button type="button" class="btn sm soft" onclick="addTeacherRateRow()">+ Branche précise</button>
+          </div>
+          <div class="lr-grid">
+            ${TEACHER_RATE_LEVELS.map(lv => `<div class="field"><label>${esc(lv)}</label><input type="number" step="0.001" min="0" name="lr_${esc(lv)}" value="${lr[lv] ? esc(lr[lv]) : ''}" placeholder="Standard"></div>`).join('')}
+          </div>
+          <div id="tea-lr-extras">
+            ${extraEntries.map(([k, v]) => `<div class="lr-extra-row"><select data-k="1">${levelSelectOptionsHtml(k)}</select><input type="number" step="0.001" min="0" data-v="1" value="${esc(v)}" placeholder="DT/h"><button type="button" class="btn sm bad" onclick="this.parentElement.remove()">${IC.x}</button></div>`).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="field full" style="display:flex;justify-content:flex-end;gap:8px;flex-direction:row">
+        <button type="button" class="btn ghost" onclick="closeModal()">Annuler</button>
+        <button class="btn brand">Enregistrer les tarifs</button>
+      </div>
+    </form>`, 'md');
+}
+async function submitEditTeacher(e, tid) {
+  e.preventDefault();
+  const f = e.target;
+  const payload = {
+    nom: f.nom.value, matiere: f.matiere.value, tel: f.tel.value, rate: +f.rate.value || 0,
+    level_rates: collectLevelRatesFromForm(f),
+  };
+  closeModal();
+  await mut(() => api('c/teachers/' + tid, 'PUT', payload), 'Tarifs professeur mis à jour !');
+}
+
+// ==================== VOICE CALL (WebRTC with STUN + multi-port TURN + Trickle ICE) ====================
 const RTC_CFG = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'turn:global.relay.metered.ca:80', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
+    { urls: 'turn:global.relay.metered.ca:80?transport=tcp', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
     { urls: 'turn:global.relay.metered.ca:443', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
     { urls: 'turn:global.relay.metered.ca:443?transport=tcp', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
+    { urls: 'turns:global.relay.metered.ca:443?transport=tcp', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
+    { urls: 'turn:standard.relay.metered.ca:443?transport=tcp', username: 'e8dd65b92f6dde43c1220266', credential: 'uWdWNmkhvyqTWLDy' },
   ],
-  iceCandidatePoolSize: 8,
+  bundlePolicy: 'max-bundle',
+  rtcpMuxPolicy: 'require',
+  iceCandidatePoolSize: 6,
 };
+let _iceCfgFetched = false;
+async function refreshIceConfig() {
+  if (_iceCfgFetched || !U) return;
+  try {
+    const r = await fetch('/api/call/ice').then(x => x.ok ? x.json() : null);
+    if (r && Array.isArray(r.iceServers) && r.iceServers.length) {
+      RTC_CFG.iceServers = r.iceServers;
+      _iceCfgFetched = true;
+    }
+  } catch {}
+}
 let CALL = null;
 const CALL_DISMISSED = new Set();
 
@@ -5392,7 +5658,7 @@ function renderCallUi(status) {
   callOverlay(`
     ${recBadge}
     ${waitBanner}
-    <div class="call-avatar ${isLive ? 'live' : 'ring'}">${esc(initialsOf(CALL.name))}</div>
+    <div class="call-avatar ${isLive ? 'live' : 'ring'}">${callAvatarInner(CALL.peerId, CALL.name)}</div>
     <div class="call-name">${esc(CALL.name || "Centre l'Excellence")}</div>
     <div class="call-status" id="call-status">${esc(status)}</div>
     ${wave}
@@ -5405,7 +5671,7 @@ function renderCallUi(status) {
       </button>
     </div>`, isLive ? 'En communication' : (CALL.waiting ? 'En attente' : 'Appel vocal'));
 }
-function waitIceComplete(pc, ms = 700) {
+function waitIceComplete(pc, ms = 2400) {
   return new Promise(res => {
     if (pc.iceGatheringState === 'complete') return res();
     let settled = false, hasRelay = false, hasSrflx = false, srflxTimer = null;
@@ -5423,17 +5689,61 @@ function waitIceComplete(pc, ms = 700) {
       const c = ev.candidate.candidate || '';
       if (c.includes('srflx') && !hasSrflx) {
         hasSrflx = true;
-        if (hasRelay) { setTimeout(finish, 40); return; }
-        srflxTimer = setTimeout(finish, 320);
+        if (hasRelay) { setTimeout(finish, 60); return; }
+        srflxTimer = setTimeout(finish, 1500);
       }
       if (c.includes('relay') && !hasRelay) {
         hasRelay = true;
-        setTimeout(finish, hasSrflx ? 40 : 120);
+        setTimeout(finish, hasSrflx ? 60 : 180);
       }
     };
     pc.addEventListener('icegatheringstatechange', chk);
     pc.addEventListener('icecandidate', onCand);
     setTimeout(finish, ms);
+  });
+}
+function flushLocalIce() {
+  if (!CALL || !CALL.id || !CALL._outIceQueue || !CALL._outIceQueue.length) return;
+  const batch = CALL._outIceQueue.splice(0, 25);
+  const cid = CALL.id;
+  fetch('/api/call/ice', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: cid, candidates: batch }),
+  }).catch(() => {});
+  if (CALL._outIceQueue.length) {
+    CALL._iceFlushTimer = setTimeout(flushLocalIce, 220);
+  }
+}
+function queueLocalIce(cand) {
+  if (!CALL || !cand) return;
+  CALL._outIceQueue = CALL._outIceQueue || [];
+  if (CALL._outIceQueue.length < 45) CALL._outIceQueue.push(cand.toJSON ? cand.toJSON() : cand);
+  if (!CALL.id) return;
+  if (CALL._iceFlushTimer) clearTimeout(CALL._iceFlushTimer);
+  CALL._iceFlushTimer = setTimeout(flushLocalIce, 160);
+}
+function flushPendingRemoteIce() {
+  if (!CALL || !CALL.pc || !CALL.pc.remoteDescription || !CALL._pendingRemIce || !CALL._pendingRemIce.length) return;
+  const list = CALL._pendingRemIce.splice(0);
+  list.forEach(c => {
+    try { CALL.pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {}); } catch {}
+  });
+}
+function applyRemoteIceList(rawJson) {
+  if (!CALL || !CALL.pc || !rawJson) return;
+  let arr = [];
+  try { arr = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson; } catch { return; }
+  if (!Array.isArray(arr) || !arr.length) return;
+  CALL._addedIce = CALL._addedIce || new Set();
+  CALL._pendingRemIce = CALL._pendingRemIce || [];
+  arr.forEach(c => {
+    if (!c || !c.candidate || CALL._addedIce.has(c.candidate)) return;
+    CALL._addedIce.add(c.candidate);
+    if (CALL.pc.remoteDescription) {
+      try { CALL.pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {}); } catch {}
+    } else {
+      CALL._pendingRemIce.push(c);
+    }
   });
 }
 function ensureCallAudioEl() {
@@ -5467,6 +5777,9 @@ async function newCallPeer() {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   const pc = new RTCPeerConnection(RTC_CFG);
   stream.getTracks().forEach(t => pc.addTrack(t, stream));
+  pc.onicecandidate = ev => {
+    if (ev.candidate) queueLocalIce(ev.candidate);
+  };
   pc.ontrack = ev => {
     const remStream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
     if (CALL) CALL.remoteStream = remStream;
@@ -5484,13 +5797,30 @@ async function newCallPeer() {
     const cs = pc.connectionState;
     const is = pc.iceConnectionState;
     if (cs === 'connected' || is === 'connected' || is === 'completed') {
-      markCallConnected();
-    } else if (cs === 'failed' || is === 'failed') {
-      if (!CALL._iceRetried && typeof pc.restartIce === 'function') {
+      if (CALL._failTimer) { clearTimeout(CALL._failTimer); CALL._failTimer = null; }
+      if (CALL.connected) {
+        const stEl = document.getElementById('call-status');
+        if (stEl) stEl.textContent = 'En communication · ' + callTimerText();
+      } else {
+        markCallConnected();
+      }
+    } else if (cs === 'failed' || is === 'failed' || cs === 'disconnected' || is === 'disconnected') {
+      const stEl = document.getElementById('call-status');
+      if (stEl && CALL.connected) stEl.textContent = 'Reconnexion audio…';
+      if ((cs === 'failed' || is === 'failed') && !CALL._iceRetried && typeof pc.restartIce === 'function') {
         CALL._iceRetried = true;
         try { pc.restartIce(); } catch {}
-      } else {
-        endCallLocal('Connexion perdue');
+      }
+      if (!CALL._failTimer) {
+        CALL._failTimer = setTimeout(() => {
+          if (!CALL || !CALL.pc) return;
+          const cs2 = CALL.pc.connectionState;
+          const is2 = CALL.pc.iceConnectionState;
+          CALL._failTimer = null;
+          if (cs2 === 'failed' || is2 === 'failed' || cs2 === 'disconnected' || is2 === 'disconnected') {
+            endCallLocal('Connexion perdue');
+          }
+        }, 12000);
       }
     } else if (cs === 'closed') {
       endCallLocal('Appel terminé');
@@ -5513,6 +5843,8 @@ function cleanupCall() {
   _activeIncomingMeta = null;
   if (!CALL) return;
   clearInterval(CALL.poll); clearTimeout(CALL.poll); clearInterval(CALL.tick);
+  if (CALL._failTimer) { clearTimeout(CALL._failTimer); CALL._failTimer = null; }
+  if (CALL._iceFlushTimer) { clearTimeout(CALL._iceFlushTimer); CALL._iceFlushTimer = null; }
   try { CALL.stream && CALL.stream.getTracks().forEach(t => t.stop()); } catch {}
   try { CALL.pc && CALL.pc.close(); } catch {}
   const a = document.getElementById('call-audio'); if (a) a.srcObject = null;
@@ -5520,8 +5852,9 @@ function cleanupCall() {
 }
 function endCallLocal(msg) {
   const name = CALL?.name;
+  const pid = CALL?.peerId || '';
   cleanupCall();
-  callOverlay(`<div class="call-avatar">${esc(initialsOf(name))}</div><div class="call-name">${esc(name || '')}</div><div class="call-status">${esc(msg || 'Appel terminé')}</div>`, 'Appel terminé');
+  callOverlay(`<div class="call-avatar">${callAvatarInner(pid, name)}</div><div class="call-name">${esc(name || '')}</div><div class="call-status">${esc(msg || 'Appel terminé')}</div>`, 'Appel terminé');
   setTimeout(() => { if (!CALL) callOverlay(''); }, 2200);
 }
 async function hangupCall() {
@@ -5554,7 +5887,8 @@ async function startVoiceCall(threadId = '', name = '') {
   try {
     closeModal();
     // Immediately lock CALL and show UI on first tap
-    CALL = { pc: null, stream: null, name: name || (U.role === 'admin' ? 'Client' : "Centre l'Excellence"), role: 'caller', startedAt: 0, connected: false, waiting: false, muted: false, speaker: false, recording: false };
+    CALL = { pc: null, stream: null, peerId: threadId || '', name: name || (U.role === 'admin' ? 'Client' : "Centre l'Excellence"), role: 'caller', startedAt: 0, connected: false, waiting: false, muted: false, speaker: false, recording: false, _outIceQueue: [], _addedIce: new Set(), _pendingRemIce: [] };
+    refreshIceConfig();
     renderCallUi('Préparation audio…');
     const { pc, stream } = await newCallPeer();
     if (!CALL) { stream.getTracks().forEach(t => t.stop()); pc.close(); return; }
@@ -5567,6 +5901,7 @@ async function startVoiceCall(threadId = '', name = '') {
     const res = await api('call/start', 'POST', { offer: JSON.stringify(pc.localDescription), thread: threadId });
     if (!CALL) return;
     CALL.id = res.id;
+    flushLocalIce();
     if (res.waiting) {
       CALL.waiting = true;
       stopRingtone();
@@ -5598,7 +5933,9 @@ async function startVoiceCall(threadId = '', name = '') {
           CALL.waiting = false;
           renderCallUi('Connexion audio…');
           await CALL.pc.setRemoteDescription(JSON.parse(c.answer));
+          flushPendingRemoteIce();
         }
+        if (c.callee_ice) applyRemoteIceList(c.callee_ice);
       } catch {} finally {
         _busyPoll = false;
         if (CALL) {
@@ -5622,11 +5959,13 @@ async function acceptIncomingCall(id, name, offerStr) {
   stopRingtone();
   stopCallVibration();
   clearSwCallNotif();
+  const incPeerId = _activeIncomingMeta?.caller_id || '';
   _activeIncomingId = null;
   _activeIncomingMeta = null;
   acquireWakeLock();
   // Lock CALL immediately & update UI in 0ms so user NEVER has to tap 2-4 times!
-  CALL = { id, pc: null, stream: null, name: name || 'Appel vocal', role: 'callee', startedAt: 0, connected: false, waiting: false, muted: false, speaker: false, recording: false, waitingCaller: null };
+  CALL = { id, pc: null, stream: null, peerId: incPeerId, name: name || 'Appel vocal', role: 'callee', startedAt: 0, connected: false, waiting: false, muted: false, speaker: false, recording: false, waitingCaller: null, _outIceQueue: [], _addedIce: new Set(), _pendingRemIce: [] };
+  refreshIceConfig();
   renderCallUi('Connexion en cours…');
   try {
     const { pc, stream } = await newCallPeer();
@@ -5634,9 +5973,11 @@ async function acceptIncomingCall(id, name, offerStr) {
     CALL.pc = pc; CALL.stream = stream;
     applySpeakerMode(false);
     await pc.setRemoteDescription(JSON.parse(offerStr));
+    flushPendingRemoteIce();
     await pc.setLocalDescription(await pc.createAnswer());
     await waitIceComplete(pc);
     await api('call/answer', 'POST', { id, answer: JSON.stringify(pc.localDescription) });
+    flushLocalIce();
     _answeringCall = false;
     startCallTimers();
     let _busyPoll = false;
@@ -5649,6 +5990,7 @@ async function acceptIncomingCall(id, name, offerStr) {
           endCallLocal('Appel terminé');
           return;
         }
+        if (r.call.caller_ice) applyRemoteIceList(r.call.caller_ice);
         if (U?.role === 'admin' && Array.isArray(r.waiting_calls)) {
           window.__incomingOffers = window.__incomingOffers || {};
           r.waiting_calls.forEach(wc => { window.__incomingOffers[wc.id] = wc.offer; });
@@ -5713,7 +6055,7 @@ async function pollIncomingCall() {
     }
     if (_activeIncomingId === inc.id) return;
     _activeIncomingId = inc.id;
-    _activeIncomingMeta = { id: inc.id, name: inc.name || 'Appel entrant' };
+    _activeIncomingMeta = { id: inc.id, name: inc.name || 'Appel entrant', caller_id: inc.caller_id || '' };
     acquireWakeLock();
     startRingtone('incoming');
     startCallVibration();
@@ -5721,7 +6063,7 @@ async function pollIncomingCall() {
     if (document.hidden) notifySwIncomingCall(inc);
     callOverlay(`
       <div class="call-incoming"></div>
-      <div class="call-avatar ring">${esc(initialsOf(inc.name))}</div>
+      <div class="call-avatar ring">${callAvatarInner(inc.caller_id || '', inc.name)}</div>
       <div class="call-name">${esc(inc.name || 'Appel entrant')}</div>
       <div class="call-status" style="color:#4ade80;font-weight:700">📞 Appel vocal entrant…</div>
       <button id="ring-unmute-btn" type="button" class="btn sm gold" style="display:none;margin:10px auto 0" onclick="forcePlayRingtoneNow()">🔊 Activer le son</button>
